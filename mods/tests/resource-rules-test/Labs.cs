@@ -580,7 +580,8 @@ public sealed partial class ResourceRulesTestMod
             $"nothing changed: uniformScale {F(Num(v[scaleP]))} (was {F(scaleBefore)}), {sightP} still held by {v.HeldBy(sightP) ?? "nobody"}");
         await Steps(20);
         var guid = v.Guid.ToString();
-        var lines = LogSince(logAt).Where(l => l.Contains("waits for Overrides", StringComparison.Ordinal)).ToList();
+        var lines = LogSince(logAt).Where(l => l.Contains("waits for Overrides", StringComparison.Ordinal) &&
+                                               !l.Contains("PASS lab12:", StringComparison.Ordinal)).ToList();
         Note($"kiln.log lines with \"waits for Overrides\": {string.Join(" | ", lines)}");
         var notChanged = lines.Count(l => l.Contains($"{scaleP} of", StringComparison.Ordinal) && l.Contains(guid, StringComparison.OrdinalIgnoreCase) &&
                                           l.Contains("was not changed for mod 'resource-rules-test'", StringComparison.Ordinal));
