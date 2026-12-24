@@ -16,8 +16,19 @@ internal static class ItemParts
     {
         var colon = name.IndexOf(':');
         if (colon > 0)
-            return Blocks.Find(name[(colon + 1)..], name[..colon])
-                   ?? throw new BlockError(ctx.Block, path, $"no block \"{name[(colon + 1)..]}\" in mod {name[..colon]} (is it loaded before this one?)");
+        {
+            var modId = name[..colon];
+            var local = name[(colon + 1)..];
+            if (string.Equals(modId, ctx.Mod.Id, StringComparison.Ordinal) && FindLocal(ctx, local, path) is { } own)
+                return own;
+            return Blocks.Find(local, modId)
+                   ?? throw new BlockError(ctx.Block, path, $"no block \"{local}\" in mod {modId} (is it loaded before this one?)");
+        }
+        return FindLocal(ctx, name, path);
+    }
+
+    private static BlockHandle? FindLocal(BlockContext ctx, string name, string path)
+    {
         if (ctx.Mod.TryHandle(name, out var h)) return h;
         var authored = ctx.Mod.Authored;
         if (authored.Pending.TryGetValue(name, out var pending))
