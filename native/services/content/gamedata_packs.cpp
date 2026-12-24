@@ -2427,8 +2427,10 @@ void on_template_flag_writes(const StoreTemplateFlagWrite* writes, size_t count)
         changes.push_back(ch);
     }
     if (changes.empty()) return;
-    if (const uintptr_t w = active_world()) template_flags::sync_world(w, changes.data(), changes.size());
-    if (active_kind() == KILN_WORLD_SERVER) template_flags::queue_client(changes.data(), changes.size());
+    if (const uintptr_t w = active_world()) {
+        template_flags::sync_world(w, changes.data(), changes.size());
+        if (active_kind() == KILN_WORLD_SERVER) template_flags::queue_client(changes.data(), changes.size());
+    }
 }
 }  // namespace
 

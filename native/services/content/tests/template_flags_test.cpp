@@ -219,6 +219,50 @@ void test_hosted_client_queue_and_world_lifecycle() {
     assert(std::memcmp(s_other, s_other_snap.data(), s_other_snap.size()) == 0);
     assert(std::memcmp(c_other, c_other_snap.data(), c_other_snap.size()) == 0);
 
+    // Unready client world (tcount == 0): flush_client must NOT drain pending_client_ until templates exist.
+    FakeTemplateTable unready_client;
+    Change pending_ch{g_target, kFlagFarCulling, 1, 0};
+    mgr.queue_client(&pending_ch, 1);
+    assert(mgr.has_pending_client());
+    assert(mgr.flush_client(unready_client.world()) == 0);
+    assert(mgr.has_pending_client() && "unready client world must keep pending_client_ queued");
+    uint8_t* uc_target = unready_client.add(g_target, 0, 0, 0);
+    assert(mgr.flush_client(unready_client.world()) == 1);
+    assert(!mgr.has_pending_client());
+    assert(uc_target[0xA5] == 1);
+
+    // Direct resource_rules / Overrides span sync (no store slot): edits and reverts mirror to server + hosted client.
+    global().reset_for_test();
+    global().configure(make_layout());
+    uint8_t raw_res[32]{};
+    raw_res[0x0A] = 1;
+    raw_res[0x0B] = 1;
+    const auto raw_rd = +[](uintptr_t addr, void* out, size_t n) -> bool {
+        std::memcpy(out, reinterpret_cast<const void*>(addr), n);
+        return true;
+    };
+    std::map<uint32_t, uint32_t> spans{{0x0A, 2}};
+    assert(sync_resource_spans(g_target.data(), reinterpret_cast<uintptr_t>(raw_res), sizeof raw_res, spans,
+                               server.world(), true, raw_rd) >= 1);
+    assert(s_target[0xA5] == 1 && s_target[0xA7] == 1);
+    assert(has_pending_client());
+    assert(flush_client(client.world()) >= 1);
+    assert(c_target[0xA5] == 1 && c_target[0xA7] == 1);
+    // Revert back to 0 via resource_rules span sync.
+    raw_res[0x0A] = 0;
+    raw_res[0x0B] = 0;
+    assert(sync_resource_spans(g_target.data(), reinterpret_cast<uintptr_t>(raw_res), sizeof raw_res, spans,
+                               server.world(), true, raw_rd) == 2);
+    assert(s_target[0xA5] == 0 && s_target[0xA7] == 0);
+    assert(flush_client(client.world()) == 2);
+    assert(c_target[0xA5] == 0 && c_target[0xA7] == 0);
+    // Untouched span (offset 0x0C) does not touch TemplateInfo.
+    std::map<uint32_t, uint32_t> other_span{{0x0C, 4}};
+    assert(sync_resource_spans(g_target.data(), reinterpret_cast<uintptr_t>(raw_res), sizeof raw_res, other_span,
+                               server.world(), true, raw_rd) == 0);
+    assert(!has_pending_client());
+    global().reset_for_test();
+
     // Forget client world, reuse address cleanly.
     mgr.forget_world(client.world());
     mgr.reset_worlds();
@@ -782,8 +826,10 @@ static void on_store_template_flags(const kc::StoreTemplateFlagWrite* writes, si
         changes.push_back(ch);
     }
     if (changes.empty()) return;
-    if (const uintptr_t w = kc::active_world()) template_flags::sync_world(w, changes.data(), changes.size());
-    if (kc::active_kind() == KILN_WORLD_SERVER) template_flags::queue_client(changes.data(), changes.size());
+    if (const uintptr_t w = kc::active_world()) {
+        template_flags::sync_world(w, changes.data(), changes.size());
+        if (kc::active_kind() == KILN_WORLD_SERVER) template_flags::queue_client(changes.data(), changes.size());
+    }
 }
 #endif
 
@@ -932,6 +978,27 @@ int main() {
     assert(template_flags::flush_client(client.world()) >= 2);
     assert(client.find_info(g_vukah.data())[0xA5] == 0);
     assert(client.find_info(g_vukah.data())[0xA7] == 0);
+#endif
+
+    // 4b. Two mods editing farCulling on one template: same value, conflicting override, and sequential unloads.
+    assert(apply_value(21, 300, KILN_GD_TEMPLATES, *e_vukah, "farCulling", gjson(true), "modA", &errs) == 1);
+    after_changes();
+    assert(server.find_info(g_vukah.data())[0xA5] == 1);
+    // Second mod overrides back to false (higher seq wins).
+    assert(apply_value(22, 301, KILN_GD_TEMPLATES, *e_vukah, "farCulling", gjson(false), "modB", &errs) == 1);
+    after_changes();
+    assert(server.find_info(g_vukah.data())[0xA5] == 0 && "higher-seq modB must override modA in TemplateInfo");
+    // Unload modB -> modA's farCulling=true must come back!
+    store_drop_owner(22);
+    after_changes();
+    assert(server.find_info(g_vukah.data())[0xA5] == 1 && "unloading modB must restore modA farCulling=true");
+    // Unload modA -> game's original 0 must come back!
+    store_drop_owner(21);
+    after_changes();
+    assert(server.find_info(g_vukah.data())[0xA5] == 0 && "unloading last mod must restore original 0");
+#if HAVE_TEMPLATE_FLAGS
+    template_flags::flush_client(client.world());
+    assert(client.find_info(g_vukah.data())[0xA5] == 0);
 #endif
 
     // 5. Untouched template kept 100% exact game bytes on BOTH worlds throughout.

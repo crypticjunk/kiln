@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -96,7 +97,11 @@ namespace detail {
 #if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
 __declspec(noinline) inline bool seh_read(uintptr_t addr, void* dst, size_t n) noexcept {
     __try {
-        std::memcpy(dst, reinterpret_cast<const void*>(addr), n);
+        if (n == 1) {
+            *static_cast<uint8_t*>(dst) = *reinterpret_cast<const volatile uint8_t*>(addr);
+        } else {
+            std::memcpy(dst, reinterpret_cast<const void*>(addr), n);
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -104,7 +109,11 @@ __declspec(noinline) inline bool seh_read(uintptr_t addr, void* dst, size_t n) n
 }
 __declspec(noinline) inline bool seh_write(uintptr_t addr, const void* src, size_t n) noexcept {
     __try {
-        std::memcpy(reinterpret_cast<void*>(addr), src, n);
+        if (n == 1) {
+            *reinterpret_cast<volatile uint8_t*>(addr) = *static_cast<const uint8_t*>(src);
+        } else {
+            std::memcpy(reinterpret_cast<void*>(addr), src, n);
+        }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -118,7 +127,12 @@ inline bool default_read(uintptr_t addr, void* dst, size_t n, void*) noexcept {
 #if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
     return detail::seh_read(addr, dst, n);
 #else
-    std::memcpy(dst, reinterpret_cast<const void*>(addr), n);
+    if (n == 1) {
+        *static_cast<uint8_t*>(dst) =
+            std::atomic_ref<uint8_t>(*reinterpret_cast<uint8_t*>(addr)).load(std::memory_order_acquire);
+    } else {
+        std::memcpy(dst, reinterpret_cast<const void*>(addr), n);
+    }
     return true;
 #endif
 }
@@ -128,7 +142,12 @@ inline bool default_write(uintptr_t addr, const void* src, size_t n, void*) noex
 #if defined(_WIN32) && (defined(_MSC_VER) || defined(__clang__))
     return detail::seh_write(addr, src, n);
 #else
-    std::memcpy(reinterpret_cast<void*>(addr), src, n);
+    if (n == 1) {
+        std::atomic_ref<uint8_t>(*reinterpret_cast<uint8_t*>(addr))
+            .store(*static_cast<const uint8_t*>(src), std::memory_order_release);
+    } else {
+        std::memcpy(reinterpret_cast<void*>(addr), src, n);
+    }
     return true;
 #endif
 }
@@ -183,24 +202,24 @@ public:
         return why_;
     }
 
+    bool resource_flag_offsets(int64_t* far_off, int64_t* omit_off) const noexcept {
+        if (!ready()) return false;
+        std::lock_guard lock(mu_);
+        if (!ready()) return false;
+        if (far_off) *far_off = lay_.tmplres_far_culling;
+        if (omit_off) *omit_off = lay_.tmplres_omit_transform;
+        return true;
+    }
+
     // Mirrors `changes` into `world`'s TemplateInfo array. Returns how many individual flag bytes actually changed.
     // Never touches templates not in `changes`, and skips writing bytes that already hold the target value.
     size_t sync_world(uintptr_t world, const Change* changes, size_t count) noexcept {
         if (!world || !changes || !count || !ready()) return 0;
         std::lock_guard lock(mu_);
         if (!ready()) return 0;
-        uintptr_t storage = 0;
-        if (!read_val(world + static_cast<uintptr_t>(lay_.world_storage), &storage) || !storage) {
-            return 0;
-        }
-        uintptr_t data = 0;
+        uintptr_t storage = 0, data = 0;
         uint64_t tcount = 0, tcap = 0;
-        const uintptr_t arr = storage + static_cast<uintptr_t>(lay_.tmpl_array);
-        if (!read_val(arr, &data) || !read_val(arr + static_cast<uintptr_t>(lay_.tarr_count), &tcount) ||
-            !read_val(arr + static_cast<uintptr_t>(lay_.tarr_cap), &tcap)) {
-            return 0;
-        }
-        if (!data || !tcount || tcount > tcap || tcap > kMaxTemplates) return 0;
+        if (!read_world_table_locked(world, &storage, &data, &tcount, &tcap)) return 0;
 
         WorldCache& cache = caches_[world];
         if (!refresh_cache_locked(cache, storage, data, tcount)) return 0;
@@ -270,6 +289,14 @@ public:
 
     size_t flush_client(uintptr_t client_world) {
         if (!client_world || !ready()) return 0;
+        // Wait until the client world's TemplateInfo array is populated before draining queued changes;
+        // otherwise an early flush before templates register would silently discard pending mirrors.
+        {
+            std::lock_guard lock(mu_);
+            uintptr_t storage = 0, data = 0;
+            uint64_t tcount = 0, tcap = 0;
+            if (!ready() || !read_world_table_locked(client_world, &storage, &data, &tcount, &tcap)) return 0;
+        }
         std::vector<Change> batch;
         {
             std::lock_guard lock(client_mu_);
@@ -325,6 +352,17 @@ private:
     template <typename T>
     bool read_val(uintptr_t addr, T* out) const noexcept {
         return mem_.read(addr, out, sizeof(T), mem_.user);
+    }
+
+    bool read_world_table_locked(uintptr_t world, uintptr_t* storage, uintptr_t* data, uint64_t* tcount,
+                                 uint64_t* tcap) const noexcept {
+        if (!read_val(world + static_cast<uintptr_t>(lay_.world_storage), storage) || !*storage) return false;
+        const uintptr_t arr = *storage + static_cast<uintptr_t>(lay_.tmpl_array);
+        if (!read_val(arr, data) || !read_val(arr + static_cast<uintptr_t>(lay_.tarr_count), tcount) ||
+            !read_val(arr + static_cast<uintptr_t>(lay_.tarr_cap), tcap)) {
+            return false;
+        }
+        return *data && *tcount && *tcount <= *tcap && *tcap <= kMaxTemplates;
     }
 
     bool refresh_cache_locked(WorldCache& c, uintptr_t storage, uintptr_t data, uint64_t count) {
@@ -430,5 +468,44 @@ inline size_t flush_client(uintptr_t client_world) { return global().flush_clien
 inline void forget_world(uintptr_t world) { global().forget_world(world); }
 
 inline void reset_worlds() { global().reset_worlds(); }
+
+// Mirrors live resource_rules / Overrides edits on keen::ecs::TemplateResource that touch farCulling or
+// omitTransformReplication into `world` (and queues for a hosted client world when `queue_for_client` is true).
+// Reads the effective byte from `home + offset` via `read_mem`, so store layers and reverts are both respected.
+inline size_t sync_resource_spans(const uint8_t guid[16], uintptr_t home, size_t home_size,
+                                  const std::map<uint32_t, uint32_t>& spans, uintptr_t world, bool queue_for_client,
+                                  bool (*read_mem)(uintptr_t, void*, size_t)) noexcept {
+    if (!guid || !home || !world || !read_mem || spans.empty() || !active()) return 0;
+    int64_t far_off = -1, omit_off = -1;
+    if (!global().resource_flag_offsets(&far_off, &omit_off)) return 0;
+    auto touches = [&](int64_t off) -> bool {
+        if (off < 0 || static_cast<size_t>(off) >= home_size) return false;
+        const uint64_t u = static_cast<uint64_t>(off);
+        for (const auto& [at, sz] : spans) {
+            if (u >= at && u < static_cast<uint64_t>(at) + sz) return true;
+        }
+        return false;
+    };
+    Change ch{};
+    std::memcpy(ch.guid.data(), guid, 16);
+    if (touches(far_off)) {
+        uint8_t v = 0;
+        if (read_mem(home + static_cast<uintptr_t>(far_off), &v, 1)) {
+            ch.mask |= kFlagFarCulling;
+            ch.far_culling = v ? 1u : 0u;
+        }
+    }
+    if (touches(omit_off)) {
+        uint8_t v = 0;
+        if (read_mem(home + static_cast<uintptr_t>(omit_off), &v, 1)) {
+            ch.mask |= kFlagOmitTransform;
+            ch.omit_transform = v ? 1u : 0u;
+        }
+    }
+    if (!ch.mask) return 0;
+    const size_t n = sync_world(world, &ch, 1);
+    if (queue_for_client) queue_client(&ch, 1);
+    return n;
+}
 
 }  // namespace kc::gd::template_flags
