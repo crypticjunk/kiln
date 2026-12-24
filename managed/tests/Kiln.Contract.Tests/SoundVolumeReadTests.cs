@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -27,6 +28,7 @@ public sealed unsafe class SoundVolumeReadTests : ManagedReflectionTest
     private static readonly Dictionary<uint, float> Pitches = [];
     private static readonly List<(uint H, float Pitch, long FadeNs)> PitchSets = [];
     private static long _lastFadeIn;
+    private static float _verify;
     private static bool _onClientThread;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -73,6 +75,7 @@ public sealed unsafe class SoundVolumeReadTests : ManagedReflectionTest
     {
         var h = ++_next;
         _lastFadeIn = p->FadeInNs;
+        _verify = p->VerifyRadius;
         Live[h] = (owner, p->FadeInNs > 0 ? 0f : p->Volume);  // as kiln.audio reads a fade-in's start
         return h;
     }
@@ -805,4 +808,115 @@ public sealed unsafe class SoundVolumeReadTests : ManagedReflectionTest
             while (AudioRelay.Queued > 0) AudioRelay.Flush();  // the queue is static: nothing left for the next test
         }
     }
+
+    // ---- a body in fast flight (since 0.2.0-dev.33.31) ----
+
+    private static readonly SoundId Shot = SoundId.Of("6b1f0c55-0a4e-4d38-9d55-2f7f1d0a0b04");
+    private readonly List<(float Near, AudioRelay.PlayMsg Play)> _near = [];
+    private Vector3 _velocity;
+
+    /// <summary>The beast flies at <paramref name="speed"/> m/s; what goes to those near is kept in <c>_near</c>.</summary>
+    private void Flies(float speed)
+    {
+        _velocity = new Vector3(speed, 0, 0);
+        Swap(typeof(AudioRelay), nameof(AudioRelay.VelocityOverride), (Func<EntityId, Vector3?>)(e => e == Beast ? _velocity : null));
+        Swap(typeof(AudioRelay), nameof(AudioRelay.NearOverride), (Action<float, AudioRelay.PlayMsg>)((near, m) => _near.Add((near, m))));
+    }
+
+    [Theory]
+    [InlineData(0f, 60f, 0f)]
+    [InlineData(19f, 60f, 0f)]
+    [InlineData(50f, 260f, 35f)]
+    [InlineData(500f, 460f, 60f)]  // counted as 100 m/s
+    [InlineData(float.NaN, 60f, 0f)]
+    public void A_sound_on_a_fast_body_goes_farther_and_allows_the_body_to_be_farther_off(float speed, float near, float check)
+    {
+        ClientIn(null);
+        NoAudio();
+        Flies(speed);
+        var uncook = Cooked(Shot, 500);
+        try
+        {
+            AudioRelay.Play(AudioRelay.KindOn, Shot, SoundScene.Game, default, Beast, 1f, 60, 0, EntityId.None);
+            var sent = Assert.Single(_near);
+            Assert.Equal((near, check), (sent.Near, sent.Play.Check));
+        }
+        finally
+        {
+            uncook();
+        }
+    }
+
+    [Fact]
+    public void A_looping_cue_played_once_on_a_fast_body_keeps_its_radius()
+    {
+        ClientIn(null);
+        NoAudio();
+        Flies(50);
+        var uncook = Cooked(Shot, 0, loop: true);
+        try
+        {
+            AudioRelay.Play(AudioRelay.KindOn, Shot, SoundScene.Game, default, Beast, 1f, 60, 0, EntityId.None);
+            var sent = Assert.Single(_near);
+            Assert.Equal((60f, 35f), (sent.Near, sent.Play.Check));
+            // at a place there is no body: nothing changes
+            AudioRelay.Play(AudioRelay.KindAt, Shot, SoundScene.Game, default, EntityId.None, 1f, 60, 0, EntityId.None);
+            Assert.Equal((60f, 0f), (_near[^1].Near, _near[^1].Play.Check));
+        }
+        finally
+        {
+            uncook();
+        }
+    }
+
+    [Fact]
+    public void A_play_says_how_far_off_the_body_may_be_only_when_the_body_is_fast()
+    {
+        var slow = new AudioRelay.PlayMsg(AudioRelay.KindOn, (byte)SoundScene.Game, Cue.Cue, new WorldPosition(1, 2, 3), Beast, 1f, 0, 0x8000_0001);
+        var w = new NetWriter();
+        AudioRelay.EncodePlay(slow, w);
+        var f = new NetWriter();
+        AudioRelay.EncodePlay(slow with { Check = 35 }, f);
+        Assert.Equal(w.WrittenSpan.Length + 4, f.WrittenSpan.Length);
+        // a client from before reads the same first bytes
+        Assert.True(f.WrittenSpan.StartsWith(w.WrittenSpan));
+        var r = new NetReader(w.WrittenSpan);
+        Assert.Equal(slow, AudioRelay.DecodePlay(ref r));
+        var r2 = new NetReader(f.WrittenSpan);
+        Assert.Equal(slow with { Check = 35 }, AudioRelay.DecodePlay(ref r2));
+    }
+
+    [Theory]
+    [InlineData(0f, 10f)]
+    [InlineData(35f, 35f)]
+    [InlineData(1e9f, 60f)]
+    public void The_client_allows_the_body_as_far_off_as_the_play_says(float carried, float allowed)
+    {
+        ClientIn(ClientState.Remote);
+        Audio(AudioNative.PitchSize);
+        const uint token = AudioCore.RemoteBit | 0x4322;
+        AudioRelay.Loopback(new AudioRelay.PlayMsg(AudioRelay.KindOn, (byte)SoundScene.Game, Cue.Cue, new WorldPosition(1, 2, 3), Beast, 1f, 0, token,
+            carried));
+        Assert.Equal(allowed, _verify);
+        AudioRelay.Loopback(new AudioRelay.StopMsg(token, 0));
+    }
+
+    [Fact]
+    public void A_loop_on_a_fast_body_is_joined_a_second_of_its_flight_earlier()
+    {
+        ClientIn(null);
+        NoAudio();
+        Herd();
+        Flies(50);
+        var watcher = new string("watcher".ToCharArray());
+        Player(watcher, 85);  // a 40 m loop on a body at 50 m/s: joined from 90 m
+        var h = Sound.PlayLoopOn(Cue, Beast, 1f, 40);
+        var play = Assert.IsType<AudioRelay.PlayMsg>(Assert.Single(_told).Message);
+        Assert.Equal((h.Value, 35f), (play.Token, play.Check));
+        _velocity = default;  // it stands: 40 m again, and 85 m is past one and a half times that
+        NextCheck();
+        Assert.IsType<AudioRelay.StopMsg>(Assert.Single(_told).Message);
+        Sound.Stop(h);
+    }
+
 }

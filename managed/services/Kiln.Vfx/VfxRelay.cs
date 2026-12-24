@@ -6,6 +6,8 @@
 // Entity ids: as in Kiln.Audio. On a client joined to a remote server the ids aren't proven to match, so PlayOn sends the entity's id AND
 // its position: the client attaches to its entity of that id only when it stands within 10 m of the position (KILN_VFX_VERIFY), else plays at
 // the position. Not for joiners: data routes (entities, sequences, buffs) are what reach them (docs/kiln/services/vfx.md).
+// A body in fast flight (FastBody, since 0.2.0-dev.33.31): the check and the default send radius grow with its speed, the message ends
+// with the metres to allow (an older client doesn't read them), and an effect that lasts is tied to the body or not played at all.
 using System.Numerics;
 
 namespace Kiln;
@@ -24,7 +26,7 @@ internal static class VfxRelay
     private const float DefaultRadius = 120f;  // most VFX cull at 75 m (docs/re/vfx.md section 2)
 
     internal sealed record PlayMsg(byte Kind, Guid Vfx, WorldPosition At, Quaternion Rotation, float Scale, EntityId Entity, byte Slot,
-        Vector3 Local, Vector3 World, Quaternion OffsetRotation, long LifetimeNs, uint Token, IReadOnlyList<VfxParam> Params);
+        Vector3 Local, Vector3 World, Quaternion OffsetRotation, long LifetimeNs, uint Token, IReadOnlyList<VfxParam> Params, float Check = 0);
     internal sealed record StopMsg(uint Token, bool Immediate);
     internal sealed record ParamMsg(uint Token, VfxParam Param);
     internal sealed record MoveMsg(uint Token, WorldPosition At, Quaternion? Rotation);
@@ -66,6 +68,26 @@ internal static class VfxRelay
     internal static double? NowOverride;
 
     private static double Now => NowOverride ?? Environment.TickCount64 / 1000.0;
+
+    /// <summary>Tests: a body's velocity in place of the world's (null: the real one).</summary>
+    internal static Func<EntityId, Vector3?>? VelocityOverride;
+
+    /// <summary>Tests: what <see cref="Play"/> would send to those near, in place of the send (null: the channel).</summary>
+    internal static Action<float, PlayMsg>? NearOverride;
+
+    // Tick thread. The speed a body is counted at (FastBody): 0 when it stands, walks, runs, or says nothing.
+    private static float Speed(EntityId e)
+    {
+        try
+        {
+            if (VelocityOverride is { } fake) return fake(e) is { } f ? FastBody.Speed(f) : 0;
+            return World.TryRead<Vector3>(e, "Velocity", out var v) ? FastBody.Speed(v) : 0;
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
 
     public static bool Open => _channel is not null;
     public static long Sent => Interlocked.Read(ref _sent);
@@ -128,7 +150,7 @@ internal static class VfxRelay
     private static NetWriter WriteParam(NetWriter w, VfxParam p) => w.UInt32(p.Hash).UInt32(p.Type).Bytes(p.Data);
     private static VfxParam ReadParam(ref NetReader r) => new(r.UInt32(), r.UInt32(), r.Bytes(16));
 
-    private static void EncodePlay(PlayMsg m, NetWriter w)
+    internal static void EncodePlay(PlayMsg m, NetWriter w)
     {
         w.Byte(m.Kind).Guid(m.Vfx).Position(m.At);
         WriteQuat(w, m.Rotation);
@@ -138,9 +160,10 @@ internal static class VfxRelay
         WriteQuat(w, m.OffsetRotation);
         w.Int64(m.LifetimeNs).UInt32(m.Token).Byte((byte)m.Params.Count);
         foreach (var p in m.Params) WriteParam(w, p);
+        if (m.Check > 0) w.Single(m.Check);  // last: a client from before it stops reading here
     }
 
-    private static PlayMsg DecodePlay(ref NetReader r)
+    internal static PlayMsg DecodePlay(ref NetReader r)
     {
         var kind = r.Byte();
         var vfx = r.Guid();
@@ -157,7 +180,8 @@ internal static class VfxRelay
         var n = Math.Min((int)r.Byte(), 16);
         var ps = new List<VfxParam>(n);
         for (var i = 0; i < n; i++) ps.Add(ReadParam(ref r));
-        return new PlayMsg(kind, vfx, at, rot, scale, entity, slot, local, world, orot, life, token, ps);
+        var check = r.Remaining >= 4 ? r.Single() : 0;
+        return new PlayMsg(kind, vfx, at, rot, scale, entity, slot, local, world, orot, life, token, ps, check);
     }
 
     // token, position, then a rotation flag and the rotation when there is one
@@ -193,15 +217,20 @@ internal static class VfxRelay
         var token = NextToken();
         var owner = VfxCore.Caller();  // watched: its loops stop and its records go when it unloads, also on a dedicated server
         var ps = parameters?.Items.Take(16).ToList() ?? [];
+        var speed = kind == KindOn ? Speed(entity) : 0;
+        var check = FastBody.Check(speed, VerifyRadius);
         var m = new PlayMsg(kind, vfx, at, rotation ?? Quaternion.Identity, scale, entity, (byte)slot, offset.Local, offset.World,
-            offset.Rotation ?? Quaternion.Identity, lifetimeNs, token, ps);
+            offset.Rotation ?? Quaternion.Identity, lifetimeNs, token, ps, check);
+        // Who is near: with no radius given, a fast body's effect also goes to those it reaches within seconds. A given radius is the mod's.
+        var near = radius > 0 ? radius : DefaultRadius + speed * FastBody.ReachLead;
         var n = 0;
-        if (_channel is { } ch)
+        if (NearOverride is { } fake && kind != KindFor && radius >= 0) fake(near, m);
+        else if (_channel is { } ch)
         {
             Services.RequireTickThread("Vfx (server relay)");
             n = kind == KindFor ? (ch.SendTo(player, m) ? 1 : 0)
                 : radius < 0 ? ch.SendToAll(m)
-                : ch.SendNear(at, radius > 0 ? radius : DefaultRadius, m);
+                : ch.SendNear(at, near, m);
             Interlocked.Add(ref _sent, n);
         }
         if (lifetimeNs < 0)
@@ -210,7 +239,7 @@ internal static class VfxRelay
         // a hosting client plays the server's VFX itself, at once; the copy the channel sends its own player is dropped on arrival (FromOwnServer)
         if (Client.IsHosting && VfxCore.LocalAvailable && (kind != KindFor || player == Client.LocalPlayer))
         {
-            var local = PlayHere(kind, vfx, at, rotation, scale, entity, slot, offset, lifetimeNs, parameters);
+            var local = PlayHere(kind, vfx, at, rotation, scale, entity, slot, offset, lifetimeNs, parameters, check);
             if (!local.IsNone)
                 lock (Lock) HostLocal[token] = local;
         }
@@ -219,10 +248,14 @@ internal static class VfxRelay
     }
 
     private static VfxHandle PlayHere(byte kind, Guid vfx, WorldPosition at, Quaternion? rotation, float scale, EntityId entity, Slot slot, Offset offset,
-        long lifetimeNs, VfxParams? parameters) =>
-        kind == KindOn
-            ? VfxCore.PlayLocal(vfx, VfxNative.On | VfxNative.At | VfxNative.Verify, at, rotation, scale, entity, slot, offset, lifetimeNs, parameters, VerifyRadius)
-            : VfxCore.PlayLocal(vfx, VfxNative.At, at, rotation, scale, EntityId.None, Slot.Root, default, lifetimeNs, parameters);
+        long lifetimeNs, VfxParams? parameters, float check = 0)
+    {
+        if (kind != KindOn) return VfxCore.PlayLocal(vfx, VfxNative.At, at, rotation, scale, EntityId.None, Slot.Root, default, lifetimeNs, parameters);
+        // Without its body the effect plays at the place in the message. A fast body has left that place: what lasts is not left there.
+        var stays = check > 0 && lifetimeNs != 0 ? 0 : VfxNative.At;
+        return VfxCore.PlayLocal(vfx, VfxNative.On | VfxNative.Verify | stays, at, rotation, scale, entity, slot, offset, lifetimeNs, parameters,
+            FastBody.Allowed(check, VerifyRadius));
+    }
 
     public static void Stop(VfxHandle h, bool immediate)
     {
@@ -382,7 +415,8 @@ internal static class VfxRelay
         }
         // The wire byte is a stable Kiln id. PlayLocal resolves its name on this client, or refuses it.
         var slot = (Slot)m.Slot;
-        var h = PlayHere(m.Kind, m.Vfx, m.At, m.Rotation, m.Scale, m.Entity, slot, new Offset(m.Local, m.World, m.OffsetRotation), m.LifetimeNs, ps);
+        var h = PlayHere(m.Kind, m.Vfx, m.At, m.Rotation, m.Scale, m.Entity, slot, new Offset(m.Local, m.World, m.OffsetRotation), m.LifetimeNs, ps,
+            m.Check);
         lock (Lock)
         {
             if (Received.Count > 1024) Prune();
@@ -419,12 +453,13 @@ internal static class VfxRelay
 
     // ---- test seam: the receive side in one process ----
 
-    public static VfxHandle Loopback(Guid vfx, WorldPosition at, float scale, EntityId entity, Slot slot, Offset offset, long lifetimeNs, VfxParams? parameters)
+    public static VfxHandle Loopback(Guid vfx, WorldPosition at, float scale, EntityId entity, Slot slot, Offset offset, long lifetimeNs, VfxParams? parameters,
+        float check = 0)
     {
         var token = NextToken();
         var w = new NetWriter();
         EncodePlay(new PlayMsg(KindOn, vfx, at, Quaternion.Identity, scale, entity, (byte)slot, offset.Local, offset.World, offset.Rotation ?? Quaternion.Identity,
-            lifetimeNs, token, parameters?.Items.Take(16).ToList() ?? []), w);
+            lifetimeNs, token, parameters?.Items.Take(16).ToList() ?? [], check), w);
         var r = new NetReader(w.WrittenSpan);
         OnPlay(DecodePlay(ref r), default!);
         lock (Lock) return Received.TryGetValue(token, out var h) ? h : VfxHandle.None;
