@@ -375,8 +375,16 @@ void guard_get_reads_the_guard() {
     setup(block, reg);
     CHECK(kTable.header.size == sizeof(KilnKnowledgeApi) && kTable.experience_guard_get == &t_experience_guard_get &&
           kTable.npc_workshop_label == &t_npc_workshop_label);
+    // Size checks for both old (368 B, without npc_workshop_label) and new (376 B, with npc_workshop_label at +368) sides.
+    constexpr size_t kOldSize368 = offsetof(KilnKnowledgeApi, experience_guard_get) + sizeof(void*);
+    constexpr size_t kNewSize376 = offsetof(KilnKnowledgeApi, npc_workshop_label) + sizeof(void*);
+    CHECK(kOldSize368 == 368 && kNewSize376 == 376 && kTable.header.size >= kOldSize368 && kTable.header.size >= kNewSize376);
+    CHECK(kOldSize368 < kNewSize376);  // a caller expecting npc_workshop_label refuses an older 368-byte table
     uint32_t npc_label = 99;
     CHECK(t_npc_workshop_label(0, nullptr) == KILN_ERR_INVALID_ARGUMENT);
+    api.on_tick_thread = [] { return false; };
+    CHECK(t_npc_workshop_label(0, &npc_label) == KILN_ERR_WRONG_THREAD && npc_label == 0);
+    api.on_tick_thread = [] { return true; };
     cat_ready = false;
     CHECK(t_npc_workshop_label(0, &npc_label) == KILN_ERR_UNAVAILABLE && npc_label == 0);
     cat_ready = true;

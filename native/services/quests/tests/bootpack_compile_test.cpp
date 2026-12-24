@@ -259,13 +259,17 @@ void villager_own_workshop_edits_roster_label_and_crafting_interaction() {
         const Guid g1 = derive_guid("bakery", "npc", "baker");
         const Guid g2 = derive_guid("smithy", "npc", "tinker");
         const Guid g3 = derive_guid("legacy", "npc", "forgehand");
+        const uint8_t* base_before = npc_find(npc_col.data(), npc_col.size(), fnv(source));
+        const uint8_t* base_after = npc_find(nb.data(), nb.size(), fnv(source));
         const uint8_t* r1 = npc_find(nb.data(), nb.size(), fnv(g1));
         const uint8_t* r2 = npc_find(nb.data(), nb.size(), fnv(g2));
         const uint8_t* r3 = npc_find(nb.data(), nb.size(), fnv(g3));
-        CHECK(r1 && r2 && r3);
-        if (!r1 || !r2 || !r3) continue;
+        CHECK(base_before && base_after && r1 && r2 && r3);
+        if (!base_before || !base_after || !r1 || !r2 || !r3) continue;
 
         auto rd32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; };
+        // Base Fisher entry stays byte-for-byte unchanged (workshop, profession label, name, item).
+        CHECK(std::memcmp(base_after, base_before, L.npc_size) == 0);
         const uint32_t baker_label = fnv(derive_guid("bakery", "npcworkshoplabel", "baker"));
         const uint32_t gilda_name = fnv(derive_guid("smithy", "npcname", "tinker"));
         CHECK(rd32(r1 + L.npc_workshop) == fnv(ws1) && rd32(r1 + L.npc_workshop_label) == baker_label);
@@ -275,6 +279,11 @@ void villager_own_workshop_edits_roster_label_and_crafting_interaction() {
         CHECK(rd32(r2 + L.npc_workshop) == fnv(ws2) && rd32(r2 + L.npc_workshop_label) == gilda_name);
         // Legacy 0x... workshop keeps Fisher's label and updates workshopId.
         CHECK(rd32(r3 + L.npc_workshop) == 0x8dca2c49u && rd32(r3 + L.npc_workshop_label) == 0xdeadbeefu);
+        // Base Fisher template itself is never overwritten by any cloned NPC layer.
+        const auto base_tpl = std::find_if(store.layers.rbegin(), store.layers.rend(), [&](const Store::Layer& l) {
+            return l.type == kTypeTemplate && l.guid == source;
+        });
+        CHECK(base_tpl != store.layers.rend() && base_tpl->bytes == fisher);
 
         // Check CraftingInteraction (and Crafting when present) on each cloned template.
         auto check_tpl = [&](const Guid& tpl_guid, uint32_t want_wid, const Guid* want_ref) {

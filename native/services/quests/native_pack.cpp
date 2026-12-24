@@ -308,6 +308,8 @@ qb::ojson npcs_from_blocks(const std::string& mod, const std::vector<qb::ojson>&
                 o["place"] = po;
             }
             if (roster.is_object() && !b.tool.empty()) {
+                const bool own_ws = roster.contains("ownWorkshop") && roster["ownWorkshop"].is_boolean() && roster["ownWorkshop"].get<bool>();
+                if (own_ws && roster.contains("workshop") && !roster["workshop"].is_null()) continue;  // Kiln.Blocks says what is wrong
                 qb::ojson refs = {{"equipment.placedEntity", clone}};
                 if (roster.contains("previewModel") && roster["previewModel"].is_string()) {
                     const std::string pm = roster["previewModel"].get<std::string>();
@@ -317,22 +319,30 @@ qb::ojson npcs_from_blocks(const std::string& mod, const std::vector<qb::ojson>&
                                       (low.size() > 5 && low.compare(low.size() - 5, 5, ".gltf") == 0);
                     qb::Guid parsed;
                     if (pm.rfind("item:", 0) == 0 && pm.size() > 5) {
-                        const std::string rest = pm.substr(5);
-                        refs["equipment.cursorModel"] = pm;
-                        refs["equipment.cursorSkinnedModel"] = rest.find('.') == std::string::npos ? pm : std::string("none");
-                    } else if (qb::parse_guid(pm, &parsed)) {
-                        refs["equipment.cursorModel"] = pm;
+                        std::string rest = pm.substr(5);
+                        const size_t first = rest.find_first_not_of(" \t\r\n");
+                        if (first != std::string::npos) {
+                            rest = rest.substr(first, rest.find_last_not_of(" \t\r\n") - first + 1);
+                            const std::string spec = "item:" + rest;
+                            refs["equipment.cursorModel"] = spec;
+                            refs["equipment.cursorSkinnedModel"] = rest.find('.') == std::string::npos ? spec : std::string("none");
+                        }
+                    } else if (qb::parse_guid(pm, &parsed) && !parsed.zero()) {
+                        refs["equipment.cursorModel"] = qb::guid_text(parsed);
                         refs["equipment.cursorSkinnedModel"] = "none";
                     } else if (gltf) {
                         // Matches CosmeticCompiler.WornModelGuid(mod, file): <mod>:model:<path without extension, '/'-normalized>
                         std::string norm = pm;
                         for (char& ch : norm)
                             if (ch == '\\') ch = '/';
-                        const size_t dot = norm.rfind('.');
-                        const size_t slash = norm.rfind('/');
-                        const std::string stem = (dot != std::string::npos && (slash == std::string::npos || dot > slash)) ? norm.substr(0, dot) : norm;
-                        refs["equipment.cursorModel"] = qb::guid_text(qb::derive_guid(mod, "model", stem));
-                        refs["equipment.cursorSkinnedModel"] = "none";
+                        const bool rooted = norm.empty() || norm[0] == '/' || (norm.size() >= 2 && norm[1] == ':');
+                        if (!rooted && norm.find("..") == std::string::npos) {
+                            const size_t dot = norm.rfind('.');
+                            const size_t slash = norm.rfind('/');
+                            const std::string stem = (dot != std::string::npos && (slash == std::string::npos || dot > slash)) ? norm.substr(0, dot) : norm;
+                            refs["equipment.cursorModel"] = qb::guid_text(qb::derive_guid(mod, "model", stem));
+                            refs["equipment.cursorSkinnedModel"] = "none";
+                        }
                     }
                 }
                 qb::ojson ro = {{"summonItem",
@@ -343,7 +353,6 @@ qb::ojson npcs_from_blocks(const std::string& mod, const std::vector<qb::ojson>&
                                   {"refs", std::move(refs)}}}};
                 if (roster.contains("unlockedBy")) ro["unlock"] = roster["unlockedBy"];
                 if (roster.contains("roamingRange")) ro["roamingRange"] = roster["roamingRange"];
-                const bool own_ws = roster.contains("ownWorkshop") && roster["ownWorkshop"].is_boolean() && roster["ownWorkshop"].get<bool>();
                 if (own_ws) {
                     ro["workshop"] = "workshop:" + qb::guid_text(qb::derive_guid(mod, "npc-workshop", key));
                 } else if (roster.contains("workshop") && roster["workshop"].is_string()) {

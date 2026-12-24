@@ -974,6 +974,38 @@ void npc_blocks_own_workshop_and_preview_model() {
     CHECK(out["plain"]["roster"]["workshop"] == "0xc4acc104");
     CHECK(out["plain"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == "item:Prop_Crate.iconModel");
     CHECK(out["plain"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "none");
+
+    // Parity with Kiln.Blocks ResolvePreviewModel and conflict checks, plus legacy byte-for-byte shape.
+    const qb::ojson edge = qb::ojson::parse(R"({
+        "npcs": {
+            "legacy": { "name": "OldFisher", "body": "fisher", "roster": {} },
+            "upper_guid": { "name": "Upper", "body": "fisher", "roster": { "previewModel": "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE" } },
+            "trimmed_item": { "name": "Trimmed", "body": "fisher", "roster": { "previewModel": "item:  Prop_Crate  " } },
+            "nil_guid": { "name": "Nil", "body": "fisher", "roster": { "previewModel": "00000000-0000-0000-0000-000000000000" } },
+            "blank_item": { "name": "Blank", "body": "fisher", "roster": { "previewModel": "item:   " } },
+            "escape_glb": { "name": "Esc", "body": "fisher", "roster": { "previewModel": "../escape.glb" } },
+            "rooted_glb": { "name": "Root", "body": "fisher", "roster": { "previewModel": "/abs/model.glb" } },
+            "win_abs_glb": { "name": "WinAbs", "body": "fisher", "roster": { "previewModel": "C:\\abs\\model.glb" } },
+            "conflict": { "name": "Bad", "body": "fisher", "roster": { "ownWorkshop": true, "workshop": "0x8dca2c49" } }
+        }
+    })");
+    const qb::ojson eout = npcs_from_blocks("village", {edge});
+    CHECK(eout["legacy"]["roster"]["workshop"] == "0xc4acc104");
+    CHECK(!eout["legacy"]["roster"].contains("workshopLabel"));
+    CHECK(eout["legacy"]["roster"]["summonItem"]["refs"].size() == 1 &&
+          eout["legacy"]["roster"]["summonItem"]["refs"].contains("equipment.placedEntity"));
+
+    CHECK(eout["upper_guid"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == guid);
+    CHECK(eout["upper_guid"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "none");
+
+    CHECK(eout["trimmed_item"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == "item:Prop_Crate");
+    CHECK(eout["trimmed_item"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "item:Prop_Crate");
+
+    for (const char* bad_npc : {"nil_guid", "blank_item", "escape_glb", "rooted_glb", "win_abs_glb"}) {
+        const auto& refs = eout[bad_npc]["roster"]["summonItem"]["refs"];
+        CHECK(!refs.contains("equipment.cursorModel") && !refs.contains("equipment.cursorSkinnedModel"));
+    }
+    CHECK(!eout.contains("conflict"));
 }
 
 int main(int argc, char** argv) {
