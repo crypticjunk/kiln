@@ -780,8 +780,8 @@ static void threads(const fs::path& root) {
     std::printf("%-58s %zu materials, 1 and 8 threads: the same output and index; the count climbs to %zu of %zu\n", "the number of threads", mats.size(), last, total);
 }
 
-// Transparent surfaces have no maps to prepare: the ordinary materials around them keep their own maps, errors and records, and every material
-// counts in the progress. (Without a shader file a surface draws the game's grid in its tint, with a warning: enough for the order.)
+// Transparent surfaces have no maps to prepare: the ordinary materials around them keep their own maps, errors and records, and
+// each surface has its place in the progress. (Without a shader file a surface draws the game's grid in its tint, with a warning: enough for the order.)
 static void surfaces_between(const fs::path& root) {
     const fs::path dir = root / "glass";
     ojson ordinary;
@@ -831,14 +831,24 @@ static void surfaces_between(const fs::path& root) {
     for (const auto& b : plain.r.blobs)  // the maps of the ordinary ones: the same bytes as without the surfaces
         CHECK(std::any_of(one.r.blobs.begin(), one.r.blobs.end(), [&](const auto& x) { return x.hash == b.hash && x.data == b.data && x.what == b.what; }));
 
-    size_t last = 0, total = 0;
+    // The ordinary ones are counted while they are made; after them the surfaces, each named as it is begun, as effects are.
+    size_t made = 0, of_made = 0;
+    std::vector<std::string> panes;
     kvb::CookOptions opt;
     opt.read_file = read_file;
     opt.threads = 8;
-    opt.progress = [&](const std::string&, size_t, size_t, const char*, const std::string&, size_t done, size_t of) { last = done, total = of; };
+    opt.progress = [&](const std::string&, size_t, size_t, const char*, const std::string& name, size_t done, size_t of) {
+        if (name.starts_with("pane")) {
+            CHECK(done == panes.size() && of == 3);
+            panes.push_back(name);
+        } else {
+            CHECK(panes.empty());
+            made = done, of_made = of;
+        }
+    };
     kvb::cook_mods({mod}, opt);
-    CHECK(total == mixed.size() && last == total);
-    std::printf("%-58s %zu materials, 3 of them surfaces: the count ends at %zu of %zu\n", "transparent surfaces between ordinary ones", mixed.size(), last, total);
+    CHECK(made == ordinary.size() && of_made == made && panes == (std::vector<std::string>{"pane1", "pane2", "pane3"}));
+    std::printf("%-58s %zu ordinary ones as without the %zu surfaces\n", "transparent surfaces between ordinary materials", made, panes.size());
 }
 
 // cook/tasks.h: what is held at once stays within the budget (one larger than it goes alone), and a throwing task ends the run with its
