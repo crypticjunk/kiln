@@ -318,7 +318,7 @@ public sealed unsafe class CreatureTalkTests : IDisposable
         var peer33 = new SpeechPeer(2, Remote33Player, Dialog: true, CreatureTalk: false);
         Peers.AddRange([peer10, peer33]);
 
-        Npcs.MenuLine(CalmMerchant).Replace(UiText.Of(("en", "Greetings!"), ("de", "Seid gegrüßt!")));
+        Npcs.MenuLine(CalmMerchant).Replace([UiText.Of(("en", "Greetings!"), ("de", "Seid gegrüßt!"))]);
         Npcs.Topics(CalmMerchant).Set(new NpcTopic("trade", UiText.Of(("en", "Trade"), ("de", "Handeln")))
         {
             OpenScreen = EntityScreenKind.NpcCrafting,
