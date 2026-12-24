@@ -390,6 +390,9 @@ tried in a live game**):
 | Multi-part bosses | Child collider/weakspot parts lack `Movement`, but `OnHit`/`OnKill` (`targetRootEntity`) and `OnHitDealt` (`RootTarget`) check the root boss entity, which has `Movement` | `Creatures` |
 | Training dummies | 0/9 dummy templates (`Faction` + `Destructible`, no `Movement`) | `Objects` |
 
+An entity that is already gone when the trigger is read counts as an object: a broken prop can vanish in the same step, while
+a killed creature leaves its corpse.
+
 Two non-creature helper templates in the game's data (`Prop_Player_Ally_Totem_Ice_AOE` and `2_Player_Building_Spark`)
 also carry `Movement` and classify as `Creatures` if ever hit.
 
@@ -492,7 +495,7 @@ All but the projectile find who they reach by a query, as an area does: through 
 ### Area effects hitting props (since 1.0)
 The game's area queries only return entities with a faction, so `AreaBlock`, `AroundBlock`, `ConeBlock`, `ZoneBlock` and
 `BeamBlock` (including channeled beams and eternal twins) leave barrels, crates and furniture untouched by default. Set
-`HitProps` (`PropTargets`) on any of those blocks to also apply its `Effects` to breakable props inside the shape:
+`HitProps` (`PropTargets`) on any of those blocks to also deal the `Damage` of its `Effects` to breakable props inside the shape:
 
 | Value (JSON) | Hits |
 |---|---|
@@ -517,6 +520,10 @@ Blocks.Define("shatter-nova", new SpellBlock
   "effects": [ { "damage": { "blunt": 35, "wood": 40, "stone": 40 } } ] }
 ```
 
+- **What reaches a prop.** The numbers of each effect's `Damage` (`Then` effects included), with its `Knockback` and
+  `Flinch`. Everything else in the list is for creatures: a `Run` native is not asked about props, and shares of maximum
+  health, heals, restores and statuses do nothing to them. An effect's `Chance` is rolled once for all props of the
+  burst, not per prop. A nested `Area` has its own `HitProps`. Effects with `On = EffectOn.Caster` never hit props.
 - **What counts as a prop.** Kiln checks each candidate's template once and caches it: templates with `Destructible` and
   none of `DamageSusceptibility`, `Faction`, `MiningNode`, `DynamicUpgrade`, `BaseIdComponent`, `InventorySetup` or
   `Inventory` (and skips props carrying `DisableDestructible`, `InventorySetup` or `Inventory` at runtime). Player
