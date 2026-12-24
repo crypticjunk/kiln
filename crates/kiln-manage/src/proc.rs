@@ -169,6 +169,105 @@ impl Finder {
     }
 }
 
+/// The process table of a watcher that looks every second (the launcher's `kiln-watch`): one look a round serves every
+/// game, and on Linux only what is new since the last look is read. Reading every process anew for every game, every
+/// second, took about a fifth of a core with nine game installs and a desktop's thousand processes (33.30).
+///
+/// Linux: each look lists /proc (one read). A process's name and first argument are read when it appears and on its next
+/// [`YOUNG_LOOKS`] looks (between fork and exec it still looks like its parent). Its name alone is read again every
+/// [`RENAME_LOOKS`]th look, so an older process that became another program is seen too, and the rest of it only when
+/// the name changed. A process that matches the game by name is read afresh by every [`Table::find`].
+///
+/// Windows: one Toolhelp snapshot per exe name per look ([`Finder`]).
+#[derive(Default)]
+pub struct Table {
+    #[cfg(not(windows))]
+    rows: std::collections::BTreeMap<u32, Row>,
+    #[cfg(not(windows))]
+    looks: u64,
+    #[cfg(windows)]
+    finder: Finder,
+}
+
+#[cfg(not(windows))]
+const YOUNG_LOOKS: u8 = 10;
+#[cfg(not(windows))]
+const RENAME_LOOKS: u64 = 10;
+
+#[cfg(not(windows))]
+struct Row {
+    name: String,
+    argv0: Option<String>,
+    /// Looks left in which it is read again whole.
+    young: u8,
+}
+
+/// What a look reads (/proc; the tests count it).
+#[cfg(not(windows))]
+trait Source {
+    fn pids(&mut self) -> Vec<u32>;
+    fn name(&mut self, pid: u32) -> Option<String>;
+    fn argv0(&mut self, pid: u32) -> Option<String>;
+}
+
+#[cfg(not(windows))]
+fn read(source: &mut impl Source, pid: u32, young: u8) -> Option<Row> {
+    source.name(pid).map(|name| Row { name, argv0: source.argv0(pid), young })
+}
+
+#[cfg(not(windows))]
+impl Table {
+    /// Looks at the process table: once a round, before the round's [`Table::find`]s.
+    pub fn look(&mut self) {
+        self.look_with(&mut imp::Procfs);
+    }
+
+    fn look_with(&mut self, source: &mut impl Source) {
+        let first = self.looks == 0;
+        self.looks += 1;
+        let renames = self.looks % RENAME_LOOKS == 0;
+        let mut rows = std::collections::BTreeMap::new();
+        for pid in source.pids() {
+            let row = match self.rows.remove(&pid) {
+                Some(row) if row.young > 0 => read(source, pid, row.young - 1),
+                Some(row) if renames => match source.name(pid) {
+                    Some(name) if name == row.name => Some(row),
+                    Some(_) => read(source, pid, YOUNG_LOOKS),
+                    None => None,
+                },
+                Some(row) => Some(row),
+                // the first look's processes have been running for a while
+                None => read(source, pid, if first { 0 } else { YOUNG_LOOKS }),
+            };
+            if let Some(row) = row {
+                rows.insert(pid, row);
+            }
+        }
+        self.rows = rows;
+    }
+
+    /// The processes of the last look that are named after `exe`, by pid.
+    fn named<'a>(&'a self, exe: &'a str) -> impl Iterator<Item = u32> + 'a {
+        self.rows.iter().filter(move |(_, row)| named(&row.name, row.argv0.as_deref(), exe)).map(|(pid, _)| *pid)
+    }
+
+    /// [`find_exe`] among the processes of the last look (the lowest pid of those that match).
+    pub fn find(&mut self, dir: &Path, exe: &str) -> Option<ProcessInfo> {
+        self.named(exe).find_map(|pid| still_running(pid, dir, exe))
+    }
+}
+
+#[cfg(windows)]
+impl Table {
+    pub fn look(&mut self) {
+        self.finder = Finder::default();
+    }
+
+    pub fn find(&mut self, dir: &Path, exe: &str) -> Option<ProcessInfo> {
+        self.finder.find(dir, exe).ok().flatten()
+    }
+}
+
 #[cfg(any(windows, test))]
 fn require_image_paths(candidates: &[(ProcessInfo, Extra)]) -> Result<()> {
     if let Some((p, _)) = candidates.iter().find(|(p, _)| p.exe.is_none()) {
@@ -211,7 +310,11 @@ fn matches_exe(p: &ProcessInfo, extra: &Extra, want_dir: &Path, want_exe: &Path,
 
 /// Linux/Wine: the process is named after the exe (comm), or its argv[0] is the exe's path.
 fn name_matches(p: &ProcessInfo, exe: &str) -> bool {
-    p.name.eq_ignore_ascii_case(&comm_of(exe)) || p.cmdline.first().is_some_and(|a| win_basename(a).eq_ignore_ascii_case(exe))
+    named(&p.name, p.cmdline.first().map(String::as_str), exe)
+}
+
+fn named(name: &str, argv0: Option<&str>, exe: &str) -> bool {
+    name.eq_ignore_ascii_case(&comm_of(exe)) || argv0.is_some_and(|a| win_basename(a).eq_ignore_ascii_case(exe))
 }
 
 fn win_basename(s: &str) -> &str {
@@ -477,6 +580,21 @@ mod imp {
         Some(Light { pid, name: comm.trim_end().to_string(), cmdline: cmdline(pid) })
     }
 
+    /// [`super::Table`]'s reads.
+    pub struct Procfs;
+
+    impl super::Source for Procfs {
+        fn pids(&mut self) -> Vec<u32> {
+            pids()
+        }
+        fn name(&mut self, pid: u32) -> Option<String> {
+            fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|c| c.trim_end().to_string())
+        }
+        fn argv0(&mut self, pid: u32) -> Option<String> {
+            cmdline(pid).into_iter().next()
+        }
+    }
+
     /// Every process's pid, comm and argv, by pid (two reads each; `list` does five).
     pub fn list_light() -> Vec<Light> {
         let mut out: Vec<Light> = pids().into_iter().filter_map(light).collect();
@@ -678,6 +796,101 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process table that counts what is read of it.
+    #[cfg(not(windows))]
+    #[derive(Default)]
+    struct Fake {
+        processes: std::collections::BTreeMap<u32, (&'static str, &'static str)>,
+        listings: usize,
+        reads: usize,
+    }
+
+    #[cfg(not(windows))]
+    impl Source for Fake {
+        fn pids(&mut self) -> Vec<u32> {
+            self.listings += 1;
+            self.processes.keys().copied().collect()
+        }
+        fn name(&mut self, pid: u32) -> Option<String> {
+            self.reads += 1;
+            self.processes.get(&pid).map(|p| p.0.to_string())
+        }
+        fn argv0(&mut self, pid: u32) -> Option<String> {
+            self.reads += 1;
+            self.processes.get(&pid).map(|p| p.1.to_string())
+        }
+    }
+
+    /// The watcher's minute with nothing changing, on a desktop with a thousand processes and nine game installs: what
+    /// the look a round costs. Read anew for every game it was 9 x 60 x (1 listing + 2 x 1000 reads) = 540 listings and
+    /// 1,080,000 reads.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_minute_of_the_watchers_looks_reads_every_name_six_times_and_no_more() {
+        let mut fake = Fake { processes: (1..=1000).map(|pid| (pid, ("bash", "/bin/bash"))).collect(), ..Default::default() };
+        let mut table = Table::default();
+        table.look_with(&mut fake);
+        assert_eq!(fake.reads, 2000, "the first look reads every process");
+        (fake.listings, fake.reads) = (0, 0);
+        for _ in 0..60 {
+            table.look_with(&mut fake);
+        }
+        assert_eq!((fake.listings, fake.reads), (60, 6000));
+        // one new process: its two reads in the look it appears in and in the ten after
+        fake.processes.insert(2000, ("sleep", "sleep"));
+        fake.reads = 0;
+        for _ in 0..20 {
+            table.look_with(&mut fake);
+        }
+        assert_eq!(fake.reads, 2 * 11 + 2 * 1000 + 1, "22 for the new one, two rename rounds (the new one is in one)");
+    }
+
+    /// The game is seen as soon as it was before: at the look it appears in, at the next one when it was caught between
+    /// fork and exec, and within ten looks when an old process becomes it.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_watchers_looks_see_a_new_game_a_late_exec_and_a_renamed_process() {
+        const EXE: &str = "enshrouded.exe";
+        let mut fake = Fake { processes: [(10, ("bash", "/bin/bash"))].into(), ..Default::default() };
+        let mut table = Table::default();
+        table.look_with(&mut fake);
+        let found = |t: &Table| t.named(EXE).collect::<Vec<_>>();
+        assert!(found(&table).is_empty());
+        fake.processes.insert(20, ("enshrouded.exe", "Z:\\game\\enshrouded.exe"));
+        fake.processes.insert(30, ("wine64", "wine64"));
+        table.look_with(&mut fake);
+        assert_eq!(found(&table), [20], "a new process");
+        fake.processes.insert(30, ("GameThread", "Z:\\game\\enshrouded.exe"));
+        table.look_with(&mut fake);
+        assert_eq!(found(&table), [20, 30], "a young process that exec'd, matched by its first argument");
+        fake.processes.remove(&20);
+        table.look_with(&mut fake);
+        assert_eq!(found(&table), [30], "it ended");
+        for _ in 0..30 {
+            table.look_with(&mut fake);
+        }
+        fake.processes.insert(10, ("enshrouded.exe", "enshrouded.exe"));
+        let looks = (1..=20).find(|_| {
+            table.look_with(&mut fake);
+            found(&table).contains(&10)
+        });
+        assert!(looks.is_some_and(|n| n <= 10), "an old process that became the game: {looks:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_watchers_table_finds_what_find_exe_finds() {
+        let me = std::env::current_exe().unwrap();
+        let name = me.file_name().unwrap().to_str().unwrap();
+        let dir = std::env::current_dir().unwrap();
+        let mut table = Table::default();
+        table.look();
+        let found = table.find(&dir, name).map(|p| p.pid);
+        assert_eq!(found, find_exe(&dir, name).unwrap().map(|p| p.pid));
+        assert!(found.is_some(), "this test's own process");
+        assert!(table.find(&dir, "no-such-program.exe").is_none());
+    }
 
     #[test]
     fn windows_game_candidates_with_unreadable_image_paths_refuse_changes() {
