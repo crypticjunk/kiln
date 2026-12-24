@@ -284,6 +284,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
             var previous = (JsonObject)document.Data["current"]!.DeepClone();
             var promoted = (JsonObject)choice.Pair.DeepClone();
             promoted.Remove("revision");
+            promoted.Remove(PlayerStorageDocument.OfferedMark);  // taken now: this document's own line goes on from it
             if (JsonNode.DeepEquals(previous["emptyFallback"], promoted["emptyFallback"])
                 && JsonNode.DeepEquals(previous["storages"], promoted["storages"]) && JsonNode.DeepEquals(previous["parked"], promoted["parked"]))
             {
@@ -333,19 +334,23 @@ internal sealed class PlayerStorageStore(WorldStore owner)
     }
 
     /// <summary>A trusted player's copy that came after the join decided without it: never swapped in, but its pairs ride
-    /// on as the oldest history, since this server's carried updates replace the player's sidecar value from now on.</summary>
-    internal void KeepLate(CharacterKey character, string clientJson)
+    /// on as the oldest history, since this server's carried updates replace the player's sidecar value from now on. True
+    /// when they may (<see cref="PlayerStorageDocument.Covers"/>): false leaves the player's own storage with them.</summary>
+    internal bool KeepLate(CharacterKey character, string clientJson)
     {
-        if (!_visits.TryGetValue(character, out var visit) || visit.Document.ReadOnly) return;
+        if (!_visits.TryGetValue(character, out var visit) || visit.Document.ReadOnly) return false;
         PlayerStorageDocument late;
         try { late = PlayerStorageDocument.Read(clientJson, character.Id); }
         catch (InvalidDataException e)
         {
             SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: late client copy unusable, the player keeps it: {e.Message}");
-            return;
+            return false;
         }
+        var covered = visit.Document.Covers(late);
         var added = visit.Document.KeepAsHistory(late);
-        SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: client copy came after the join timeout; not restored, {added} pair(s) kept as history");
+        SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: client copy came after the join timeout; not restored, {added} pair(s) kept as history" +
+            (covered ? "" : "; it holds storage this server has not had, so the player keeps it and gets no storage from here this visit"));
+        return covered;
     }
 
     private void Restore(Visit visit, bool paired, string source)

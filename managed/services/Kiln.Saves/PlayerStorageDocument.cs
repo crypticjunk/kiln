@@ -154,6 +154,7 @@ internal sealed class PlayerStorageDocument
             if (Pairs(pair, revision).All(p => p.Witness.Length == 0 || known.Contains((p.Witness, p.Revision)))) continue;
             var copy = (JsonObject)pair.DeepClone();
             copy["revision"] = revision;
+            copy[OfferedMark] = true;  // not a pair this document's own line went through (Covers)
             Data["history"]!.AsArray().Add(copy);
             foreach (var p in Pairs(pair, revision)) known.Add((p.Witness, p.Revision));
             added++;
@@ -161,6 +162,31 @@ internal sealed class PlayerStorageDocument
         MergeReturns(other);
         return added;
     }
+
+    /// <summary>On a history pair that came from a late offer (<see cref="KeepAsHistory"/>).</summary>
+    internal const string OfferedMark = "offered";
+
+    /// <summary>Whether putting this document's current storage over the player's copy <paramref name="theirs"/> loses
+    /// nothing they have: they hold nothing, or what they hold is what this document holds now, or what this document
+    /// itself held at their number (a pair of its own, not one a late offer added). A first visit, and a player who changed
+    /// their storage elsewhere since, are neither. Items count by storage and bytes, whatever their slot.</summary>
+    internal bool Covers(PlayerStorageDocument theirs)
+    {
+        if (ReadOnly || theirs.ReadOnly) return false;
+        var isolated = Data["quarantine"]!.AsArray().OfType<JsonObject>().Select(q => q["record"]?.ToJsonString()).ToHashSet();
+        if (theirs.Data["quarantine"]!.AsArray().OfType<JsonObject>().Any(q => !isolated.Contains(q["record"]?.ToJsonString()))) return false;
+        var current = theirs.Data["current"]!.AsObject();
+        var held = Items(current);
+        if (held.Count == 0 || Items(Data["current"]!.AsObject()).SequenceEqual(held)) return true;
+        var (witness, revision) = (Text(current["witness"]), theirs.Revision);
+        return Entries().Any(e => e.Pair[OfferedMark] is null && Pairs(e.Pair, e.Revision).Any(p => p.Revision == revision && p.Witness == witness)
+            && Items(e.Pair).SequenceEqual(held));
+    }
+
+    private static List<string> Items(JsonObject pair) => new[] { pair["storages"], pair["parked"] }.OfType<JsonObject>()
+        .SelectMany(bags => bags.SelectMany(bag => (bag.Value?["records"] as JsonArray ?? [])
+            .Select(r => bag.Key + " " + Convert.ToHexString(Convert.FromBase64String(Text(r!["b64"])).AsSpan(1)))))
+        .Order(StringComparer.Ordinal).ToList();
 
     internal bool AcknowledgesAfterReturn(StorageChoice choice)
     {

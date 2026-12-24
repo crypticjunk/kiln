@@ -126,6 +126,11 @@ internal static class CharacterSync
         /// <summary>A late offer with a newer revision: the number the player's copy keeps, and only storage and give numbers
         /// go to it (null: the usual updates).</summary>
         public long? KeptRevision;
+        /// <summary>This server's storage does not go to the player's copy this visit: it came too late and holds what this
+        /// server has not had (or is not judged yet).</summary>
+        public bool StorageKept;
+        public bool StorageRestored;  // this visit's Join ran
+        public string? LateCopy;      // a late offer's storage that waits for it
         public readonly TimeSpan HelloUntil = Clock() + StorageOfferWindow.Timeout;  // server-owned: its StorageWindow is decided at the join
         public string? StorageOffer;
         public TimeSpan? StorageWaitSince;
@@ -337,7 +342,7 @@ internal static class CharacterSync
     /// else of the character is sent or deleted, since the session no longer follows the character's progress.</summary>
     private static void PushLeavingStorage(Session s)
     {
-        if (s.ServerOwned || s.Key.Id == Guid.Empty || SavesRuntime.Store.Storage.Carried(s.Key) is not { } storage) return;
+        if (s.ServerOwned || s.StorageKept || s.Key.Id == Guid.Empty || SavesRuntime.Store.Storage.Carried(s.Key) is not { } storage) return;
         var at = (Mod: PlayerStorageStore.Mod, Key: PlayerStorageStore.Key);
         if ((s.Sent is not null && s.Sent.TryGetValue(at, out var sent) && sent == storage) || (s.Acked.TryGetValue(at, out var acked) && acked == storage)) return;
         var revision = s.KeptRevision ?? CharacterStore.RevisionOf(s.Key) + 1;
@@ -461,12 +466,29 @@ internal static class CharacterSync
             SavesRuntime.Log(LogLevel.Error, $"player-storage: {s}: restore failed, storage stays as stored: {e.Message}");
             return;
         }
-        s.StorageJoined = true;
+        s.StorageJoined = s.StorageRestored = true;
+        if (s.LateCopy is { } copy)
+        {
+            s.LateCopy = null;
+            KeepLate(s, copy);
+        }
         if (SavesRuntime.Store.Storage.Notice(s.Key) is { } notice)
         {
             TellStorageNotice(s.Entity, notice); // Plain server chat also reaches vanilla peers without kiln:character.
             if (s.Local) ShowStorageNotice(notice);
             else if (s.Peer is not null && _channel is not null) _channel.SendTo(s.Peer, Answer(s, false, "player-storage: " + notice));
+        }
+    }
+
+    /// <summary>Too late to restore from. This server's updates would replace that copy on the player's side, so keep its
+    /// pairs, and send nothing over storage this server has not had.</summary>
+    private static void KeepLate(Session s, string copy)
+    {
+        try { s.StorageKept = !SavesRuntime.Store.Storage.KeepLate(s.Key, copy); }
+        catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException or JsonException)
+        {
+            s.StorageKept = true;
+            SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: late client copy not kept, the player keeps it: {e.Message}");
         }
     }
 
@@ -496,12 +518,8 @@ internal static class CharacterSync
         else if (s.StorageWindow.TimedOut && s.StorageTrusted
                  && offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } copy)
         {
-            // Too late to restore from; this server's updates will replace that copy on the player's side, so keep its pairs.
-            try { SavesRuntime.Store.Storage.KeepLate(s.Key, copy); }
-            catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException or JsonException)
-            {
-                SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: late client copy not kept: {e.Message}");
-            }
+            if (s.StorageRestored) KeepLate(s, copy);
+            else (s.LateCopy, s.StorageKept) = (copy, true);  // judged when the storage is restored (RestoreStorage)
         }
         // A late offer newer than our copy takes nothing in: what was earned in this visit stays, the player's copy keeps its
         // number (so the next join decides about progress as after a visit with no offer), and only storage and give
@@ -649,7 +667,7 @@ internal static class CharacterSync
         var snap = Canon(mine);
         var storageAt = (Mod: PlayerStorageStore.Mod, Key: PlayerStorageStore.Key);
         snap.Remove(storageAt);
-        var storage = s.StorageTrusted ? SavesRuntime.Store.Storage.Carried(s.Key) : null;
+        var storage = s.StorageTrusted && !s.StorageKept ? SavesRuntime.Store.Storage.Carried(s.Key) : null;
         if (storage is not null) snap[storageAt] = storage;
         bool MayDelete((string Mod, string Key) at) => at == storageAt ? storage is not null : progress;
         var changes = new Dictionary<string, Dictionary<string, JsonElement?>>(StringComparer.Ordinal);
