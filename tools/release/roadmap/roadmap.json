@@ -9374,6 +9374,12 @@
           "gamePending": true
         },
         {
+          "title": "Rented servers can be changed again",
+          "text": "Since 33.30 the launcher refused every change when a mod on the server was no longer in your Library in that version.",
+          "area": "launcher",
+          "kind": "fix"
+        },
+        {
           "title": "A character's extra storage on busy servers",
           "text": "One lost message could leave it missing after joining. Kiln asks for it again and gives the game the full 15 seconds to answer.",
           "area": "servers",
