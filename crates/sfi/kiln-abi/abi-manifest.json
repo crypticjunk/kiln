@@ -3727,6 +3727,9 @@
         "KilnFlightReading": {
           "align": 8,
           "fields": {
+            "ahead": 304,
+            "ahead_attitude": 328,
+            "ahead_seconds": 344,
             "attitude": 160,
             "body": 176,
             "command_step": 24,
@@ -3737,19 +3740,23 @@
             "height": 56,
             "landing": 104,
             "landing_broken": 152,
+            "max_mps": 376,
             "mode": 64,
             "phase": 4,
             "pivot": 288,
+            "place": 352,
             "profile": 72,
             "reserved": 156,
             "reserved2": 300,
+            "reserved3": 348,
+            "reserved4": 380,
             "result": 8,
             "size": 0,
             "step": 16,
             "take_off": 12,
             "velocity": 32
           },
-          "size": 304
+          "size": 384
         },
         "KilnFlightState": {
           "align": 8,
@@ -3787,14 +3794,17 @@
             "look_x": 60,
             "look_y": 64,
             "look_z": 68,
+            "max_mps": 128,
             "pivot": 88,
+            "place": 104,
             "reserved": 100,
+            "reserved2": 132,
             "size": 0,
             "velocity_x": 48,
             "velocity_y": 52,
             "velocity_z": 56
           },
-          "size": 104
+          "size": 136
         },
         "KilnGroundDriveCommand": {
           "align": 8,
@@ -3840,7 +3850,7 @@
           "size": 56
         }
       },
-      "sha256": "b9c6c49d3f09b7e4b2d2a6cf4185f63242b43512befc2b76bceff71986ac252b"
+      "sha256": "f54d6c2d4adab75eb2a2e832abcbaad0ed1aeaf9a139eadbbcb5198527de4ed6"
     },
     "native/core/abi/services/kiln_creature_model.h": {
       "function_macros": [],
@@ -17207,7 +17217,7 @@
   },
   "outputs": {
     "src/bindings.rs": "2e02272c81ca9711cd2b3e90ce3d23c5f88aa8ec30b7c8adb460fc61b44f316f",
-    "src/layout.rs": "076ad0b84aa20492dac3104d10ad9bff23e6254f7ed0e84dcbc9a9cd9c900c51",
+    "src/layout.rs": "4e6d67d410bfd4c415e25d99d208fad28039e4ce693f9261dac3aff1bfb8a648",
     "src/services/kiln_abilities.rs": "309c3821951700adea5884396ee67b1c26a872c5b5ffdd8809332eeafb608cf0",
     "src/services/kiln_action_speed.rs": "e85964d82278505ab6b9debd9f29e553a260cab6157a916b6e337c3105a83d7c",
     "src/services/kiln_assets.rs": "4bdaf9fca201118cf90cf8b8c93d0db7f7e46e855bf2ee08829c28057e3ea426",
@@ -17241,7 +17251,7 @@
     "src/services/kiln_combat_shelter.rs": "dcff034c19d3adafcabcd8c60bc8054adaec731df566a0ae6aee1926577b964a",
     "src/services/kiln_component_changes.rs": "91d043f6b4257e141af61bc4659fcb8a5d3be65dbcdfac9d338dc9910f108288",
     "src/services/kiln_content.rs": "3d22d58cb509a46d863070f8ab85165a8ef4867909bed91a688b0c323ce02d4d",
-    "src/services/kiln_creature_control.rs": "855e90838e2761fb6692db78b683c15443fd46338b3c9e7ba1091d4c3495acb5",
+    "src/services/kiln_creature_control.rs": "e92de58d4b550580fc73c21745dfbfdb09512f821e0f7f7e3ff45ea642566e1c",
     "src/services/kiln_creature_model.rs": "90c7e23ad249d4891c460a5207663c6e95e153d9eac7bfb61d4fd2d59cd7e997",
     "src/services/kiln_creatures.rs": "f53b9ab8372fbcea6c53804065960b68c41dacb85898457419e1f931accfaf34",
     "src/services/kiln_decisions.rs": "f9d377e84fd02ce4eed6cb8e7c0120eeac441fc710a60c5fcff008998db8b6ab",

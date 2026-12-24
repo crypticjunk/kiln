@@ -253,6 +253,29 @@ target's health read inside the conclusion. Kill credit: `combat_experience_sour
 (player ids get XP; client checklist). live: `Kill(A, attacker B): hit 2542: 119 -> 0 (killing blow)`, then
 `EntityDeathEvent: victim 2542, killer 2543, source 2543, origin Kiln … 45 ms after the kill`.
 
+## Repeats of a blow (server 27410843, exe `8fbc801b…`) [static]
+
+**The game records that an impact hit a target only when it applies the hit.** The conclusion (`0x199050`) asks
+`alreadyHit(impactId, target / rootTarget)` (`0x9a6a50`) only for records with `ignoreConsecutive` (`+0x14D`), keeps one
+record per root target and impactId, and calls the per-hit apply (`0x1941d0`), which inserts `(impactId, target, time)`
+into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whatever the health change.
+
+- A record that leaves the pending list before the conclusion (kiln.combat's canceled hit), or that is dropped before the
+  apply body runs (god mode, shelter, villager guard, pet rule), is never inserted. The program's next `applyDamage` on that
+  target is not filtered, so the blow is made again, in each step it lasts (lab: docs/kiln/services/combat.md, god mode).
+- **A hit whose health change was set to 0 does not come again.** The conclusion has no test of the amount, and the insert is
+  before the apply looks at it. Kiln's hold puts the hit back one step late, so the program can have made one more record in
+  between, which is offered too where the call has no `ignoreConsecutive` (Kiln drops the others: `PendingImpacts`). The HitEvent
+  goes out as for any hit, so reaction and push-back still come. Not tested in a running game.
+- **Strikes without a filter.** 56 of the 161 programs that call `applyDamage` can call it again from the same instance with neither
+  `filterConsecutiveHits` nor `ignoreConsecutive`: damage over time that waits between strikes (`433ed73d` 90 ms, `462c2dad` 144 ms,
+  most 0.5 or 1 s) and perks that strike at each HitEvent. Each is a new blow with the same impact id, so
+  `EntityHurtEvent.IsRepeat` looks back two steps only.
+- **What one blow is** (vanilla programs, server): a creature's ordinary swing is one impact instance per strike (the
+  sequence spawns an impact for each). 14 impact programs call `clearConsecutiveHits`, on a timer: zone spells and a few
+  creature attacks, which strike again from the same instance. A canceled strike of those is offered every step anyway
+  (it never enters the hit set), so nothing in the record separates its next strike from a repeat of the last.
+
 ## Death
 
 | What | Value | Where | Tag |
@@ -638,6 +661,36 @@ five exes; `@combat/DamageHit.player`): `(rootSource - 1) <= limit`. No 1023 cei
   directly, proving `ChargeTime + FireTime` as a strict lower bound for `CastInterval` (exact time depends on simulation
   step rounding and input timing).
 
+
+## Block and parry (server 27410843, exe `8fbc801b…`) [static]
+
+**Block is decided inside `applyDamage`** (`0x17ff90`), by the hit being computed. Its inputs (index: name): 0 `wasBlocked`
+(out), 1 `attacker`, 2 `target`, 15 `attackCategory`, 19 `canBeBlocked`, 20 `canCrit`, 7 `staminaMod`.
+
+- **Eligible** (`0x180c58..0x180c76`): the target's guard condition (`CombatFlags.canBlock`; no `CombatFlags` counts as yes)
+  and `canBeBlocked` unconnected **or** true. So a call that leaves the input alone **can be blocked**.
+- **Taken** (`0x181d58..0x181db9`): the angle computation succeeded, the target's actor has `actor::StateFlag.Blocking` (bit 2;
+  `0x3c620`), and the angle is within 80 degrees of straight ahead either way (`0x3c070`). For a player target (id 1..1023)
+  the angle is between the player's aim and the direction to the **attacker's** transform (`0x18a230`); for others between the
+  two transforms (`0x18a4c0`). Only x and z count (`0x3aa30`). An attacker without a transform blocks nothing. The path is the
+  same for guarding creatures.
+- **A taken hit**: health change 0; stamina from the un-armoured damage sum times `staminaMod` (1.0 unconnected, `0x180923`)
+  and the blocker's block modifiers of the hit's category; `HitEventFlags.WasBlocked`; `wasBlocked` written when connected
+  (`0x182504`). The apply (`0x1941d0`) takes the stamina, and sets `BlockBroken` in the HitEvent when none is left (`0x194c36`); the
+  health stays. With health change 0, kiln.combat reports neither a hurt nor a damaged event.
+- **What the other inputs cost.** `attackCategory` unconnected is `Other` (`0x180ae7`), and an empty mask makes the call do
+  nothing. `canCrit` unconnected allows the crit roll of a damaging hit (`0x1815a4..0x1815bb`, roll `0x1819e7`) with the
+  attacker entity's critical chance. The attacker's `DamageMod` (where the root source is a player), its modifiers against kinds
+  of targets and the hit-from-behind factors apply as well; those of an attack category do not to `Other`.
+- **What `attacker` feeds**: the attacker stats (damage modifiers, critical chance), the guard angle, and the source
+  transform at record `+0x108` (`0x1824bb`, the push-back's direction). The record's `rootSource` (`+0x90`) and `source`
+  (`+0xA4`) come from the impact, not from this argument. So an entity without stats at a chosen place can strike for
+  somebody: Kiln's blockable typed hit (`DamageOptions.Blockable`) does that.
+- **A creature's melee attack** in the data passes `attackCategory` `[Melee]` with `canBeBlocked` true (config values).
+- **Parry is not decided on a hit.** The player's own action program sends `keen::ecs::ParryEvent {attackerEntityId,
+  blockerEntityId, staminaDrain}` for targets the player's client chose (server program around `0xb6d60`); the attacker's
+  locomotion reads it and its attack stops. `applyDamage` sets no `WasParried` bit, and no hit carries an "is parryable"
+  input. Which creatures the client offers as parry targets was not read.
 
 ## Maximum health (kiln.combat, since 0.2.0-dev.32.11; server 27054986, exe `d6037fd6…`)
 
