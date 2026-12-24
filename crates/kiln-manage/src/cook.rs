@@ -89,6 +89,9 @@ pub struct CookOptions {
     /// The tools, and everything they start, run behind what else the computer does: Linux nice 19 and the idle I/O
     /// class (macOS nice 19), Windows the below-normal priority class. A background cook ([`crate::cook_ahead`]).
     pub low_priority: bool,
+    /// An animation or body block that fails is left out and the rest is cooked (`KILN_COOK_LEAVE_OUT` for the cook
+    /// tools): a player's cooks, the launcher's and the background one. An author's cook fails on it.
+    pub leave_out: bool,
 }
 
 /// Why a strict [`cook_folder`] stopped: `code` is `kiln cook`'s error code.
@@ -624,6 +627,18 @@ fn with_replaced(mut cmd: Command, replaced: Option<&Path>) -> Command {
     cmd
 }
 
+/// A cook tool's command that goes on without a block that fails, when it may (tools/animcook/anicook/blocks.py
+/// `leaving_out`). Set or cleared: never what this program was started with.
+fn with_leave_out(mut cmd: Command, leave_out: bool) -> Command {
+    cmd.env_remove("KILN_COOK_SKIP");
+    if leave_out {
+        cmd.env("KILN_COOK_LEAVE_OUT", "1");
+    } else {
+        cmd.env_remove("KILN_COOK_LEAVE_OUT");
+    }
+    cmd
+}
+
 /// Recipes with sound steps the blocks made, so that deleting the last sound block also removes its steps.
 fn has_sound_blocks(dir: &Path) -> bool {
     let has_sounds = std::fs::read_dir(dir.join("blocks")).into_iter().flatten().flatten()
@@ -850,6 +865,7 @@ fn cook_steps(tools: &CookTools, dir: &Path, opts: &CookOptions, replaced: Optio
             continue;
         }
         let mut cmd = with_replaced(with_receipt(tools.command(&tool).expect("the tool's script was found above")), replaced);
+        cmd = with_leave_out(cmd, opts.leave_out);
         match &opts.game {
             Some(g) => {
                 cmd.arg("--game").arg(g);
@@ -912,7 +928,7 @@ fn cook_steps(tools: &CookTools, dir: &Path, opts: &CookOptions, replaced: Optio
                 }
                 results.push(entry(Some(true), Some(false), None, None));
             } else if let Some(game) = &opts.game {
-                let mut cmd = with_replaced(with_receipt(tools.script_command(script)), replaced);
+                let mut cmd = with_leave_out(with_replaced(with_receipt(tools.script_command(script)), replaced), opts.leave_out);
                 cmd.arg("--game").arg(game).arg("looks").arg(dir).arg("--update-manifest");
                 // a model's GUID follows from the mod's id: a project whose kiln.mod.json is made by the build says it
                 if let Some(id) = opts.mod_id.as_deref().filter(|id| !id.is_empty() && !dir.join("kiln.mod.json").is_file()) {
@@ -2093,7 +2109,8 @@ pub fn cook_due_after_events(dirs: &crate::paths::DataDirs, install: &GameInstal
         return Ok(CookRun { mods: earlier(&[]), activation });
     }
     let tools = crate::cooktools::locate(locate);
-    let opts = CookOptions { game: Some(install.path.clone()), force: true, clean: true, limits: Limits::LAUNCHER, ..CookOptions::default() };
+    let opts = CookOptions { game: Some(install.path.clone()), force: true, clean: true, limits: Limits::LAUNCHER, leave_out: true,
+        ..CookOptions::default() };
     let mut run = match tools.as_ref() {
         Ok(t) => crate::cook_pool::cook_play_events(dirs, install, &jobs, t, &opts, on_event, stop)?,
         Err(e) => cook_mods_unless(install, &jobs, Err(e.message.clone()), &|_| None,
@@ -2507,6 +2524,24 @@ mod tests {
         let report = cook_folder_watched(&fake_tools(&d.join("t"), interpreter.to_str().unwrap()), folder, &opts,
             &mut |_, l| said.push(l.to_string()), &|| false).unwrap();
         (report, said)
+    }
+
+    /// A player's cook asks its tools to go on without a block that fails; an author's does not, whatever it was started with.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_players_cook_asks_its_tools_to_leave_blocks_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::library::TempDir::new(&std::env::temp_dir(), "cook-leave-out").unwrap();
+        let (game, folder) = cooked_mod(d.path());
+        let interpreter = d.path().join("tool");
+        std::fs::write(&interpreter, "#!/bin/sh\necho \"leave=${KILN_COOK_LEAVE_OUT:-off}\"\n").unwrap();
+        std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tools = fake_tools(&d.path().join("t"), interpreter.to_str().unwrap());
+        for (leave_out, told) in [(true, "leave=1"), (false, "leave=off")] {
+            let opts = CookOptions { game: Some(game.clone()), force: true, leave_out, ..CookOptions::default() };
+            let report = cook_folder(&tools, &folder, &opts, &mut |_| {}).unwrap();
+            assert!(report.ok && report.text.contains(told), "{}", report.text);
+        }
     }
 
     /// A cook tools stand-in: a "Python" that fails every run (`/bin/false`) or ends well (`/bin/true`).
