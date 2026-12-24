@@ -37,6 +37,7 @@
 //! | [`semver`] | port of SemVer.cs |
 //! | [`resolver`] | port of Resolver.cs |
 //! | [`library`] | the content-addressed mod library, import detection |
+//! | [`outside_mods`] | the mods that change the game outside Kiln (a warning, never a refusal) |
 //! | [`archive`] | 7z (in-process) and rar (a tool already on the PC) packages, unpacked under the import limits |
 //! | [`profile`] | profiles (`meta.json`), `profile.json`, activation |
 //! | [`notices`] | which activation notices the launcher has shown per game (`installs/<id>.notices-seen.json`) |
@@ -124,6 +125,7 @@ pub mod runtime_parts;
 pub mod blocked;
 pub mod archive;
 pub mod library;
+pub mod outside_mods;
 pub mod addons;
 pub mod mod_package;
 pub mod manifest;

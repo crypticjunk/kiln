@@ -844,10 +844,10 @@ std::string stamp_now() {
 void apply_staged_restore() {
     namespace restore = ksaves::restore;
     const auto req = g_backups / "restore.json";
+    const auto refused = g_backups / ("restore.refused-" + stamp_now() + ".json");
     std::error_code ec;
     if (g_client) {
         if (!std::filesystem::exists(req, ec)) return;
-        const auto refused = g_backups / ("restore.refused-" + stamp_now() + ".json");
         std::filesystem::rename(req, refused, ec);
         logf(KILN_LOG_WARN, "saves: refused dedicated restore on client (%s)", ec ? "request retained" : "request archived");
         return;
@@ -872,16 +872,24 @@ void apply_staged_restore() {
         logf(KILN_LOG_WARN, "saves: interrupted restore rolled back before startup");
     } else {
         if (!std::filesystem::exists(req, ec)) return;
-        try {
-            transaction.apply(result, stamp_now());
-            result["ok"] = true;
-            result["error"] = "";
-            logf(KILN_LOG_INFO, "saves: restore applied before startup: %s", result["backup"].get<std::string>().c_str());
-        } catch (const std::exception& e) {
-            const bool rolledBack = recover();
-            if (!rolledBack) std::filesystem::remove(req, ec);
-            result["error"] = e.what();
-            logf(KILN_LOG_ERROR, "saves: restore %s: %s", rolledBack ? "rolled back" : "refused", e.what());
+        const auto kiln_parent = g_backups.parent_path();
+        const auto server_marker = (kiln_parent.filename() == "kiln" ? kiln_parent.parent_path() : kiln_parent) / ".kiln-restore.json";
+        if (std::filesystem::exists(server_marker, ec)) {
+            std::filesystem::rename(req, refused, ec);  // kept as a request, it would replace days of play at a later start
+            result["error"] = "nothing was restored: a restore by the launcher or kilnctl was cut short (" + u8s(server_marker) + "). Start the server once with the launcher or kilnctl, which puts that right, then ask for this restore again";
+            logf(KILN_LOG_ERROR, "saves: %s", result["error"].get<std::string>().c_str());
+        } else {
+            try {
+                transaction.apply(result, stamp_now());
+                result["ok"] = true;
+                result["error"] = "";
+                logf(KILN_LOG_INFO, "saves: restore applied before startup: %s", result["backup"].get<std::string>().c_str());
+            } catch (const std::exception& e) {
+                const bool rolledBack = recover();
+                if (!rolledBack) std::filesystem::remove(req, ec);
+                result["error"] = e.what();
+                logf(KILN_LOG_ERROR, "saves: restore %s: %s", rolledBack ? "rolled back" : "refused", e.what());
+            }
         }
     }
     result["finished"] = stamp_now();

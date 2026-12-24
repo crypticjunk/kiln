@@ -32,6 +32,7 @@ import {
   sideNow as sideAsShown, sidesOf, switchOffCompanionMessage, type ModRow, type RowSide,
 } from "../../shell/mods";
 import { extractModDetails, safeExternalUrl } from "../../pages/mods/details";
+import { outsideText, SHARE_AUTHOR_URL } from "../../shell/outsideMods";
 import { SIDE_TIP, SIDE_WORD, choiceCount, sideChoices } from "../../components/SideChips";
 import { notifyAdd } from "../../shell/notices";
 import {
@@ -103,7 +104,8 @@ export default function Mods() {
       const rep = await runTask<AddReport>(() => api.foundAdd(game.id, mods.profileId!, f.path), { quiet: true });
       offerAdded(qc, game, rep);
       notifyAdd(rep);
-      if (rep.added.length || rep.already.length) toast.ok(t("deck.shared.isOn", { name: labelOf(r) }));
+      const outside = rep.import.outside;
+      if (rep.added.length || rep.already.length) toast.ok(t("deck.shared.isOn", { name: labelOf(r) }), outside?.length ? outsideText(outside) : undefined, outside?.length ? { ms: 0 } : {});
       else toast.error({ code: "refused", message: rep.import.skipped[0]?.reason ?? t("deck.mods.notTaken") }, t("deck.mods.notTakenTitle", { name: labelOf(r) }));
     } catch (e) { toast.error(e, t("deck.mods.couldNotAdd", { name: labelOf(r) })); }
     finally {
@@ -213,11 +215,13 @@ export default function Mods() {
       disabled: running,
     });
   }
-  if (newLook && focus) {
+  // (kiln#317) a companion found in the game folder is read-only: nothing to manage (its badge and note stay on the row)
+  const companionToManage = !!focus?.pairedCompanion && !focus.pairedCompanion.found && loaded;
+  // Classic has no mod details, except for the text behind a mod's "outside Kiln" mark (in the companion's menu when it has one)
+  if (focus && (newLook || (focus.outside && !companionToManage))) {
     const key = focus.key;
     actions.push({ button: "y", label: t("newLook.deck.modDetails"), run: () => setDetailKey(key) });
-  } else if (focus?.pairedCompanion && !focus.pairedCompanion.found && loaded) {
-    // (kiln#317) a companion found in the game folder is read-only: nothing to manage (its badge and note stay on the row)
+  } else if (focus && companionToManage) {
     const key = focus.key;
     actions.push({ button: "y", label: t("companions.deckManage"), run: () => setCompanionMenuKey(key) });
   } else if (game && focus && !focus.found && focus.kind === "kiln" && focus.on && cookable.has(focus.id)) {
@@ -282,6 +286,7 @@ export default function Mods() {
       newLook && !r.found && !r.on ? t("newLook.disabled") : "",
       r.duplicates || comp?.duplicates ? t("shell.mods.duplicate") : "",
       compBadge,
+      r.outside?.text ?? "",
       !r.found && r.note ? r.note.text : "",
       compIssue,
       r.age && r.age !== r.note ? r.age.text : "",
@@ -402,6 +407,7 @@ export default function Mods() {
         return (
           <Dialog name="companion" title={t("companions.deckManage")} onClose={() => setCompanionMenuKey(null)} backLabel={t("common.close")}>
             <p className="deck-note">{fullLabelOf(comp)}{comp.version ? ` · ${comp.version}` : ""} · {statusText}</p>
+            {companionMenuRow.outside && <OutsideNote note={companionMenuRow.outside} />}
             <div className="deck-list" role="group" aria-label={t("companions.detailHeading")}>
               {!comp.found && <Row id="companion-toggle" title={toggleTitle} sub={statusText} a={t("deck.shared.change")}
                 end={toggleEnd}
@@ -423,6 +429,7 @@ export default function Mods() {
                 <Row id="companion-remove-only" title={t("companions.detailRemoveOnly")} sub={fullLabelOf(comp)} a={t("common.remove")}
                   disabled={running} onClick={() => { setCompanionMenuKey(null); setRemoving({ row: comp, version: null }); }} />
               )}
+              {companionMenuRow.outside && <ShareAuthorRow />}
             </div>
           </Dialog>
         );
@@ -511,6 +518,14 @@ export default function Mods() {
         </Dialog>
         );
       })()}
+      {!newLook && detailRow?.outside && (
+        <Dialog name="mod-outside" title={labelOf(detailRow)} onClose={() => setDetailKey(null)} backLabel={t("common.close")}>
+          <OutsideNote note={detailRow.outside} />
+          <div className="deck-list" role="group" aria-label={labelOf(detailRow)}>
+            <ShareAuthorRow />
+          </div>
+        </Dialog>
+      )}
       {newLook && detailRow && (
         <ModDetailsDialog
           row={detailRow}
@@ -552,6 +567,23 @@ function DeckModIcon({ row }: { row: ModRow }) {
       <ModIcon kind={row.kind ?? row.found?.kind ?? null} entry={iconRef(row.kind, row.lib, row.entry)} folderIcon={row.folderIcon} />
       {!row.found && <span className="k-mod-switch-mark" aria-hidden="true" />}
     </span>
+  );
+}
+
+/** What a mod that changes the game outside Kiln says (shell/outsideMods). */
+function OutsideNote({ note }: { note: NonNullable<ModRow["outside"]> }) {
+  return <p className="deck-note" data-testid="mod-details-outside"><Word tone="warn">{note.text}</Word> {note.title}</p>;
+}
+
+function ShareAuthorRow() {
+  const t = useT();
+  return (
+    <Row
+      id="detail-share-author"
+      title={t("shell.outside.ask")}
+      a={t("common.open")}
+      data-menu-link={SHARE_AUTHOR_URL} onClick={() => void api.appOpenUrl(SHARE_AUTHOR_URL).catch((e) => toast.error(e))}
+    />
   );
 }
 
@@ -625,6 +657,7 @@ function ModDetailsDialog({
       {updWords && updWords.detail && (
         <p className="deck-note">{updWords.detail}</p>
       )}
+      {row.outside && <OutsideNote note={row.outside} />}
 
       <div className="deck-list" role="group" aria-label={t("newLook.deck.detailsTitle")}>
         {row.found ? (
@@ -659,6 +692,7 @@ function ModDetailsDialog({
             onClick={() => onCook(row)}
           />
         )}
+        {row.outside && <ShareAuthorRow />}
         {updPage && updateStatus && (
           <Row
             id="detail-update-page"
