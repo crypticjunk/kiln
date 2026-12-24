@@ -89,9 +89,9 @@
     }
   },
   "declared": {
-    "symbols": 2603,
-    "constants": 2859,
-    "features": 560
+    "symbols": 2614,
+    "constants": 2880,
+    "features": 563
   },
   "features": {
     "abilities.attributes": true,
@@ -226,6 +226,7 @@
     "creatures.arsenals": true,
     "creatures.attacks": true,
     "creatures.commands": true,
+    "creatures.hit_shapes": true,
     "creatures.ready": true,
     "creatures.reflection": true,
     "creatures.rules": true,
@@ -681,6 +682,7 @@
     "abilities/SpecialAbilityUpdate": "0x23fb10",
     "abilities/TriggerSequence": "0x21c020",
     "altar/WorkshopCheck": "0x27b77b",
+    "anim/ExportJoints": "0x92b3f0",
     "assets/AsyncIoCreate": "0xf62870",
     "assets/ContentSubmit": "0x10ab8a0",
     "assets/KfcContentMap": "0x128d710",
@@ -2301,6 +2303,12 @@
     "altar/recipe.workshop": "0x24",
     "altar/workshop.altar": "0xb326e042",
     "altar/workshop.flame": "0x6f7d5d2f",
+    "anim/instance.pose": "0x5e0",
+    "anim/instance.slots": "0x640",
+    "anim/instance.stride": "0xfd0",
+    "anim/pose.joint_count": "0x38",
+    "anim/sys.generations": "0x50",
+    "anim/sys.instances": "0x38",
     "assets/svc.by_key": "0x7d8",
     "assets/svc.by_type": "0x7d0",
     "assets/svc.data": "0x7e8",
@@ -5151,6 +5159,55 @@
     "worldtables/rotate.allocator": "0x40"
   },
   "services": {
+    "core": {
+      "level": "static",
+      "date": "2026-12-15",
+      "evidence": "resolved offline (tools/sigport/build_record.py)",
+      "symbols": {
+        "@RegisterSingleton.fields": "static",
+        "@SimStep.fields": "static",
+        "AddLogListener": "static",
+        "GameLog": "static",
+        "GetComponent": "static",
+        "GetEntityTransform": "static",
+        "GetTemplateComponent": "static",
+        "IsLocalPlayer": "static",
+        "RegisterSingleton": "static",
+        "SimStep": "static",
+        "SpawnWrapper": "static",
+        "WaitTaskGroup": "static",
+        "WaitWorldJobs": "static",
+        "WorldDestroy": "static"
+      },
+      "constants": {
+        "client.local_player.entity": "static",
+        "singleton.hash": "static",
+        "singleton.object": "static",
+        "singleton.stride": "static",
+        "storage.clock": "static",
+        "storage.clock_period": "static",
+        "storage.kind": "static",
+        "storage.step_mode": "static",
+        "world.jobs": "static",
+        "world.singleton_map": "static",
+        "world.singleton_map.bits": "static",
+        "world.singleton_map.capacity": "static",
+        "world.singleton_map.count": "static",
+        "world.singleton_map.keys": "static",
+        "world.singleton_map.values": "static",
+        "world.singletons": "static",
+        "world.storage": "static"
+      },
+      "features": {
+        "client.local_player": "static",
+        "log.mirror": "static",
+        "log.write": "static",
+        "singletons": "static",
+        "tick": "static",
+        "tick.wait_jobs": "static",
+        "world.lifecycle": "static"
+      }
+    },
     "abilities": {
       "level": "static",
       "date": "2026-12-15",
@@ -7205,55 +7262,6 @@
         "content.ui_texture": "static"
       }
     },
-    "core": {
-      "level": "static",
-      "date": "2026-12-15",
-      "evidence": "resolved offline (tools/sigport/build_record.py)",
-      "symbols": {
-        "@RegisterSingleton.fields": "static",
-        "@SimStep.fields": "static",
-        "AddLogListener": "static",
-        "GameLog": "static",
-        "GetComponent": "static",
-        "GetEntityTransform": "static",
-        "GetTemplateComponent": "static",
-        "IsLocalPlayer": "static",
-        "RegisterSingleton": "static",
-        "SimStep": "static",
-        "SpawnWrapper": "static",
-        "WaitTaskGroup": "static",
-        "WaitWorldJobs": "static",
-        "WorldDestroy": "static"
-      },
-      "constants": {
-        "client.local_player.entity": "static",
-        "singleton.hash": "static",
-        "singleton.object": "static",
-        "singleton.stride": "static",
-        "storage.clock": "static",
-        "storage.clock_period": "static",
-        "storage.kind": "static",
-        "storage.step_mode": "static",
-        "world.jobs": "static",
-        "world.singleton_map": "static",
-        "world.singleton_map.bits": "static",
-        "world.singleton_map.capacity": "static",
-        "world.singleton_map.count": "static",
-        "world.singleton_map.keys": "static",
-        "world.singleton_map.values": "static",
-        "world.singletons": "static",
-        "world.storage": "static"
-      },
-      "features": {
-        "client.local_player": "static",
-        "log.mirror": "static",
-        "log.write": "static",
-        "singletons": "static",
-        "tick": "static",
-        "tick.wait_jobs": "static",
-        "world.lifecycle": "static"
-      }
-    },
     "craft-preview": {
       "level": "static",
       "date": "2026-12-15",
@@ -8237,6 +8245,28 @@
       },
       "features": {
         "gameplay.grapple_pull_check": "static"
+      }
+    },
+    "hit-shapes": {
+      "level": "static",
+      "date": "2026-12-24",
+      "evidence": "resolved offline (tools/sigport/build_record.py)",
+      "symbols": {
+        "@anim/ExportJoints.poseLayout": "static",
+        "@anim/GraphEval.exportSlots": "static",
+        "@anim/LookupSlots": "static",
+        "anim/ExportJoints": "static"
+      },
+      "constants": {
+        "anim/instance.pose": "static",
+        "anim/instance.slots": "static",
+        "anim/instance.stride": "static",
+        "anim/pose.joint_count": "static",
+        "anim/sys.generations": "static",
+        "anim/sys.instances": "static"
+      },
+      "features": {
+        "creatures.hit_shapes": "static"
       }
     },
     "hooks": {
