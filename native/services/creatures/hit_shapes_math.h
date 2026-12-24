@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,8 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "services/kiln_creatures.h"
@@ -242,6 +245,57 @@ inline bool next_toggle_state(bool enabled, bool was_active, float live_scale, f
     return true;
 }
 
+// Lock-free 256-bit atomic Bloom filter for AnimationGraphInstance pose pointers.
+// Allows on_export_joints_after() to skip non-tracked bodies (all players, villagers, ordinary mobs,
+// and client skeletons in hosted worlds) with two atomic loads and zero mutex contention.
+class PoseFilter {
+public:
+    static constexpr size_t kWords = 4;
+
+    static std::pair<uint32_t, uint32_t> bits_for(uintptr_t addr) noexcept {
+        uint64_t x = static_cast<uint64_t>(addr);
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        x = x ^ (x >> 31);
+        return {static_cast<uint32_t>(x & 255u), static_cast<uint32_t>((x >> 8) & 255u)};
+    }
+
+    static std::array<uint64_t, kWords> mask_of(const std::vector<uintptr_t>& addrs) noexcept {
+        std::array<uint64_t, kWords> m{0, 0, 0, 0};
+        for (uintptr_t a : addrs) {
+            const auto [b1, b2] = bits_for(a);
+            m[b1 >> 6] |= (uint64_t{1} << (b1 & 63));
+            m[b2 >> 6] |= (uint64_t{1} << (b2 & 63));
+        }
+        return m;
+    }
+
+    bool might_contain(uintptr_t addr) const noexcept {
+        const auto [b1, b2] = bits_for(addr);
+        const uint64_t w1 = words_[b1 >> 6].load(std::memory_order_acquire);
+        if ((w1 & (uint64_t{1} << (b1 & 63))) == 0) return false;
+        const uint64_t w2 = words_[b2 >> 6].load(std::memory_order_acquire);
+        return (w2 & (uint64_t{1} << (b2 & 63))) != 0;
+    }
+
+    void widen(const std::array<uint64_t, kWords>& mask) noexcept {
+        for (size_t i = 0; i < kWords; ++i) {
+            if (mask[i]) words_[i].fetch_or(mask[i], std::memory_order_release);
+        }
+    }
+
+    void store(const std::array<uint64_t, kWords>& mask) noexcept {
+        for (size_t i = 0; i < kWords; ++i) words_[i].store(mask[i], std::memory_order_release);
+    }
+
+    void clear() noexcept {
+        for (size_t i = 0; i < kWords; ++i) words_[i].store(0, std::memory_order_release);
+    }
+
+private:
+    std::array<std::atomic<uint64_t>, kWords> words_{};
+};
+
 // ------------------------------------------------------------------------------------ tracked hit-shapes registry ---
 
 struct JointPose {
@@ -251,6 +305,7 @@ struct JointPose {
 
 struct TrackedPart {
     KilnEntity entity = 0;
+    uintptr_t template_info = 0;  // child entity's template_info at bind time (detects recycled entity IDs)
     uint16_t joint_index = 0;
     uint16_t unique_slot = 0;  // index into Creature::unique_joints & poses
     float damage_factor = 1.0f;
@@ -286,7 +341,7 @@ struct PartLookupEntry {
 class Registry {
 public:
     bool bind(KilnOwner owner, KilnEntity parent, uintptr_t template_info, const KilnHitShapePartDesc* parts,
-              uint32_t count) {
+              uint32_t count, const uintptr_t* part_templates = nullptr) {
         if (!parent || !parts || count == 0) return false;
         TrackedCreature c;
         c.parent = parent;
@@ -295,9 +350,12 @@ public:
         c.parts.reserve(count);
 
         std::unordered_map<uint16_t, uint16_t> joint_to_slot;
+        std::unordered_set<KilnEntity> seen_parts;
+        seen_parts.reserve(count);
         for (uint32_t i = 0; i < count; ++i) {
             const auto& d = parts[i];
-            if (d.size < sizeof(KilnHitShapePartDesc) || !d.part_entity) return false;
+            if (d.size < sizeof(KilnHitShapePartDesc) || !d.part_entity || d.part_entity == parent) return false;
+            if (!seen_parts.insert(d.part_entity).second) return false;
             if (!std::isfinite(d.damage_factor) || d.damage_factor < 0.0f) return false;
             auto [it, fresh] = joint_to_slot.emplace(d.joint_index, static_cast<uint16_t>(c.unique_joints.size()));
             if (fresh) {
@@ -306,6 +364,7 @@ public:
             }
             TrackedPart p{};
             p.entity = d.part_entity;
+            p.template_info = part_templates ? part_templates[i] : 0;
             p.joint_index = d.joint_index;
             p.unique_slot = it->second;
             p.damage_factor = d.damage_factor;
@@ -446,7 +505,35 @@ public:
         return creatures_.size();
     }
 
-    // Invokes fn(TrackedCreature&) under unique lock (for ECS program update & Pre cleanup).
+    // Prunes dead/gone/recycled parent creatures AND any gone/recycled child parts (keeping by_part_ exact).
+    // If all parts of a creature are gone/recycled, the creature entry is also pruned.
+    template <typename ParentAliveFn, typename PartAliveFn>
+    void prune(ParentAliveFn&& parent_alive, PartAliveFn&& part_alive) {
+        std::unique_lock lock(mu_);
+        for (auto it = creatures_.begin(); it != creatures_.end();) {
+            TrackedCreature& c = it->second;
+            if (!parent_alive(c)) {
+                for (const auto& p : c.parts) by_part_.erase(p.entity);
+                it = creatures_.erase(it);
+                continue;
+            }
+            for (auto pit = c.parts.begin(); pit != c.parts.end();) {
+                if (!part_alive(*pit)) {
+                    by_part_.erase(pit->entity);
+                    pit = c.parts.erase(pit);
+                } else {
+                    ++pit;
+                }
+            }
+            if (c.parts.empty()) {
+                it = creatures_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    // Invokes fn(TrackedCreature&) under unique lock (for ECS program update).
     template <typename Fn>
     void for_each_mut(Fn&& fn) {
         std::unique_lock lock(mu_);

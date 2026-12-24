@@ -74,14 +74,23 @@ uint32_t g_hash_faction = 0;
 hs::Registry g_reg;
 std::atomic<uint32_t> g_tracked_count{0};
 std::atomic<uint64_t> g_exports{0};
+std::atomic<uint64_t> g_pose_step{0};
 std::atomic<bool> g_hook_installed{false};
 
 gf::Subscription g_export_sub;
+KilnHandle g_world_sub = 0;
 
 struct PoseTarget {
     KilnEntity parent = 0;
+    uintptr_t anim_sys = 0;
+    uint32_t handle = 0;
     std::vector<uint16_t> joints;
+
+    bool operator==(const PoseTarget& o) const {
+        return parent == o.parent && anim_sys == o.anim_sys && handle == o.handle && joints == o.joints;
+    }
 };
+hs::PoseFilter g_pose_filter;
 std::shared_mutex g_pose_mu;
 std::unordered_map<uintptr_t, PoseTarget> g_pose_map;  // AnimationGraphInstance + pose_offset -> target
 
@@ -97,10 +106,41 @@ bool feat(const char* name) {
     return g_api && g_api->feature && g_api->feature(KilnStr{name, std::strlen(name)});
 }
 
+std::array<uint64_t, hs::PoseFilter::kWords> filter_mask_locked() {
+    std::vector<uintptr_t> keys;
+    keys.reserve(g_pose_map.size());
+    for (const auto& [k, _] : g_pose_map) keys.push_back(k);
+    return hs::PoseFilter::mask_of(keys);
+}
+
 void erase_pose_for_parent(KilnEntity parent) {
     std::unique_lock lock(g_pose_mu);
+    bool removed = false;
     for (auto it = g_pose_map.begin(); it != g_pose_map.end();) {
-        it = (it->second.parent == parent) ? g_pose_map.erase(it) : std::next(it);
+        if (it->second.parent == parent) {
+            it = g_pose_map.erase(it);
+            removed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (removed) g_pose_filter.store(filter_mask_locked());
+}
+
+void clear_all_state() {
+    g_slot_cur_tf = g_slot_last_tf = g_slot_toggle = g_slot_faction = -1;
+    g_reg.clear();
+    g_tracked_count.store(0, std::memory_order_release);
+    std::unique_lock lock(g_pose_mu);
+    g_pose_map.clear();
+    g_pose_filter.clear();
+}
+
+void KILN_CALL on_world_event(const KilnWorldEvent* ev, void*) {
+    if (!ev || ev->kind != KILN_WORLD_SERVER) return;
+    if (ev->event == KILN_WORLD_STOPPING) {
+        g_last_world = 0;
+        clear_all_state();
     }
 }
 
@@ -130,20 +170,31 @@ uintptr_t resolve_pose_ptr(uintptr_t anim_sys, uint32_t handle) {
 }
 
 void on_export_joints_after(gf::creatures::exportJoints::AfterEvent& ev) {
-    if (t_in_custom_export || g_tracked_count.load(std::memory_order_relaxed) == 0) return;
+    if (t_in_custom_export || g_tracked_count.load(std::memory_order_acquire) == 0) return;
     if (!g_sig.resolved || !ev.pose || !ev.desc || ev.unwinding()) return;
 
     const uintptr_t pose_addr = reinterpret_cast<uintptr_t>(ev.pose);
+    // Lock-free Bloom filter skips players, villagers, ordinary mobs and client skeletons with zero mutex contention.
+    if (!g_pose_filter.might_contain(pose_addr)) return;
+
     KilnEntity parent = 0;
+    uintptr_t anim_sys = 0;
+    uint32_t handle = 0;
     t_joints.clear();
     {
         std::shared_lock lock(g_pose_mu);
         auto it = g_pose_map.find(pose_addr);
         if (it == g_pose_map.end()) return;
         parent = it->second.parent;
+        anim_sys = it->second.anim_sys;
+        handle = it->second.handle;
         t_joints.assign(it->second.joints.begin(), it->second.joints.end());
     }
-    if (!parent || t_joints.empty()) return;
+    if (!parent || !anim_sys || !handle || t_joints.empty()) return;
+
+    // Re-verify the AnimationGraphInstance generation handle under SEH so a recycled slot mid-step
+    // cannot export another entity's skeleton onto the old creature.
+    if (resolve_pose_ptr(anim_sys, handle) != pose_addr) return;
 
     // anim/ExportJoints does not bounds-check joint indices; verify against Pose.joint_count under SEH first.
     uint64_t pose_joint_count = 0;
@@ -169,7 +220,7 @@ void on_export_joints_after(gf::creatures::exportJoints::AfterEvent& ev) {
     const auto res = gf::creatures::exportJoints::call_unhooked(g_owner, ev.pose, &custom);
     if (!res.ok()) return;
 
-    if (g_reg.update_pose_mats(parent, t_mats[0].v, t_joints.size(), g_step)) {
+    if (g_reg.update_pose_mats(parent, t_mats[0].v, t_joints.size(), g_pose_step.load(std::memory_order_relaxed))) {
         g_exports.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -319,13 +370,7 @@ bool runtime_available() {
 void sync_world_state(uintptr_t w) {
     if (w == g_last_world) return;
     g_last_world = w;
-    g_slot_cur_tf = g_slot_last_tf = g_slot_toggle = g_slot_faction = -1;
-    g_reg.clear();
-    g_tracked_count.store(0, std::memory_order_release);
-    {
-        std::unique_lock lock(g_pose_mu);
-        g_pose_map.clear();
-    }
+    clear_all_state();
     if (w) refresh_program_slots();
 }
 
@@ -386,23 +431,35 @@ void hit_shapes_init(const void* world_api) {
         return;
     }
     g_prog_registered = true;
+    if (g_api && g_api->size >= offsetof(KilnApi, subscribe_world) + sizeof(g_api->subscribe_world) &&
+        g_api->subscribe_world && !g_world_sub) {
+        (void)g_api->subscribe_world(g_owner, &on_world_event, nullptr, &g_world_sub);
+    }
     refresh_program_slots();
     KC_I("hit_shapes: program kiln_hit_shapes registered (sigdb %s)", g_sig.resolved ? "on" : "off");
 }
 
 void hit_shapes_pre() {
+    g_pose_step.store(g_step, std::memory_order_relaxed);
     const uintptr_t w = world();
     sync_world_state(w);
     if (!w || g_tracked_count.load(std::memory_order_relaxed) == 0) return;
     if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0 || g_slot_faction < 0) refresh_program_slots();
 
-    // Prune despawned, template-recycled, or dead parent creatures (DespawnLink removes children on death).
-    g_reg.for_each_mut([&](hs::TrackedCreature& c) -> bool {
-        uintptr_t ti = 0;
-        if (!seh_record_template(w, c.parent, &ti) || !ti || (c.template_info && ti != c.template_info)) return false;
-        if (parent_is_dead(c.parent)) return false;
-        return true;
-    });
+    // Prune despawned, template-recycled, or dead parent creatures AND any gone/recycled child parts.
+    g_reg.prune(
+        [&](const hs::TrackedCreature& c) -> bool {
+            uintptr_t ti = 0;
+            if (!seh_record_template(w, c.parent, &ti) || !ti || (c.template_info && ti != c.template_info)) return false;
+            if (parent_is_dead(c.parent)) return false;
+            return true;
+        },
+        [&](const hs::TrackedPart& p) -> bool {
+            uintptr_t ti = 0;
+            if (!seh_record_template(w, p.entity, &ti) || !ti) return false;
+            if (p.template_info && ti != p.template_info) return false;
+            return true;
+        });
     const uint32_t alive = static_cast<uint32_t>(g_reg.creature_count());
     g_tracked_count.store(alive, std::memory_order_release);
 
@@ -419,12 +476,26 @@ void hit_shapes_pre() {
                 uint32_t handle = 0;
                 if (!comp || comp_sz < 4 || !seh_read(comp, &handle, 4) || !handle) continue;
                 const uintptr_t pose = resolve_pose_ptr(anim_sys, handle);
-                if (pose) next_map.emplace(pose, PoseTarget{r.parent, r.joints});
+                if (pose) next_map.emplace(pose, PoseTarget{r.parent, anim_sys, handle, r.joints});
             }
         }
     }
+    // Fast steady-state check under shared lock: avoid taking unique_lock when tracked pose targets have not changed.
+    {
+        std::shared_lock rlock(g_pose_mu);
+        if (g_pose_map == next_map) return;
+    }
+    std::vector<uintptr_t> next_keys;
+    next_keys.reserve(next_map.size());
+    for (const auto& [k, _] : next_map) next_keys.push_back(k);
+    const auto next_mask = hs::PoseFilter::mask_of(next_keys);
+
+    // Widen filter before replacing the map so concurrent animation workers never miss a newly tracked pose,
+    // then shrink to the exact mask under unique_lock.
+    g_pose_filter.widen(next_mask);
     std::unique_lock lock(g_pose_mu);
     g_pose_map.swap(next_map);
+    g_pose_filter.store(next_mask);
 }
 
 void hit_shapes_release_owner(KilnOwner owner) {
@@ -433,20 +504,29 @@ void hit_shapes_release_owner(KilnOwner owner) {
     if (removed.empty()) return;
     g_tracked_count.store(static_cast<uint32_t>(g_reg.creature_count()), std::memory_order_release);
     std::unique_lock lock(g_pose_mu);
+    bool erased = false;
     for (KilnEntity parent : removed) {
         for (auto it = g_pose_map.begin(); it != g_pose_map.end();) {
-            it = (it->second.parent == parent) ? g_pose_map.erase(it) : std::next(it);
+            if (it->second.parent == parent) {
+                it = g_pose_map.erase(it);
+                erased = true;
+            } else {
+                ++it;
+            }
         }
     }
+    if (erased) g_pose_filter.store(filter_mask_locked());
 }
 
 void hit_shapes_unload() {
+    if (g_world_sub && g_api && g_api->unsubscribe) {
+        (void)g_api->unsubscribe(g_world_sub);
+        g_world_sub = 0;
+    }
     g_export_sub.reset();
     g_hook_installed.store(false, std::memory_order_release);
-    g_reg.clear();
-    g_tracked_count.store(0, std::memory_order_release);
-    std::unique_lock lock(g_pose_mu);
-    g_pose_map.clear();
+    g_last_world = 0;
+    clear_all_state();
 }
 
 KilnResult KILN_CALL hit_shapes_bind_api(KilnOwner owner, KilnEntity parent, const KilnHitShapePartDesc* parts, uint32_t count) {
@@ -458,12 +538,23 @@ KilnResult KILN_CALL hit_shapes_bind_api(KilnOwner owner, KilnEntity parent, con
     if (!parent || !parts || count == 0) return KILN_ERR_INVALID_ARGUMENT;
     if (!runtime_available()) return KILN_ERR_UNAVAILABLE;
     uintptr_t ti = 0;
-    if (!seh_record_template(w, parent, &ti) || !ti) return KILN_ERR_NOT_FOUND;
+    if (!seh_record_template(w, parent, &ti) || !ti || parent_is_dead(parent)) return KILN_ERR_NOT_FOUND;
+
+    std::vector<uintptr_t> part_templates(count, 0);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (parts[i].size < sizeof(KilnHitShapePartDesc) || !parts[i].part_entity || parts[i].part_entity == parent)
+            return KILN_ERR_INVALID_ARGUMENT;
+        uintptr_t pti = 0;
+        if (!seh_record_template(w, parts[i].part_entity, &pti) || !pti) return KILN_ERR_NOT_FOUND;
+        part_templates[i] = pti;
+    }
+
     refresh_program_slots();
     if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0) return KILN_ERR_UNAVAILABLE;
     ensure_export_hook();
     if (!g_hook_installed.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
-    if (!g_reg.bind(owner, parent, ti, parts, count)) return KILN_ERR_INVALID_ARGUMENT;
+    if (!g_reg.bind(owner, parent, ti, parts, count, part_templates.data())) return KILN_ERR_INVALID_ARGUMENT;
+    erase_pose_for_parent(parent);  // clear any stale joint list on re-bind; rebuilt on next Pre
     g_tracked_count.store(static_cast<uint32_t>(g_reg.creature_count()), std::memory_order_release);
     return KILN_OK;
 }

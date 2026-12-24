@@ -389,6 +389,93 @@ void test_pose_bounds_teleport_and_owner_release() {
     check(reg.lookup_part(20001, &info) && info.parent == 3002, "owner 22 part still present");
 }
 
+void test_pose_filter_and_part_recycle_prune() {
+    // 1. Lock-free PoseFilter: zero false negatives, low false positive rate, concurrent widen/store TSan-safe.
+    PoseFilter filter;
+    const std::vector<uintptr_t> tracked = {0x140001000ULL, 0x140002800ULL, 0x140009400ULL};
+    const auto mask = PoseFilter::mask_of(tracked);
+    filter.widen(mask);
+    filter.store(mask);
+    for (uintptr_t a : tracked) check(filter.might_contain(a), "tracked pose always passes filter");
+
+    int non_tracked_rejected = 0;
+    for (uintptr_t i = 0; i < 1000; ++i) {
+        const uintptr_t other = 0x200000000ULL + i * 0x400ULL;
+        if (!filter.might_contain(other)) ++non_tracked_rejected;
+    }
+    check(non_tracked_rejected > 950, "PoseFilter rejects >95% of unrelated skeletons without locking");
+
+    // Concurrent readers + writer under TSan
+    std::atomic<bool> stop{false};
+    std::thread reader([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            (void)filter.might_contain(0x140001000ULL);
+            (void)filter.might_contain(0x999900000ULL);
+        }
+    });
+    for (int i = 0; i < 2000; ++i) {
+        const auto m2 = PoseFilter::mask_of({0x140001000ULL, 0x140000000ULL + static_cast<uintptr_t>(i) * 64});
+        filter.widen(m2);
+        filter.store(m2);
+    }
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+    filter.clear();
+    check(!filter.might_contain(0x140001000ULL), "cleared PoseFilter rejects everything");
+
+    // 2. Child part entity ID recycling & duplicate/self-part rejection
+    Registry reg;
+    KilnHitShapePartDesc bad_self{};
+    bad_self.size = sizeof bad_self;
+    bad_self.part_entity = 4001;  // equals parent
+    bad_self.rest_rot[3] = 1.0f;
+    check(!reg.bind(1, 4001, 0xAAAA, &bad_self, 1), "parent cannot bind itself as a child part");
+
+    KilnHitShapePartDesc dup[2]{};
+    dup[0].size = dup[1].size = sizeof(KilnHitShapePartDesc);
+    dup[0].part_entity = dup[1].part_entity = 5001;
+    dup[0].rest_rot[3] = dup[1].rest_rot[3] = 1.0f;
+    check(!reg.bind(1, 4001, 0xAAAA, dup, 2), "duplicate part_entity in one bind rejected");
+
+    KilnHitShapePartDesc parts[2]{};
+    parts[0].size = parts[1].size = sizeof(KilnHitShapePartDesc);
+    parts[0].part_entity = 6001;
+    parts[0].joint_index = 1;
+    parts[0].damage_factor = 2.0f;
+    parts[0].enabled = 1;
+    parts[0].rest_rot[3] = 1.0f;
+    std::strcpy(parts[0].name, "head");
+    parts[1].part_entity = 6002;
+    parts[1].joint_index = 2;
+    parts[1].damage_factor = 0.5f;
+    parts[1].enabled = 1;
+    parts[1].rest_rot[3] = 1.0f;
+    std::strcpy(parts[1].name, "shell");
+    const uintptr_t part_tpls[2] = {0xB001, 0xB002};
+    check(reg.bind(1, 4001, 0xAAAA, parts, 2, part_tpls), "bind with child template_infos");
+
+    // Simulate part 6002's entity ID being recycled to an unrelated template 0xDEAD while parent & 6001 stay alive.
+    reg.prune(
+        [](const TrackedCreature& c) { return c.parent == 4001 && c.template_info == 0xAAAA; },
+        [](const TrackedPart& p) {
+            const uintptr_t live_tpl = (p.entity == 6002) ? 0xDEAD : p.template_info;
+            return live_tpl == p.template_info;
+        });
+
+    uint32_t cc = 0, pc = 0;
+    reg.stats(&cc, &pc);
+    check(cc == 1 && pc == 1, "recycled child part pruned while parent and healthy part survive");
+    KilnHitShapeHitInfo info{};
+    info.size = sizeof info;
+    check(reg.lookup_part(6001, &info) && info.found, "healthy part 6001 still resolves");
+    check(!reg.lookup_part(6002, &info) && !info.found, "recycled part 6002 removed from by_part_");
+
+    // When the remaining part is also gone, parent entry is removed cleanly.
+    reg.prune([](const TrackedCreature&) { return true; }, [](const TrackedPart&) { return false; });
+    reg.stats(&cc, &pc);
+    check(cc == 0 && pc == 0, "creature removed once all child parts are gone");
+}
+
 }  // namespace
 
 int main() {
@@ -398,6 +485,7 @@ int main() {
     test_scale_pulse_vs_same_step_mod_toggle();
     test_pose_bounds_teleport_and_owner_release();
     test_registry_many_shapes_and_toggles();
+    test_pose_filter_and_part_recycle_prune();
     test_concurrent_tsan();
     std::printf("hit-shapes-test: %d checks passed, 0 failed\n", g_checks);
     return 0;
