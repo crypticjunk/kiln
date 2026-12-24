@@ -25,8 +25,8 @@ struct OutsideMod {
     ids: &'static [&'static str],
     /// DLLs only this mod ships.
     dlls: &'static [&'static str],
-    /// DLL names many mods use, each with a text inside the file that shows it is this mod's.
-    marked_dlls: &'static [(&'static str, &'static str)],
+    /// DLL names many mods use, each with texts inside the file, any one of which shows it is this mod's.
+    marked_dlls: &'static [(&'static str, &'static [&'static str])],
     /// Its pages on Nexus Mods.
     nexus: &'static [u64],
 }
@@ -36,12 +36,13 @@ const OUTSIDE_MODS: &[OutsideMod] = &[
     OutsideMod { name: "Rusty Core", ids: &["rusty_core"], dlls: &[], marked_dlls: &[], nexus: &[543] },
     // the city builder on Rusty Core
     OutsideMod { name: "Rusty City", ids: &["rusty_city"], dlls: &[], marked_dlls: &[], nexus: &[] },
-    // its xinput1_4.dll is loaded by the game itself and reads <game>\mods\rusty_core; rusty_boot.dll is its helper
+    // its xinput1_4.dll is loaded by the game itself and uses <game>\mods\rusty_core; rusty_boot.dll is its helper
+    // (rusty_vkfix.log is what it leaves in the game folder, seen in players' reports)
     OutsideMod {
         name: "World Edit",
         ids: &[],
         dlls: &["rusty_boot.dll"],
-        marked_dlls: &[("xinput1_4.dll", "mods\\rusty_core")],
+        marked_dlls: &[("xinput1_4.dll", &["rusty_core", "rusty_city", "rusty_vkfix"])],
         nexus: &[527],
     },
     // a Greeneye mod that patches places Kiln uses (0.2.0: id wayfarer-pack, Wayfarer.dll)
@@ -85,21 +86,21 @@ fn by_dll(file: &Path) -> Option<&'static str> {
         .iter()
         .find(|m| {
             m.dlls.iter().any(|d| d.eq_ignore_ascii_case(name))
-                || m.marked_dlls.iter().any(|(d, mark)| d.eq_ignore_ascii_case(name) && holds(file, mark))
+                || m.marked_dlls.iter().any(|(d, marks)| d.eq_ignore_ascii_case(name) && holds(file, marks))
         })
         .map(|m| m.name)
 }
 
-/// The DLL at `file` holds the text `mark`. Looked at once while the file stays as it is (the mod list asks often).
-fn holds(file: &Path, mark: &'static str) -> bool {
+/// The DLL at `file` holds one of the texts `marks`. Looked at once while the file stays as it is (the mod list asks often).
+fn holds(file: &Path, marks: &'static [&'static str]) -> bool {
     static SEEN: std::sync::OnceLock<crate::filecache::Memo<bool>> = std::sync::OnceLock::new();
-    // one mark per DLL name, so the path alone is the key
+    // one list of marks per DLL name, so the path alone is the key
     SEEN.get_or_init(|| crate::filecache::Memo::new(64))
         .get(file, |f| -> std::io::Result<bool> {
             use std::io::Read;
             let mut bytes = Vec::new();
             std::fs::File::open(f)?.take(MARK_READ_MAX).read_to_end(&mut bytes)?;
-            Ok(crate::pe::contains_text(&bytes, mark))
+            Ok(marks.iter().any(|mark| crate::pe::contains_text(&bytes, mark)))
         })
         .unwrap_or(false)
 }
@@ -261,12 +262,14 @@ mod tests {
         put(&t.0, "boot/rusty_boot.dll", b"MZ");
         put(&t.0, "edit/xinput1_4.dll", b"MZ\0rusty_runtime.log\0mods\\rusty_core\\mod.json\0");
         put(&t.0, "edit-wide/xinput1_4.dll", &wide("mods\\rusty_core\\mod.json"));
+        put(&t.0, "edit-log/xinput1_4.dll", b"MZ\0rusty_vkfix.log\0");
         put(&t.0, "way/Wayfarer.dll", b"MZ");
         put(&t.0, "way-native/native/WAYFARER.DLL", b"MZ");
         for (folder, name) in [
             ("boot", "World Edit"),
             ("edit", "World Edit"),
             ("edit-wide", "World Edit"),
+            ("edit-log", "World Edit"),
             ("way", "Wayfarer"),
             ("way-native", "Wayfarer"),
         ] {
