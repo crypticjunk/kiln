@@ -1547,11 +1547,142 @@ def s_xhl_name():
     return h
 
 
+def s_native_hosts_realcore():
+    """Real kiln-core native host selection: two boot hosts (first wins, second gets a plain note naming the first),
+    unknown engine name kept with a plain note, and a boot host whose DLL fails to load writes failed state/greeneye.json
+    and logs '<mod> was to host them and failed: <why>'."""
+    # Case 1: two qualifying boot hosts + unknown engine name
+    g, lib, profile = realcore_game("native-hosts-two")
+    empty_profile(profile)
+    for mid, name, hosts in (
+        ("host-alpha", "Alpha Host", ["greeneye", "future-engine"]),
+        ("host-beta", "Beta Host", ["greeneye"]),
+    ):
+        d = os.path.join(lib, "native", mid)
+        os.makedirs(d, exist_ok=True)
+        shutil.copy(os.path.join(BIN, "samples", "native-test", "native-plain.dll"), os.path.join(d, mid + ".dll"))
+        json.dump({"id": mid, "name": name, "version": "1.0.0", "dlls": [mid + ".dll"], "phase": "boot", "side": "both", "hosts": hosts},
+                  open(os.path.join(d, "native.json"), "w"))
+        profile["mods"]["native"].append({"id": mid, "path": winpath(d)})
+    json.dump(profile, open(os.path.join(g.kiln, "profile.json"), "w"))
+    g.run()
+    print(f"[native hosts two real core] rc {g.rc}")
+    n, log = state(g, "native.json"), kiln_log(g)
+    mods = {m["id"]: m for m in n.get("mods", [])}
+    alpha, beta = mods.get("host-alpha", {}), mods.get("host-beta", {})
+    check(g, alpha.get("state") == "loaded" and alpha.get("hosts") == ["greeneye", "future-engine"] and alpha.get("hosting") == ["greeneye"],
+          f"first host wins greeneye: {alpha}")
+    check(g, any("future-engine" in x and "no effect" in x for x in alpha.get("notes", [])),
+          f"unknown engine name gives a plain note: {alpha.get('notes')}")
+    check(g, beta.get("state") == "loaded" and beta.get("hosts") == ["greeneye"] and not beta.get("hosting"),
+          f"second host runs without hosting greeneye: {beta}")
+    check(g, any("Alpha Host" in x and "host-alpha" in x for x in beta.get("notes", [])),
+          f"second host gets a note naming the first: {beta.get('notes')}")
+    check(g, any("Alpha Host (host-alpha) hosts greeneye mods this start" in l for l in log), "kiln.log announces winning host")
+
+    # Case 2: winning boot host fails to load (DllMain returns FALSE) -> failed state/greeneye.json + log line
+    h, lib2, profile2 = realcore_game("native-hosts-failed")
+    empty_profile(profile2)
+    d = os.path.join(lib2, "native", "broken-host")
+    os.makedirs(d, exist_ok=True)
+    shutil.copy(os.path.join(PH, "failing.dll"), os.path.join(d, "broken-host.dll"))
+    json.dump({"id": "broken-host", "name": "Broken Host", "version": "1.0.0", "dlls": ["broken-host.dll"],
+               "phase": "boot", "side": "both", "hosts": ["greeneye"]},
+              open(os.path.join(d, "native.json"), "w"))
+    profile2["mods"]["native"].append({"id": "broken-host", "path": winpath(d)})
+    gmod_dir = os.path.join(lib2, "greeneye", "gmod")
+    os.makedirs(gmod_dir, exist_ok=True)
+    profile2["mods"]["greeneye"] = [{"id": "gmod", "path": winpath(gmod_dir)}]
+    json.dump(profile2, open(os.path.join(h.kiln, "profile.json"), "w"))
+    h.run()
+    print(f"[native hosts failed real core] rc {h.rc}")
+    n2, ge2, log2 = state(h, "native.json"), state(h, "greeneye.json"), kiln_log(h)
+    bm = {m["id"]: m for m in n2.get("mods", [])}.get("broken-host", {})
+    check(h, bm.get("state") == "failed", f"broken host failed: {bm.get('state')}")
+    check(h, any("greeneye: Broken Host was to host them and failed:" in l for l in log2), "kiln.log names failed host")
+    check(h, ge2.get("status") == "failed" and ge2.get("hostFailed") is True and ge2.get("plugin") == "broken-host" and
+          ge2.get("hostedBy") == {"id": "broken-host", "name": "Broken Host"} and
+          "Broken Host was to host them and failed:" in ge2.get("reason", ""),
+          f"greeneye.json records failed host: {ge2}")
+    gmods = [m for m in ge2.get("mods", []) if m.get("id") == "gmod"]
+    check(h, len(gmods) == 1 and gmods[0].get("status") == "failed", f"profile greeneye mod marked failed: {gmods}")
+    return h
+
+
+def s_native_hosts_fixture():
+    """Every case of schema/fixtures/native-hosts/cases.json as a game folder under the real kiln-core.dll: which mod
+    hosts greeneye mods, which mods load, and the notes. crates/kiln-manage/src/native_hosts.rs runs the same file, so
+    the launcher and the loader answer alike. The harness exe is no known build: policy "any" lets mods run."""
+    fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../schema/fixtures/native-hosts/cases.json")
+    cases = json.load(open(fixture, encoding="utf-8"))["cases"]
+    dll = os.path.join(BIN, "samples", "native-test", "native-plain.dll")
+    for number, case in enumerate(cases):
+        g = Game("hosts-%02d" % number, exe="enshrouded_server.exe" if case.get("side") == "server" else "enshrouded.exe")
+        shutil.copy(os.path.join(BIN, "kiln-core.dll"), os.path.join(g.kiln, "kiln-core.dll"))
+        lib = os.path.join(RUN, "hosts-%02d-library" % number)
+        if os.path.exists(lib):
+            shutil.rmtree(lib)
+        config = os.path.join(lib, "config")
+        os.makedirs(config)
+        profile = {"format": 1, "id": "harness", "generation": 1, "configDir": winpath(config),
+                   "dataDir": winpath(os.path.join(lib, "data")), "dropins": True, "mods": {"native": []}}
+        chain, late = ["[profile]"], ["[late]"]
+        for item in case["mods"]:
+            dropin = item.get("source") == "dropin"
+            folder = os.path.join(g.kiln, "native", item["folderName"]) if dropin else os.path.join(lib, "native", item["folderName"])
+            os.makedirs(folder, exist_ok=True)
+            manifest = item["manifest"]
+            json.dump(manifest, open(os.path.join(folder, "native.json"), "w"))
+            enabled = item.get("profileEnabled", True)
+            proxied = manifest.get("phase") == "dllmain" and item.get("proxyLoaded", not dropin and enabled)
+            for rel in manifest.get("dlls", []):
+                path = os.path.join(folder, rel)
+                if item.get("dllsPresent", True):
+                    shutil.copy(dll, path)
+                if proxied:
+                    chain.append(winpath(path))
+                    if item.get("lateDeferred"):
+                        late.append(winpath(path))
+            if item.get("hasDisabledFile"):
+                open(os.path.join(folder, ".disabled"), "w").close()
+            if not dropin:
+                profile["mods"]["native"].append({"id": item["profileId"], "path": winpath(folder), "enabled": enabled})
+        g.write("kiln/chain.ini", "\n".join(chain + late) + "\n")
+        json.dump({"format": 1, "mods": {k: {"enabled": v} for k, v in case.get("userState", {}).items()}},
+                  open(os.path.join(config, "native.json"), "w"))
+        json.dump({"format": 1, "rules": [{"id": "fixture." + mid, "when": [{"engine": "kiln"}], "action": "disable",
+                                           "subject": {"mod": "native:" + mid}, "message": "fixture"}
+                                          for mid in case.get("compatDisabled", [])]},
+                  open(os.path.join(config, "compat-rules.json"), "w"))
+        json.dump({"policy": "any", "native": {"policy": case.get("policy", "always")}},
+                  open(os.path.join(g.kiln, "kiln.json"), "w"))
+        json.dump(profile, open(os.path.join(g.kiln, "profile.json"), "w"))
+        g.run()
+
+        rows = state(g, "native.json").get("mods", [])
+        hosting = [m for m in rows if "greeneye" in m.get("hosting", [])]
+        want = case["expectHost"]
+        if want is None:
+            ok = not hosting
+        else:
+            ok = len(hosting) == 1 and all(hosting[0].get(k) == v for k, v in want.items())
+        got = [(m["id"], m.get("name"), m.get("phase")) for m in hosting]
+        check(g, rows != [] and ok, f"{case['name']}: host {want and want['id']} (got {got})")
+        if "expectQualifying" in case:
+            loaded = sorted(m["id"] for m in rows if m.get("state") == "loaded")
+            check(g, loaded == sorted(case["expectQualifying"]), f"{case['name']}: loaded {loaded}")
+        for mid, needles in case.get("expectNotes", {}).items():
+            notes = [n for m in rows if m.get("id") == mid for n in m.get("notes", [])]
+            check(g, all(any(needle in n for n in notes) for needle in needles), f"{case['name']}: notes of {mid} {notes}")
+        if failures and failures[-1].find(case["name"]) >= 0:
+            print("\n".join("    " + line for line in kiln_log(g)[-40:]))
+
+
 SCENARIOS = {f.__name__[2:]: f for f in (s_chain, s_emf, s_engine_bounds, s_emf_limits, s_vanilla, s_nomods, s_profile, s_profile_rules, s_expired, s_future, s_invalid,
                                           s_server, s_undeletable, s_disabled, s_crash_reporter, s_corrupt, s_fixtures, s_semver,
                                           s_realcore, s_late, s_late_modes, s_late_realcore, s_late_swap_realcore, s_rules_realcore, s_late_native_realcore, s_late_policy_realcore,
                                           s_late_requires_realcore, s_late_already_loaded_realcore, s_late_loader_and_entry, s_overlap_refused_realcore,
-                                          s_late_oldproxy, s_entry_gate_held, s_addon_log, s_bootinfo_v2proxy, s_xhl_name)}
+                                          s_late_oldproxy, s_entry_gate_held, s_addon_log, s_bootinfo_v2proxy, s_xhl_name, s_native_hosts_realcore, s_native_hosts_fixture)}
 
 
 def main():
