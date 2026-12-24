@@ -217,10 +217,10 @@ public sealed class AreaPropTests : IDisposable
         // Both base delivery and eternal delivery emit kiln.AreaProps.
         Assert.Equal(2, ProgramListing(mod).Split("kiln.AreaProps(").Length - 1);
 
-        var area = BlockJson.Parse<AreaBlock>("""
-            { "radius": 4, "hitProps": "props", "effects": [ { "damage": { "fire": 10, "wood": 8 } } ] }
+        var effect = BlockJson.Parse<EffectBlock>("""
+            { "area": { "radius": 4, "hitProps": "props", "effects": [ { "damage": { "fire": 10, "wood": 8 } } ] } }
             """);
-        Assert.Equal(PropTargets.Props, area.HitProps);
+        Assert.Equal(PropTargets.Props, effect.Area!.HitProps);
     }
 
     [Fact]
