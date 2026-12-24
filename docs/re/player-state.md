@@ -479,6 +479,27 @@ missing half is a Kiln client writing the same slots into its own `ClientPlayerS
 turns down takes its own slots back. (3) The client's own persisted Hide
 setting is not read or written.
 
+## Water and somebody seated (0.2.0-dev.33.31) **[dis] [refl]**
+
+The splashes of a player's own game are one client program, `water_fx` (client 27410447: update `0x323b20`; reads
+`AnimationGraphSlotComponent` and `DynamicNetworkLocomotion`, writes `ClientWaterFx`). `ClientWaterFx` keeps what the last
+frame was: `lastYPosition` (the hips' height, +0), `lastState` (a `LocomotionState`, +8), `flags` (+9:
+`LandedInWater` 1, `RightFootForward` 2, `PlayJumpFx` 4, `JumpIn` 8).
+
+- `0x2fd300` writes the height every frame and probes the water's surface from 1 m below to 1 m above the hips. Where there
+  is water, `0x2fd750` decides: a splash that is waiting (`PlayJumpFx`) plays now. Then, only for the state **Falling**: a
+  change into it asks for a splash in the next frame, and so does going down (the last height above this one) where none has
+  been made in this descent; going up forgets that one was made. So somebody who counts as falling and bobs at the water
+  splashes every time they turn downward.
+- A seated rider counts as Falling for the whole ride (docs/re/rider-recovery.md), so each step of their mount did that.
+- A change into or out of **Diving** plays its own effect, at once. **Walking** has the wading effect of the feet
+  (`0x2fd9b0`), which a seated rider never is in.
+
+Kiln's stage before the program (`RiderSplash`), for everybody the server says is seated: `lastYPosition` = minus infinity
+(not coming down), `lastState` = the state they are in (no change), `PlayJumpFx` and `JumpIn` cleared (nothing waiting). The
+program then writes the height and state of this frame as ever, so nothing is left behind after the ride. **[static]**: the
+branches are read in the code of client 27410447; no splash has been seen or missed in a running game.
+
 ## Signatures
 `sigdb/symbols/server.d/players.json`, unique on server 26430253 and 26404334 and client 26430625:
 

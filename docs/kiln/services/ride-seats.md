@@ -43,6 +43,15 @@ still sees the mount's. A size a mod set before the ride comes back as that size
 while they ride sets the size they have afterwards. A player who leaves in the middle joins as the game makes them: the
 game keeps no size in a character. A mod that writes the size back itself can stop doing so.
 
+## Splashes
+
+Since 0.2.0-dev.33.31 somebody in one of Kiln's seats makes no splashes: not their own player, and not anybody else's on
+a player's screen. The game splashes for whoever falls at the water's surface and goes down after going up, and a seated
+rider counts as falling for the whole ride, so a mount wading or bobbing splashed with its rider at every step. Kiln keeps
+the game's water effects from the rider only: the creature splashes as before, and so does the rider once they are off. It
+takes a player's game with Kiln 0.2.0-dev.33.31 (the server's says who is seated); an older one shows what it did.
+There is no call to turn splashes on or off for an entity.
+
 ## Who may ride
 
 The host can use the locally loaded mod. A joined player needs a ready Kiln connection with the same

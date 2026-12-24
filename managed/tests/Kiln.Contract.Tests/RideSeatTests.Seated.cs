@@ -99,4 +99,33 @@ public sealed partial class RideSeatTests
             SeatedRiders.Now = was;
         }
     }
+
+    // ClientWaterFx as the running build has it: the height, the loop's handle, the state, the flags, whose it is.
+    private static readonly RiderSplash.Layout Water = new(Size: 12, LastY: 0, LastState: 8, Flags: 9,
+        Waiting: 1 << 2 | 1 << 3, State: 36);
+
+    [Theory]
+    [InlineData(0)]   // walking
+    [InlineData(2)]   // falling, which a rider counts as for the whole ride
+    [InlineData(9)]   // swimming
+    [InlineData(10)]  // diving
+    public void TheWaterProgramIsToldThatSomebodySeatedHasNotComeDownNorChanged(byte state)
+    {
+        var water = new byte[12];
+        BitConverter.TryWriteBytes(water, 31.5f);
+        water.AsSpan(4, 4).Fill(0x5A);
+        water[8] = 4;
+        water[9] = 0b1111;  // landed, right foot forward, a splash waiting, that one for going in
+        water[10] = 1;
+        RiderSplash.Still(water, state, Water);
+        // Not lower than now: the program splashes only for somebody who came down.
+        Assert.Equal(float.NegativeInfinity, BitConverter.ToSingle(water));
+        Assert.Equal(state, water[8]);  // no change of state to make a splash of
+        Assert.Equal(0b0011, water[9]);  // no splash waits; what is not one stays
+        Assert.Equal([0x5A, 0x5A, 0x5A, 0x5A], water[4..8]);
+        Assert.Equal(1, water[10]);
+    }
+
+    [Fact]
+    public void WithoutTheGamesTypesNoSplashStageIsMade() => Assert.Null(RiderSplash.Layout.Read(static _ => null));
 }

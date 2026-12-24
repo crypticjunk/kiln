@@ -87,6 +87,7 @@ internal static unsafe partial class RiderViews
     public static void Start()
     {
         if (_channel is not null || !Network.Available) return;
+        SeatedRiders.Somebody += RiderSplash.Want;
         try
         {
             _channel = Network.Channel(ChannelName, "1", required: false)
