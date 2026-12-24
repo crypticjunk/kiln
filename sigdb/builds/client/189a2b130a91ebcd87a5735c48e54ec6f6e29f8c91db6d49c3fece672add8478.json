@@ -89,8 +89,8 @@
     }
   },
   "declared": {
-    "symbols": 2614,
-    "constants": 2880,
+    "symbols": 2615,
+    "constants": 2881,
     "features": 563
   },
   "features": {
@@ -2729,6 +2729,7 @@
     "combat/hit.health_change": "0xbc",
     "combat/hit.impact": "0xd4",
     "combat/hit.kind": "0x144",
+    "combat/hit.part": "0x148",
     "combat/hit.root_source": "0x90",
     "combat/hit.root_target": "0xa0",
     "combat/hit.size": "0x150",
@@ -6773,6 +6774,7 @@
       "date": "2026-12-15",
       "evidence": "resolved offline (tools/sigport/build_record.py)",
       "symbols": {
+        "@combat/ApplyDamage.part": "static",
         "@combat/ApplyHit.fields": "static",
         "@combat/AttrAdd.layout": "static",
         "@combat/ClearPendingHits.fields": "static",
@@ -6821,6 +6823,7 @@
         "combat/hit.health_change": "static",
         "combat/hit.impact": "static",
         "combat/hit.kind": "static",
+        "combat/hit.part": "static",
         "combat/hit.root_source": "static",
         "combat/hit.root_target": "static",
         "combat/hit.size": "static",
