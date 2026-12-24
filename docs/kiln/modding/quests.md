@@ -111,6 +111,8 @@ A step has `"objective"` or a list `"objectives"`; it is done when all are.
 
 The journal shows a step's `kill`, `collect`, `craft`, `build` and `custom` objectives as one counter, their sum. A step the player already fulfils when it starts, such as `collect` with the items in hand, stays open about 3 s, so it gets seen.
 
+The game's journal screen holds 8 steps of one quest. With more, it stops listing at that quest, so the quests after it are missing too; `kiln.log` names the quest at start.
+
 ## Places
 A step with a place shows it: a map marker, visible while the step is active, that the journal's step points to, and the game's waypoint pin on the map and compass. Any of these is a place: `site`, `spawn`, a `reach` place,
 a `kill`'s `near`, a `marker`'s `at`, an NPC of your mod to `talk` to or `deliver` to. `"marker": { "name": … }` names it, `"marker": { "waypoint": false }` leaves the player's own pin alone, `"marker": false` shows nothing.
@@ -306,55 +308,78 @@ action lists with the keys of the table in "Actions" above, except `toast` and `
 `kiln blocks show <name>` says what a block became. `mods/tests/blocks-quest-test` is the lab test, and `dotnet new kiln-quest` a project to start from ([mdk.md](mdk.md)).
 
 ## Journal guides (since 1.0)
-A mod can add tutorial-style and lore-style guide entries directly to Enshrouded's native journal (`JournalRegistryResource.collections`), with the game's own paging, localization, item thumbnails, and optional custom lore categories—without another UI loader.
+A mod can add its own pages to the game's journal (the J screen): tutorial pages under Tutorials, or entries under Lore. They are the game's own entries, with its paging. No other loader and no UI code is needed.
 
-Define guides with `GuideBlock` in C#, in `blocks/*.json` under `"guides"`, or in `quests/*.json` under `"guides"`:
+A guide has a title, a category (lore only) and pages; a page has a title, a text and, if you like, an item's picture. Write guides as `GuideBlock`s in C#, or under `"guides"` in `blocks/*.json` or `quests/*.json`.
+
+Tutorial pages that are there from the start:
 
 ```csharp
-var guide = Blocks.Define("getting-started", new GuideBlock
+var guide = Blocks.Define("handbook", new GuideBlock
 {
     Title = UiText.Of(("en", "Mod Handbook"), ("de", "Mod-Handbuch")),
-    Kind = GuideKind.Tutorial,
-    Priority = 80, // higher appears first
+    Priority = 80,   // higher is listed first
     Pages =
     [
-        new GuidePageBlock { Id = "welcome", Title = "Welcome", Text = "Open your craft menu to begin." },
-        new GuidePageBlock { Id = "secrets", Title = "Secrets", Text = "Unlocked by gameplay.", Unlock = GuidePageUnlock.Code },
+        new GuidePageBlock { Id = "welcome", Title = "Welcome", Text = "Open the crafting menu to begin." },
+        new GuidePageBlock { Id = "tips", Title = "Tips", Text = "Stand near a workbench to see more recipes." },
     ],
 });
-// Later on the server tick thread:
-var result = Guides.Unlock(player, guide.FullId, "secrets");
-if (result.Ok && Guides.IsUnlocked(player, guide.FullId, "secrets")) Log.Info("Secret page unlocked.");
 ```
 
-In JSON (`blocks/guides.json` or `quests/guides.json`):
-```jsonc
+The same in `blocks/handbook.json`:
+
+```json
 {
   "format": 1,
   "guides": {
-    "field-notes": {
-      "title": { "en": "Field Notes", "de": "Feldnotizen" },
-      "kind": "lore",
-      "category": { "id": "mod_lore", "title": { "en": "Mod Lore", "de": "Mod-Wissen" } },
-      "priority": 70,
-      "unlock": "code",
+    "handbook": {
+      "title": { "en": "Mod Handbook", "de": "Mod-Handbuch" },
+      "priority": 80,
       "pages": [
-        { "id": "page1", "title": "First Entry", "text": "Found in the highlands.", "itemIcon": "my-relic" },
-        { "id": "page2", "title": "Second Entry", "text": "Unlocked separately.", "unlock": "code" }
+        { "id": "welcome", "title": "Welcome", "text": "Open the crafting menu to begin." },
+        { "id": "tips", "title": "Tips", "text": "Stand near a workbench to see more recipes." }
       ]
     }
   }
 }
 ```
 
-- **Kind & category:** `tutorial` (default) lists the guide under the game's Tutorials tab. `lore` lists it under the Lore tab in a vanilla category (`"0x..."` tag id) or a custom category (`{ "id", "title", "art?", "pivot?", "scale?" }`). Other guides in the same mod share a custom category by referencing its `"id"` string (or `"other-mod:id"` across mods).
-- **Order:** `priority` (default 50) follows Enshrouded's descending sort—higher numbers appear earlier in the list.
-- **Unlocking & reads:** `unlock` is `start` (visible from the start, no unlock toast), `code` (hidden until server code calls `Guides.Unlock(player, fullId)` or `Guides.Unlock(player, fullId, pageId)`), or `knowledge` (visible while a game knowledge id or `"query:0x..."` holds). Pages default to `inherit` and can override with `start`, `code`, or `knowledge`. Every write has matching server reads: `Guides.IsUnlocked`, `Guides.State`, `Guides.States`, and `Guides.Lock`. Set `scope: "world"` to share `code` unlocks across the world instead of per character.
-- **Stable IDs & safe removal:** Guide, page, and custom-category IDs are derived deterministically (UUIDv5 -> FNV-1a-32, `NativeIds.Guide` / `GuidePage` / `GuideCategory`) from your mod id and local names, so saves never point at the wrong page. Unlock state for `code` guides is stored in Kiln's sidecar (`kiln/data/worlds/<id>/`): if the mod is removed, saves load clean (Enshrouded ignores absent knowledge IDs), and when the mod returns, unlocked guides restore quietly at join without re-firing unlock notifications.
-- **What the game allows vs. does not support:**
-  - **Page pictures:** Enshrouded's `JournalEntryResource` has no arbitrary page-image field. Use `itemIcon` (a mod item block, `"0x..."` item id, or item GUID) to draw an item thumbnail in the Document Reader's thumbnail box, and custom category `art` (a `UiTexture` GUID or `"0x..."` vanilla category id to copy) for lore category tile art.
-  - **Unread mark / "has read it":** Enshrouded does not implement a journal-entry unread dot or read-tracking state (on client build `27410447`, the UI unread byte is zeroed and never written, and opening/paging a journal entry writes no state and sends nothing to the server). Unlocking a `code` guide or page live triggers the game's standard `notificationNewJournalEntry` HUD toast; returning saves restore silently.
-- **Clients & version compatibility:** Guides are built at boot into every client's journal and lore-category UI data, so a mod with guides requires `"clients": "mod"` and `"side": "both"`. A player without the mod is refused by `modSync` (and would otherwise see none of the mod's guides). If a 1.0 server runs with an older 33.x Kiln client that has the mod files, the 33.x client ignores the unknown `"guides"` section cleanly without crashing (the guides simply do not appear there, while the 1.0 server keeps unlock state intact). If a 1.0 client connects to a 33.x server with the mod files, `start` and vanilla-`knowledge` guides show normally on the 1.0 client while `code` guides stay hidden because the 33.x server has no guide unlock mirror.
+A lore entry that the mod unlocks, in a category of its own:
+
+```json
+{
+  "format": 1,
+  "guides": {
+    "field-notes": {
+      "title": "Field Notes",
+      "kind": "lore",
+      "category": { "id": "notes", "title": "Surveyor's Notes" },
+      "unlock": "code",
+      "pages": [
+        { "id": "one", "title": "First Entry", "text": "Found in the highlands." },
+        { "id": "two", "title": "Second Entry", "text": "Found later.", "unlock": "code" }
+      ]
+    }
+  }
+}
+```
+
+```csharp
+// on the server: the entry with its first page, then the second page
+Guides.Unlock(player, "my-mod:field-notes");
+Guides.Unlock(player, "my-mod:field-notes", "two");
+bool found = Guides.IsUnlocked(player, "my-mod:field-notes", "two");
+```
+
+- **Kind and category.** `"tutorial"` (default) is listed under Tutorials and has no category. `"lore"` is listed under Lore, which shows entries under category tiles, so give it a `category`: a game category as `"0x…"` (C#: `GuideCategoryDefinition.FromGame(note.CategoryId)` with a note of [`LoreNotes`](registries/lore.md) in that category), or your own `{ "id", "title" }` with optional `"art"` (a `UiTexture` GUID, or a game category's `"0x…"` whose tile picture to copy), `"pivot"` and `"scale"`. Your other guides name it by its `"id"`, other mods by `"your-mod:id"`.
+- **Order.** `priority` (default 50): higher is listed first, as with the game's entries.
+- **Unlocking.** `"unlock"` is `"start"` (default: there from the start), `"code"` (hidden until `Guides.Unlock`) or `"knowledge"` (there while the game knowledge or `"query:0x…"` in `"knowledge"` holds). A page is `"inherit"` by default and takes the guide's rule; it can set its own. `Guides.Lock` hides again, `Guides.IsUnlocked`, `Guides.State` and `Guides.States` read. `"scope": "world"` shares code unlocks with everyone on the world; the default is per character. A live unlock shows the game's "new journal entry" message.
+- **No "read it" mark.** The game's journal entries have no unread dot and the game keeps no record of which were opened, so Kiln can't show or report one.
+- **Pictures.** A page has no picture of its own in the game. `"itemIcon"` (an item block of your mod, or an item's `"0x…"` id) draws that item in the reader's picture box.
+- **Room.** The game's journal screen lists the first 8 pages of a guide (locked ones count), 32 tutorial entries and 384 lore entries (the game has 26 and 294 of its own, so all mods together share 6 tutorial and 90 lore entries), and 20 lore categories (the game's own included). Everything is built and saved; past a number the screen leaves the rest out and `kiln.log` says which guide. For more than 8 pages, make two guides.
+- **Ids and saves.** A guide's, page's and category's ids come from your mod's id and your names, so a save never points at another page. Renaming one makes it a new one. What a character has unlocked is kept by Kiln beside the save: remove the mod and the save loads as before; add it again and the pages are there, without a new message.
+- **Who needs the mod.** Each game builds its journal at start from the mods it has, so set `"side": "both"`, `"clients": "mod"` and `"apiVersion": "1.0"`. A player without the mod is turned away at join (with `modSync` off they join and see no guides). Kiln 0.x refuses a mod that needs API 1.0.
 
 ## Saving, and changing a quest later
 Progress is stored in Kiln's sidecar of the world (`kiln/data/worlds/<id>/`), per player and world, written with every
