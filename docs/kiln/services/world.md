@@ -370,7 +370,8 @@ if (World.RelevanceRangeAvailable)
   observer scans and faults.
 - **Lazy hooks and isolation.** Nothing is hooked until a mod sets a non-zero `visibilityRange` (mods that do not use it
   pay zero hook cost). On the first non-zero value, `kiln-world.dll` installs hooks on `world/ObserverList`,
-  `world/RelevanceScalar` and `world/RelevanceAvx2` atomically; if any hook fails to install or faults at run time, only
+  `world/RelevanceScalar` and `world/RelevanceAvx2` atomically, and unsubscribes them again once the last custom range
+  is removed (hot reload, mod unload, or setting back to `0`). If any hook fails to install or faults at run time, only
   `world.relevance_range` turns off with a reason (never affecting other `kiln.world` features or other services). Only
   the server world is observed and adjusted; a hosted client world is never touched.
 - **Game rules preserved.** Runs on both the scalar and AVX2 relevance loops; scales each player's custom distance by
@@ -379,13 +380,18 @@ if (World.RelevanceRangeAvailable)
   mask; handles multiple players at different distances independently; never restricts `alwaysRelevant` entities; leaves
   the 20 m client prediction mask untouched; tracks entity id reuse via a per-observer-pass snapshot; and cleans up
   automatically on hot reload, mod unload and world stop.
-- **No upper limit, and real-world bounds.** Kiln enforces no upper cap: values above 400 m log one warning per owner
-  and run as asked. Past about 242–258 m from every player the server's area sleeps so AI and flight pause
-  (`World.KeepAreaLoaded` without a player keeps scene cells and prevents creature despawn, but does not pin 128 m
-  voxel tiles or keep `actor_is_ready_for_gameplay` / `CreatureControl` flight running; with a `playerSlot`,
-  `KeepAreaParts.Relevance` occupies that player's single hot point). Volumetric fog fades contrast around 350 m, and
-  replicated creatures add client animation and network cost proportional to creature count × players
-  ([limits](../modding/limits.md#known-to-work-and-above-it)).
+- **No upper limit, entity lifetime, and cost.** Kiln enforces no upper cap: values above 400 m log one warning per
+  owner, and 50+ live custom creatures or 400+ creature × player pairs log one warning per world, while still running as
+  asked. Setting `visibilityRange` does **not** keep a creature alive past the game's own lifetime limits: scene-placed
+  creatures still unload with their 256 m scene cell past ~258 m and `ConditionalDespawn` creatures still despawn past
+  180 m unless kept loaded (`World.KeepAreaLoaded` without a player keeps scene cells and prevents despawn, but does not
+  pin 128 m voxel tiles or keep `actor_is_ready_for_gameplay` / `CreatureControl` flight running; with a `playerSlot`,
+  `KeepAreaParts.Relevance` occupies that player's single hot point). Dynamically spawned creatures survive cell
+  unloads, but past about 242–258 m from every player the server's area sleeps so AI and flight pause. Volumetric fog
+  fades contrast around 350 m. Replication and client animation cost scale with creature count × players: roughly
+  1.5–4.8 KB/s per moving creature per player (around 75–240 KB/s per player, 1.2–3.8 MB/s server upload, and
+  1.5–4 ms/frame client animation CPU with 50 far creatures and 16 players;
+  [limits](../modding/limits.md#known-to-work-and-above-it)).
 - **Capabilities.** `world.relevance_range` (`World.RelevanceRangeCapability`, guard `World.RelevanceRangeAvailable`),
   plus registry field row `registry.creatures.visibilityRange`.
 - **Native.** `kiln.world.relevance` v1 (`native/core/abi/services/kiln_world_relevance.h`) in `kiln-world.dll`:
