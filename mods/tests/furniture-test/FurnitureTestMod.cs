@@ -640,6 +640,7 @@ public sealed class FurnitureTestMod : Mod
         _boundaryCaches.AddRange([a, b]);
         Exception? failure = null;
         var captured = false;
+        ulong stagedRevision = 0;
         using var given = Events.On<ItemsGivenEvent>(e =>
         {
             if (captured || (e.Target != a && e.Target != b)) return;
@@ -674,24 +675,29 @@ public sealed class FurnitureTestMod : Mod
                 stageArgs[2] = false;
                 for (var i = 3; i < stageParams.Length; i++) stageArgs[i] = stageParams[i].DefaultValue;
                 stage.Invoke(store, stageArgs);
-                var root = Saves.DataDirectory!;
-                var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "manifests", $"{revision:D10}.pending.json")))!;
-                var sha = manifest["bundles"]!["world/kiln.blocks"]!["sha256"]!.GetValue<string>();
-                var blob = File.ReadAllText(Path.Combine(root, "blobs", sha[..2], sha + ".json"));
-                var journal = JsonNode.Parse(blob)!["keys"]!["containers-filled"]!;
-                foreach (var cache in new[] { a, b })
-                {
-                    var spot = ContainerRuntime.Spot(template, World.Position(cache)!.Value);
-                    Check(journal["Filled"]?[spot] != null && journal["Pending"]?[spot] == null,
-                        $"production WorldData staging inside the first item callback records committed cache {cache} once");
-                }
-                Directory.CreateDirectory(Context.DataDirectory);
-                File.WriteAllText(Path.Combine(Context.DataDirectory, "callback-boundary-journal.json"), blob);
+                stagedRevision = revision;
             }
             catch (Exception ex) { failure = ex; }
         });
         Check(await Until(() => captured), "the save-boundary cache callback ran");
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+        var root = Saves.DataDirectory!;
+        var pendingPath = Path.Combine(root, "manifests", $"{stagedRevision:D10}.pending.json");
+        Check(await Until(() => File.Exists(pendingPath)), $"staged pending manifest appeared: {pendingPath}");
+        var manifest = JsonNode.Parse(File.ReadAllText(pendingPath))!;
+        var sha = manifest["bundles"]!["world/kiln.blocks"]!["sha256"]!.GetValue<string>();
+        var blobPath = Path.Combine(root, "blobs", sha[..2], sha + ".json");
+        Check(await Until(() => File.Exists(blobPath)), $"staged blob appeared: {blobPath}");
+        var blob = File.ReadAllText(blobPath);
+        var journal = JsonNode.Parse(blob)!["keys"]!["containers-filled"]!;
+        foreach (var cache in new[] { a, b })
+        {
+            var spot = ContainerRuntime.Spot(template, World.Position(cache)!.Value);
+            Check(journal["Filled"]?[spot] != null && journal["Pending"]?[spot] == null,
+                $"production WorldData staging inside the first item callback records committed cache {cache} once");
+        }
+        Directory.CreateDirectory(Context.DataDirectory);
+        File.WriteAllText(Path.Combine(Context.DataDirectory, "callback-boundary-journal.json"), blob);
         var saved = await Saves.Request();
         Check(saved.Success, $"the game saved both boundary caches with the journal: {saved}");
         await Steps(45);
