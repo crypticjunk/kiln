@@ -521,6 +521,35 @@ fn stash_live_saves(
     finish
 }
 
+/// A profile set up again with a copy or with empty slots replaces the worlds and characters it kept from last time:
+/// they go into a backup of their own first, one that is never pruned (the automatic ones that held them may be gone).
+fn keep_replaced_set(dirs: &DataDirs, install: &GameInstall, prof: &Profile, set: &Path) -> Result<()> {
+    let folders = match std::fs::read_dir(set) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut sources = Vec::new();
+    let mut files = 0;
+    for e in folders {
+        let e = e?;
+        if std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir() && !crate::quick::import_is_link(&m)) {
+            let label = e.file_name().to_string_lossy().into_owned();
+            let source = SaveDir { label, path: e.path(), steam_id: None, recursive: true };
+            files += files_of(&source)?.len();
+            sources.push(source);
+        }
+    }
+    if files == 0 {
+        return Ok(());
+    }
+    let mut store = client_store(dirs, install, Some(prof.id.clone()));
+    store.kiln_root = None; // Kiln's records are in the set too: not the ones in the game folder
+    let note = format!("saves of profile \"{}\" before they were replaced", prof.name);
+    backup_into(&store, &sources, BackupReason::Manual, Some(&note), None, None)?;
+    Ok(())
+}
+
 fn write_empty_stash(game_id: &str, owner: &SaveOwner, dst: &Path) -> Result<SaveSetManifest> {
     check_install_id(game_id)?;
     validate_owner(owner)?;
@@ -1514,6 +1543,9 @@ pub fn set_profile_isolation_in(
                             "Quit Enshrouded before enabling isolated saves on the active profile.",
                         ));
                     }
+                    if seed != SeedMode::KeepExisting {
+                        keep_replaced_set(dirs, inst, &prof, &p_stash)?;
+                    }
                     match seed {
                         SeedMode::CopyCurrent => {
                             // Safety backup + stash Shared (so switching back to shared keeps a verified copy),
@@ -1581,6 +1613,9 @@ pub fn set_profile_isolation_in(
                 let bk = backup_into(&store, &all_dirs, BackupReason::ProfileSwap, Some(&note), None, None)?;
                 let _ = prune_in(&store, Some(&bk.id));
                 backup_id = Some(bk.id);
+                if seed != SeedMode::KeepExisting {
+                    keep_replaced_set(dirs, inst, &prof, &p_stash)?;
+                }
 
                 match seed {
                     SeedMode::CopyCurrent => {
@@ -2233,6 +2268,29 @@ mod tests {
             assert_eq!(count_backups(&env), backups, "{step:?}");
             switch(&env, &own).unwrap();
             assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn saves_a_profile_kept_from_last_time_go_into_a_backup_before_they_are_replaced() {
+        for (n, seed) in [SeedMode::Empty, SeedMode::CopyCurrent].into_iter().enumerate() {
+            let (env, own) = two_worlds(&format!("reseed-{n}"));
+            let SaveOwner::Profile { profile_id } = &own else { unreachable!() };
+            let isolate = |on: bool, seed: Option<SeedMode>| set_profile_isolation_in(&env.dirs, profile_id,
+                Some((&env.install, &env.saves)), on, seed, &|| Ok(false)).unwrap();
+            isolate(false, None);
+            // the automatic backups that held the profile's world have been pruned since: its set is the only copy
+            for b in crate::saves::backups(&env.dirs, &env.install).unwrap() {
+                crate::saves::delete(&env.dirs, &env.install, &b.id).unwrap();
+            }
+            isolate(true, Some(seed));
+            let kept = crate::saves::backups(&env.dirs, &env.install).unwrap().into_iter()
+                .find(|b| b.reason == BackupReason::Manual)
+                .unwrap_or_else(|| panic!("{seed:?}: the replaced saves are in no backup"));
+            assert!(kept.note.as_deref().unwrap_or_default().contains("Creative"), "{:?}", kept.note);
+            crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &kept.id).unwrap();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD, "{seed:?}");
+            assert_eq!(std::fs::read(env.remote.join("character0.ksd")).unwrap(), b"SV2C-creative-char", "{seed:?}");
         }
     }
 
