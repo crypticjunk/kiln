@@ -180,6 +180,9 @@ internal static unsafe class CreatureControlNative
         public fixed float Attitude[4];
         public Vector3 Pivot;  // with VelocityHasPivot
         public uint Reserved;
+        public FlightSite Place;  // with VelocityHasPlace
+        public float MaxSpeed;  // 0: none
+        public uint Reserved2;
     }
 
     // flags bit 0: the site is set, else right below
@@ -205,7 +208,8 @@ internal static unsafe class CreatureControlNative
     public const uint ReadingVelocityDriven = 1, ReadingHasProfile = 2, ReadingHasBody = 4, ReadingHasContact = 8,
         ReadingHasPivot = 16, ReadingHasAhead = 32;
     public const uint ReadingLookOnly = 1u << 31;  // on the way in: the flight keeps the rules it has
-    public const uint VelocityHasAttitude = 1, VelocityHasPivot = 2;  // FlightVelocityCommand.Flags; a pivot only with an attitude
+    // FlightVelocityCommand.Flags; a pivot only with an attitude, a place only with a zero velocity
+    public const uint VelocityHasAttitude = 1, VelocityHasPivot = 2, VelocityHasPlace = 4;
 
     public const uint ContactHasPosition = 1;  // FlightContact.Flags
 

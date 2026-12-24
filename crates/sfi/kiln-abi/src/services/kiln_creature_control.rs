@@ -87,6 +87,7 @@ pub const KILN_FLIGHT_UNAVAILABLE: i32 = 1;
 pub const KILN_FLIGHT_UNSUPPORTED_BODY: i32 = 3;
 pub const KILN_FLIGHT_VELOCITY_ATTITUDE: i32 = 1;
 pub const KILN_FLIGHT_VELOCITY_PIVOT: i32 = 2;
+pub const KILN_FLIGHT_VELOCITY_PLACE: i32 = 4;
 pub const KILN_GROUND_JUMP_UNAVAILABLE: i32 = 4;
 pub const KILN_GROUND_NO_AUTHORITY: i32 = 2;
 pub const KILN_GROUND_PIVOT_UNAVAILABLE: i32 = 5;
@@ -282,6 +283,9 @@ pub struct KilnFlightVelocity {
     pub attitude: [f32; 4],
     pub pivot: [f32; 3],
     pub reserved: u32,
+    pub place: KilnVec3,
+    pub max_mps: f32,
+    pub reserved2: u32,
 }
 
 #[repr(C)]

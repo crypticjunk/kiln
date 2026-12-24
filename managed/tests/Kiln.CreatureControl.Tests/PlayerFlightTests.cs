@@ -167,7 +167,7 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(32, sizeof(CreatureControlNative.FlightBody));
         Assert.Equal(80, sizeof(CreatureControlNative.FlightTakeOffCommand));
         Assert.Equal(80, sizeof(CreatureControlNative.FlightContact));
-        Assert.Equal(104, sizeof(CreatureControlNative.FlightVelocityCommand));
+        Assert.Equal(136, sizeof(CreatureControlNative.FlightVelocityCommand));
         Assert.Equal(40, sizeof(CreatureControlNative.FlightLandingCommand));
         Assert.Equal(48, sizeof(CreatureControlNative.LandingCheckReply));
         Assert.Equal(352, sizeof(CreatureControlNative.FlightReadingReply));
@@ -181,6 +181,8 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(60, (int)Marshal.OffsetOf<CreatureControlNative.FlightVelocityCommand>(nameof(CreatureControlNative.FlightVelocityCommand.Look)));
         Assert.Equal(72, (int)Marshal.OffsetOf<CreatureControlNative.FlightVelocityCommand>(nameof(CreatureControlNative.FlightVelocityCommand.Attitude)));
         Assert.Equal(88, (int)Marshal.OffsetOf<CreatureControlNative.FlightVelocityCommand>(nameof(CreatureControlNative.FlightVelocityCommand.Pivot)));
+        Assert.Equal(104, (int)Marshal.OffsetOf<CreatureControlNative.FlightVelocityCommand>(nameof(CreatureControlNative.FlightVelocityCommand.Place)));
+        Assert.Equal(128, (int)Marshal.OffsetOf<CreatureControlNative.FlightVelocityCommand>(nameof(CreatureControlNative.FlightVelocityCommand.MaxSpeed)));
         Assert.Equal(16, (int)Marshal.OffsetOf<CreatureControlNative.FlightLandingCommand>(nameof(CreatureControlNative.FlightLandingCommand.Site)));
         Assert.Equal(40, (int)Marshal.OffsetOf<CreatureControlNative.LandingCheckReply>(nameof(CreatureControlNative.LandingCheckReply.Step)));
 
@@ -232,6 +234,7 @@ public sealed unsafe class PlayerFlightTests
             ["KilnFlightReading.landingbroken"] = "landing_broken",
             ["KilnFlightReading.aheadattitude"] = "ahead_attitude", ["KilnFlightReading.aheadseconds"] = "ahead_seconds",
             ["KilnFlightVelocity.velocity"] = "velocity_x", ["KilnFlightVelocity.look"] = "look_x",
+            ["KilnFlightVelocity.maxspeed"] = "max_mps",
         };
 
         Compare<CreatureControlNative.FlightReadingReply>("KilnFlightReading");
@@ -432,7 +435,7 @@ public sealed unsafe class PlayerFlightTests
         {
             var velocity = new Vector3(90, -40, 3);
             Assert.Equal(FlightResult.Accepted, CreatureControl.DriveFlightVelocity(Authority, new FlightVelocity(velocity, new Vector3(0, 0, 1))));
-            Assert.Equal(104u, _stub.LastVelocity.Size);
+            Assert.Equal(136u, _stub.LastVelocity.Size);
             Assert.Equal(0u, _stub.LastVelocity.Flags);
             Assert.Equal(velocity, _stub.LastVelocity.Velocity);
             Assert.Equal(new Vector3(0, 0, 1), _stub.LastVelocity.Look);
@@ -489,6 +492,38 @@ public sealed unsafe class PlayerFlightTests
             Assert.Equal(new Vector3(-16, 16, 16), _stub.LastVelocity.Pivot);
             foreach (var bad in new[] { new Vector3(0, 16.01f, 0), new Vector3(float.NaN, 0, 0), new Vector3(0, 0, float.NegativeInfinity) })
                 Assert.Throws<ArgumentException>(() => CreatureControl.DriveFlightVelocity(Authority, order with { Pivot = bad }));
+        });
+    });
+
+    [Fact]
+    public void A_place_goes_with_its_greatest_speed() => OnStub(kiln =>
+    {
+        kiln.Run(() =>
+        {
+            var place = new WorldPosition(5000.25, 31, -2);
+            var order = new FlightVelocity(default, Vector3.UnitX) { Place = place, MaxMetresPerSecond = 12 };
+            Assert.Equal(FlightResult.Accepted, CreatureControl.DriveFlightVelocity(Authority, order));
+            var sent = _stub.LastVelocity;
+            Assert.Equal((4u, 12f, Vector3.Zero), (sent.Flags, sent.MaxSpeed, sent.Velocity));
+            Assert.Equal((place.X, place.Y, place.Z), (sent.Place.X, sent.Place.Y, sent.Place.Z));
+
+            // without a speed there is none; an attitude and a pivot go along
+            _ = CreatureControl.DriveFlightVelocity(Authority,
+                order with { MaxMetresPerSecond = null, Attitude = Quaternion.Identity, Pivot = Vector3.UnitY });
+            Assert.Equal((7u, 0f, Vector3.UnitY), (_stub.LastVelocity.Flags, _stub.LastVelocity.MaxSpeed, _stub.LastVelocity.Pivot));
+
+            // a speed without a place limits nothing and isn't sent
+            _ = CreatureControl.DriveFlightVelocity(Authority, new FlightVelocity(Vector3.UnitX, default) { MaxMetresPerSecond = 3 });
+            Assert.Equal((0u, 0f), (_stub.LastVelocity.Flags, _stub.LastVelocity.MaxSpeed));
+
+            foreach (var bad in new[]
+            {
+                order with { MetresPerSecond = new Vector3(0, 0, 0.001f) }, order with { MaxMetresPerSecond = 0 },
+                order with { MaxMetresPerSecond = -1 }, order with { MaxMetresPerSecond = float.NaN },
+                order with { Place = new WorldPosition(double.NaN, 0, 0) },
+                order with { Place = new WorldPosition(0, 0, double.PositiveInfinity) },
+            })
+                Assert.Throws<ArgumentException>(() => CreatureControl.DriveFlightVelocity(Authority, bad));
         });
     });
 

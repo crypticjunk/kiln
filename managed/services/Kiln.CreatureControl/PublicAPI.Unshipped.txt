@@ -5,3 +5,7 @@
 [KILNX038]Kiln.FlightReading.AttitudeAhead.init -> void
 [KILNX038]Kiln.FlightReading.SecondsAhead.get -> float
 [KILNX038]Kiln.FlightReading.SecondsAhead.init -> void
+[KILNX038]Kiln.FlightVelocity.Place.get -> Kiln.WorldPosition?
+[KILNX038]Kiln.FlightVelocity.Place.init -> void
+[KILNX038]Kiln.FlightVelocity.MaxMetresPerSecond.get -> float?
+[KILNX038]Kiln.FlightVelocity.MaxMetresPerSecond.init -> void

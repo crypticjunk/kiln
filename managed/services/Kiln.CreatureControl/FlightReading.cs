@@ -95,6 +95,19 @@ public readonly record struct FlightVelocity(Vector3 MetresPerSecond, Vector3 Lo
     /// Kiln levels by itself turns about its feet, so to keep the point, give the attitudes back to level too. Since
     /// 0.2.0-dev.33.28.</summary>
     public Vector3? Pivot { get; init; }
+
+    /// <summary>Where to be once the step that carries out this order has moved the body, or null: the order is a velocity.
+    /// The place is for the creature's feet, or for <see cref="Pivot"/> when the order has one. Kiln works the velocity out
+    /// in that step, from where the body is then, so nothing of an earlier order counts twice: order the same place step
+    /// after step and the creature stands on it. <see cref="MetresPerSecond"/> must be zero;
+    /// <see cref="MaxMetresPerSecond"/> limits the way there. What stands in the way stops the creature as with any
+    /// velocity. Like every flight order it holds for one step. Since 0.2.0-dev.33.31.</summary>
+    public WorldPosition? Place { get; init; }
+
+    /// <summary>The greatest speed towards <see cref="Place"/> in m/s, above zero, or null: none, and the creature is at the
+    /// place after the one step however far it is. A farther place is flown towards in a straight line at this speed. Counts
+    /// only with a place. Since 0.2.0-dev.33.31.</summary>
+    public float? MaxMetresPerSecond { get; init; }
 }
 
 /// <summary>How a creature comes down. Since 0.2.0-dev.33.28.</summary>
