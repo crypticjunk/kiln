@@ -87,10 +87,10 @@ internal static class GameSkillPoolsUi
         var scale = Math.Clamp(area.Height / 1080f, 0.75f, 1.5f);
         var fontSize = MathF.Round(15f * scale);
         var name = string.IsNullOrWhiteSpace(pool.DisplayName) ? pool.PoolId : pool.DisplayName;
-        var text = nodeCost is > 0 c
+        var text = nodeCost is int c && c > 0
             ? $"{name} Points: {c}  ({pool.Available} left)"
             : $"Pool: {name}  ({pool.Spent} / {pool.Total})";
-        var shortOfPoints = pool.OverBudget || (nodeCost is > 0 req && pool.Available < req);
+        var shortOfPoints = pool.OverBudget || (nodeCost is int req && req > 0 && pool.Available < req);
         var padX = MathF.Round(14f * scale);
         var height = MathF.Round(30f * scale);
         // Conservative width estimate (~0.56 em per char + left accent bar + padding)
