@@ -200,7 +200,6 @@ public sealed unsafe class CreatureTalkTests : IDisposable
     public void An_npc_that_is_not_in_the_world_yet_gets_its_lines_and_topics_as_every_npc_does()
     {
         var late = new EntityId(4001);  // nobody Kiln knows: its area isn't loaded
-        Peers.Add(new SpeechPeer(2, Remote33Player, Dialog: true, CreatureTalk: false));
 
         Assert.True(Npcs.Farewells(late).Replace("Safe travels").Ok);
         Assert.True(Npcs.Topics(late).Set(new NpcTopic("rumor", "Heard any rumors?")).Ok);
@@ -208,8 +207,10 @@ public sealed unsafe class CreatureTalkTests : IDisposable
         Assert.False(NpcSpeechEngine.IsKnownCreature(late.Value));
         Assert.Contains((late.Value, (uint)NpcLineKind.Farewell, 1u), MenuLines);
         Assert.Contains((late.Value, 1u), MenuTopics);
-        Assert.Contains(ToPeers, x => x.Peer == 2 && x.Msg is LinesMsg lm && lm.Npc == late.Value);
-        Assert.Contains(ToPeers, x => x.Peer == 2 && x.Msg is TopicsMsg tm && tm.Npc == late.Value);
+        // told to every player at once, 33.x players too
+        Assert.Contains(Wire, m => m is LinesMsg lm && lm.Npc == late.Value);
+        Assert.Contains(Wire, m => m is TopicsMsg tm && tm.Npc == late.Value);
+        Assert.Contains(Wire, m => m is SayMsg sm && sm.Npc == late.Value);
 
         // it loads, and it is a villager; its area unloads again, and its page still changes
         Caps[late.Value] = EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
