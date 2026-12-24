@@ -122,12 +122,28 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (!_pending.TryGetValue(generation, out var pending)) return;
         foreach (var (character, json) in pending.ToArray())
         {
-            if (!CharacterSync.HasLeft(character)) continue;
+            // (staged in a visit before this one: not this visit's to send)
+            if (_visits.GetValueOrDefault(character) is not { First: > 0 } visit || generation < visit.First) continue;
+            if (!CharacterSync.HasLeft(character))
+            {
+                _landed[character] = json;  // the player may be gone already, seen only at the next check: PublishLanded
+                continue;
+            }
             if (_pendingServer.GetValueOrDefault(generation)?.Remove(character, out var server) == true) _committedServer[character] = server;
             pending.Remove(character);
             _committed[character] = json;
             CharacterSync.SendLeft(character);
         }
+    }
+
+    /// <summary>Pairs on disk with their world save, of characters that still counted as here then.</summary>
+    private readonly Dictionary<CharacterKey, string> _landed = [];
+
+    /// <summary>A visit ends: a pair of it that landed since the last save goes with it, no later save has this character.</summary>
+    internal void PublishLanded(CharacterKey character)
+    {
+        PollWrites();
+        if (_landed.Remove(character, out var json)) _committed[character] = json;
     }
 
     private static void Say((LogLevel Level, string Text)? line)
@@ -139,6 +155,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         internal readonly EntityId Player = player;
         internal PlayerStorageDocument Document = document;
         internal bool Restored, Withheld, Local;
+        internal uint First;  // the first generation staged in this visit (0: none yet)
         /// <summary>What the join restored, and the highest number this server had then: what a late copy is judged by.</summary>
         internal List<string> Arrived = [];
         internal long ArrivedRevision;
@@ -161,7 +178,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
     internal void Clear()
     {
         _resetScopes.Clear(); _visits.Clear(); _pending.Clear(); _committed.Clear(); _committedServer.Clear(); _pendingServer.Clear(); _stages.Clear(); _carriedBlocked.Clear();
-        _instanceOwners.Clear(); _ordinaryHolders.Clear();
+        _instanceOwners.Clear(); _ordinaryHolders.Clear(); _landed.Clear();
         while (_outcomes.TryDequeue(out _)) { }
         _unwritten.Clear();
         _ahead.Clear();
@@ -245,6 +262,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         foreach (var old in _visits.Keys.Where(k => Scope(k) == scope).ToArray()) _visits.Remove(old);
         foreach (var old in _committed.Keys.Where(k => Scope(k) == scope).ToArray()) _committed.Remove(old);
         foreach (var old in _committedServer.Keys.Where(k => Scope(k) == scope).ToArray()) _committedServer.Remove(old);
+        foreach (var old in _landed.Keys.Where(k => Scope(k) == scope).ToArray()) _landed.Remove(old);
         foreach (var map in _pending.Values.Concat(_pendingServer.Values))
             foreach (var old in map.Keys.Where(k => Scope(k) == scope).ToArray()) map.Remove(old);
     }
@@ -297,6 +315,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (character.IsNone || character.IsAccountOnly) return null;
         // The world's records are not read yet. A null answer would end this session's restore for good.
         if (owner.LoadDeferred) throw new StorageRestoreDeferredException("the world's mod data is not read yet; player storage restore deferred");
+        _landed.Remove(character);
         _committed.Remove(character); // A travelling offer must never be overwritten by this world's old carried update.
         if (ServerCharacters.Enabled)
         {
@@ -509,6 +528,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (!_pendingServer.TryGetValue(generation, out var serverPending)) _pendingServer[generation] = serverPending = [];
         serverPending[character] = serverJson;
         visit.Document = next;
+        if (visit.First == 0) visit.First = generation;
         visit.LastQuarantine = frozen.Quarantine;
         EnsureBands(visit);
         if (!_pending.TryGetValue(generation, out var pending)) _pending[generation] = pending = [];
@@ -718,7 +738,11 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (_carriedBlocked.Remove(generation, out var blocked)) Failed(blocked);
         else Failure = null;
         ReportCapability();
-        foreach (var (character, json) in pending) _committed[character] = json;
+        foreach (var (character, json) in pending)
+        {
+            _committed[character] = json;
+            _landed.Remove(character);  // an older one
+        }
         foreach (var older in _pending.Keys.Where(g => g < generation).ToArray())
         { _pending.Remove(older); _pendingServer.Remove(older); _carriedBlocked.Remove(older); }
         _unwritten.RemoveWhere(g => g <= generation);

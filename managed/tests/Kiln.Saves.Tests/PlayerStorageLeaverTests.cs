@@ -54,4 +54,48 @@ public sealed partial class PlayerStorageStoreTests
             store.Native = null;
         }
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]  // that pair is from the character's visit before this one: it must not come back
+    public void A_pair_that_reaches_the_disk_before_the_leave_is_noticed_goes_with_the_end_of_the_visit(bool rejoined)
+    {
+        using var h = new InstanceHarness();
+        using var native = new FakeSavesTable();
+        using var reached = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var hosted = new HostedSession();
+        var store = InstanceHarness.Store.Storage;
+        var persist = new Persist();
+        store.Native = persist;
+        var oldHook = WorldStore.IoHook;
+        try
+        {
+            store.Join(hosted.Character, new EntityId(1), "join", PlayerStorageDocumentTests.Doc("join", 1).Write(8), true);
+            SaveInTime(h, 1);
+            CharacterSync.OnWorldSaving(SaveReason.Request);
+            HoldTheWriter(reached, release);
+            persist.Frozen = new("leave", PlayerStorageDocumentTests.Storages(2));
+            h.StageOnly(2);
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            InstanceHarness.Store.Commit(2, 1002, SaveReason.PlayerLeft);  // the world write did not wait any longer
+            CharacterSync.OnWorldSaving(SaveReason.PlayerLeft);
+            release.Set();
+            InstanceHarness.Written();
+            if (rejoined) store.Join(hosted.Character, new EntityId(1), "leave", null, true);
+            store.PollWrites();                                             // it lands while the session still counts as here
+            Close(hosted.Session);
+            HostedSession.Sessions.Clear();
+            Assert.True(SaveWriter.Shared.Drain("test"));
+            Assert.Equal(rejoined ? "saved" : "leave", hosted.SidecarWitness());
+        }
+        finally
+        {
+            release.Set();
+            WorldStore.IoHook = oldHook;
+            InstanceHarness.Written();
+            ((System.Collections.IList)typeof(CharacterSync).GetField("Leaving", Hidden)!.GetValue(null)!).Clear();
+            store.Native = null;
+        }
+    }
 }

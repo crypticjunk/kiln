@@ -352,6 +352,7 @@ internal static class CharacterSync
     {
         try
         {
+            if (s.Speaks && !s.ServerOwned) SavesRuntime.Store.Storage.PublishLanded(s.Key);
             Push(s, final: true);
         }
         catch (Exception e)
