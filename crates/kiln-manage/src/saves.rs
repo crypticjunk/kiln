@@ -1962,6 +1962,20 @@ pub fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::H
         "a backup or restore of this server's save is already in progress; wait for it to finish")
 }
 
+/// Shared lock held while reading a server's save and `kiln/data` for a tarball backup (including on a running server).
+/// Blocks restores, world resets, and settling a cut restore without blocking a crashed server from starting again.
+pub fn server_world_read_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
+    crate::state::lock_file_shared(&server_store_dir(backup_dir, server_id).join(".world.lock"), std::time::Duration::ZERO, &|| false,
+        "a restore or reset of this server's save is already in progress; wait for it to finish")
+}
+
+/// Exclusive lock held while a restore, world reset, or cut-restore recovery moves or replaces a server's world files.
+/// Acquired after [`server_lock`] and before [`new_build_lock`].
+pub fn server_world_write_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
+    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".world.lock"), std::time::Duration::ZERO, &|| false,
+        "a backup or restore of this server's save is already in progress; wait for it to finish")
+}
+
 /// What [`backup_server_before_start`] did.
 #[derive(Debug)]
 pub struct ServerStartBackup {
@@ -2074,6 +2088,7 @@ pub fn restore_server_outcome(backup_dir: &Path, server_id: &str, saves: &[SaveD
         return Err(Error::not_found(format!("no save backup {backup_id} for {server_id}")));
     }
     let _lock = server_lock(backup_dir, server_id)?;
+    let _world = server_world_write_lock(backup_dir, server_id)?;
     let server_dir = saves.iter().find(|d| d.label == "kiln-worlds")
         .and_then(|d| d.path.parent()?.parent()?.parent());
     let _core = match server_dir {
