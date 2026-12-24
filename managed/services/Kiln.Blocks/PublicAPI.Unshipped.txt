@@ -1,4 +1,5 @@
 #nullable enable
+Kiln.BlockHandle.LeftOut.get -> string?
 Kiln.GoToTask
 Kiln.GoToTask.DisplayName.get -> string!
 Kiln.GoToTask.Equals(Kiln.GoToTask? other) -> bool
