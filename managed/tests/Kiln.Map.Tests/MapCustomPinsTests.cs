@@ -247,7 +247,270 @@ public sealed class MapCustomPinsTests : MapTestBase, IDisposable
         Assert.False(MapCustomPinStore.HasSavedFilesOnDisk());
         MapMenuModel.TestCaller = ("mod.map", "Map Mod");
         using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec("herb", "Herb", Chest));
-        MapCustomPins.Place(MapCustomPins.FindKind("mod.map", "herb")!, new WorldPosition(1, 2, 3), "Keep me");
+        var pin = MapCustomPins.Place(MapCustomPins.FindKind("mod.map", "herb")!, new WorldPosition(1, 2, 3), "Keep me");
         Assert.True(MapCustomPinStore.HasSavedFilesOnDisk());
+
+        // Removing the last pin leaves an empty file on disk, so future launches should not arm map hooks for 0 pins
+        Assert.True(MapCustomPins.Remove(pin.Id));
+        Assert.False(MapCustomPinStore.HasSavedFilesOnDisk());
+    }
+
+    [Fact]
+    public void HitTest_reads_snapshot_without_triggering_EnsureActiveCharacter_or_disk_io()
+    {
+        var mod = Mod("snapshot.mod", 507);
+        using var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("camp", "Camp", Chest)));
+        var kind = MapCustomPins.FindKind("snapshot.mod", "camp")!;
+        var pin = MapCustomPins.Place(kind, Spot, "Safe camp");
+        var view = ViewOf(Data());
+        var px = view.WorldToScreen(Spot);
+
+        var keyReads = 0;
+        MapCustomPinStore.CharacterKeyOverride = () => { keyReads++; return _charKey; };
+        var hit = MapCustomPinUi.HitTest(view, px);
+        Assert.Equal(pin.Id, hit?.Id);
+        Assert.Equal(0, keyReads);
+    }
+
+    [Fact]
+    public void RegisterKind_wraps_unreadable_IconPath_and_marker_click_does_not_open_ground_only_pin_menu()
+    {
+        var mod = Mod("path.mod", 508);
+        // Passing a directory or empty file as IconPath must fail with ArgumentException
+        Assert.Throws<ArgumentException>(() => As(mod, () =>
+            MapCustomPins.RegisterKind(new MapCustomPinKindSpec("badpath", "Bad", Chest) { IconPath = _dir })));
+        var emptyFile = Path.Combine(_dir, "empty.png");
+        File.WriteAllBytes(emptyFile, []);
+        Assert.Throws<ArgumentException>(() => As(mod, () =>
+            MapCustomPins.RegisterKind(new MapCustomPinKindSpec("emptypath", "Empty", Chest) { IconPath = emptyFile })));
+
+        // Right-clicking a regular Kiln marker when only custom pin kinds are registered must NOT claim OpenedMenu
+        using var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("herb", "Herb", Chest)));
+        using var bind = As(mod, () => MapGameMenu.Rebind(MapTrigger.RightClickWith(KeyMods.Shift)));
+        var view = ViewOf(Data());
+        Markers.Add(new MapMarkerRow(MarkerSource.Local, Chest.Id, Spot, "other.mod", "m1"));
+        var px = view.WorldToScreen(Spot);
+        MapClick? seen = null;
+        Action<MapClick> handler = c => seen = c;
+        As(mod, () => { Map.Clicked += handler; return 0; });
+        try
+        {
+            MapRuntime.Press(MapButton.Right, KeyMods.None, px);
+            T.RunAll();
+            Assert.NotNull(seen);
+            Assert.False(seen!.OpenedMenu);
+        }
+        finally
+        {
+            Map.Clicked -= handler;
+        }
+    }
+
+    [Fact]
+    public void Hosted_world_and_character_keys_isolate_pins_and_upgrade_provisional_world()
+    {
+        var mod = Mod("hosted.mod", 509);
+        using var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("base", "Base", Chest)));
+        var kind = MapCustomPins.FindKind("hosted.mod", "base")!;
+
+        var worldA = "11111111-1111-1111-1111-111111111111";
+        var worldB = "22222222-2222-2222-2222-222222222222";
+        var worldC = "33333333-3333-3333-3333-333333333333";
+        var char1 = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var char2 = Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+
+        MapCustomPinStore.ClientPinContext current = default;
+        MapCustomPinStore.CharacterKeyOverride = null;
+        MapCustomPinStore.ContextOverride = () => current;
+
+        current = new(true, true, true, 1, new EntityId(10), worldA, char1, null, Guid.Empty, null, null, "Aldric");
+        Assert.Equal("w-11111111111111111111111111111111__c-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MapCustomPins.ActiveCharacter);
+        var pA1 = MapCustomPins.Place(kind, Spot, "World A Char 1");
+
+        // Different world, same character -> isolated
+        current = current with { WorldSession = 2, HostedWorldId = worldB };
+        Assert.Equal("w-22222222222222222222222222222222__c-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MapCustomPins.ActiveCharacter);
+        Assert.Empty(MapCustomPins.Pins);
+        var pB1 = MapCustomPins.Place(kind, Spot, "World B Char 1");
+
+        // Same world A, different character -> isolated
+        current = current with { WorldSession = 3, HostedWorldId = worldA, HostedCharacterId = char2 };
+        Assert.Equal("w-11111111111111111111111111111111__c-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", MapCustomPins.ActiveCharacter);
+        Assert.Empty(MapCustomPins.Pins);
+        var pA2 = MapCustomPins.Place(kind, Spot, "World A Char 2");
+
+        // Back to World A + Char 1 -> still only pA1
+        current = current with { WorldSession = 4, HostedWorldId = worldA, HostedCharacterId = char1 };
+        Assert.Equal(pA1.Id, Assert.Single(MapCustomPins.Pins).Id);
+        Assert.NotEqual(pB1.Id, pA1.Id);
+        Assert.NotEqual(pA2.Id, pA1.Id);
+
+        // Brand-new world before first save (WorldId null) -> provisional hosted__c-... upgraded in same session
+        current = new(true, true, true, 7, new EntityId(10), null, char1, null, Guid.Empty, null, null, "Aldric");
+        Assert.Equal("hosted__c-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MapCustomPins.ActiveCharacter);
+        Assert.Empty(MapCustomPins.Pins);
+        var pNew = MapCustomPins.Place(kind, Spot, "Before first save");
+
+        current = current with { HostedWorldId = worldC };
+        Assert.Equal("w-33333333333333333333333333333333__c-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", MapCustomPins.ActiveCharacter);
+        Assert.Equal(pNew.Id, Assert.Single(MapCustomPins.Pins).Id);
+
+        // Next brand-new world must NOT inherit the old provisional pin
+        current = new(true, true, true, 8, new EntityId(10), null, char1, null, Guid.Empty, null, null, "Aldric");
+        Assert.Empty(MapCustomPins.Pins);
+    }
+
+    [Fact]
+    public void Kiln_server_waits_while_connecting_and_keys_by_world_or_server_and_character()
+    {
+        var worldId = "44444444-4444-4444-4444-444444444444";
+        var charId = Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc");
+
+        MapCustomPinStore.ClientPinContext current = default;
+        MapCustomPinStore.CharacterKeyOverride = null;
+        MapCustomPinStore.ContextOverride = () => current;
+
+        // Connecting: wait so vanilla pins never flash during Kiln handshake
+        current = new(true, true, false, 1, new EntityId(10), null, Guid.Empty, NetPeerState.Connecting, Guid.Empty, null, null, "Aldric");
+        Assert.Null(MapCustomPins.ActiveCharacter);
+
+        // Kiln server Ready with world + character from CharHello
+        current = new(true, true, false, 1, new EntityId(10), null, Guid.Empty, NetPeerState.Ready, charId, worldId, "srv-alpha", "Aldric");
+        Assert.Equal("w-44444444444444444444444444444444__c-cccccccccccccccccccccccccccccccc", MapCustomPins.ActiveCharacter);
+
+        // Kiln server Ready before world id is known -> falls back to server id + character id
+        current = current with { RemoteWorldId = null };
+        Assert.Equal("s-srv-alpha__c-cccccccccccccccccccccccccccccccc", MapCustomPins.ActiveCharacter);
+
+        // Vanilla server with a stale ServerAdvert.ServerId from a previous Kiln server must NOT use s-srv-alpha
+        current = new(true, true, false, 2, new EntityId(10), null, Guid.Empty, NetPeerState.Vanilla, Guid.Empty, null, "srv-alpha", "Aldric");
+        Assert.StartsWith("vanilla__n-aldric-", MapCustomPins.ActiveCharacter);
+    }
+
+    [Fact]
+    public void Vanilla_server_separates_pins_by_character_name_and_sanitizes_filenames()
+    {
+        var mod = Mod("vanilla.mod", 510);
+        using var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("camp", "Camp", Chest)));
+        var kind = MapCustomPins.FindKind("vanilla.mod", "camp")!;
+
+        MapCustomPinStore.ClientPinContext current = default;
+        MapCustomPinStore.CharacterKeyOverride = null;
+        MapCustomPinStore.ContextOverride = () => current;
+
+        current = new(true, true, false, 1, new EntityId(10), null, Guid.Empty, NetPeerState.Vanilla, Guid.Empty, null, null, "Aldric");
+        var aldricKey = MapCustomPins.ActiveCharacter!;
+        Assert.StartsWith("vanilla__n-aldric-", aldricKey);
+        var pAldric = MapCustomPins.Place(kind, Spot, "Aldric's camp");
+
+        current = current with { WorldSession = 2, LocalCharacterName = "Mira" };
+        var miraKey = MapCustomPins.ActiveCharacter!;
+        Assert.StartsWith("vanilla__n-mira-", miraKey);
+        Assert.NotEqual(aldricKey, miraKey);
+        Assert.Empty(MapCustomPins.Pins);
+        var pMira = MapCustomPins.Place(kind, Spot, "Mira's camp");
+
+        // Switch back to Aldric -> only Aldric's pin
+        current = current with { WorldSession = 3, LocalCharacterName = "Aldric" };
+        Assert.Equal(pAldric.Id, Assert.Single(MapCustomPins.Pins).Id);
+        Assert.NotEqual(pAldric.Id, pMira.Id);
+
+        // Case, Windows reserved names, and non-ASCII names stay distinct and filename-safe
+        var keys = new[] { "Alice", "alice", "CON", "英雄", "../escape" }
+            .Select(name => MapCustomPinStore.ResolveStorageKey(current with { LocalCharacterName = name })!)
+            .ToArray();
+        Assert.Equal(keys.Length, keys.Distinct(StringComparer.Ordinal).Count());
+        foreach (var k in keys)
+        {
+            Assert.StartsWith("vanilla__n-", k);
+            Assert.All(k, c => Assert.True(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
+        }
+
+        // Unreadable character name falls back cleanly to vanilla__unknown
+        Assert.Equal("vanilla__unknown", MapCustomPinStore.ResolveStorageKey(current with { LocalCharacterName = null }));
+    }
+
+    [Fact]
+    public void Marker_sync_retries_when_catalog_becomes_ready()
+    {
+        var mod = Mod("retry.mod", 511);
+        using var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("ore", "Ore", Chest)));
+        var kind = MapCustomPins.FindKind("retry.mod", "ore")!;
+
+        var attempts = 0;
+        var ready = false;
+        MapCustomPinStore.IconsReadyOverride = () => ready;
+        MapCustomPinStore.SyncMarkerResultOverride = _ =>
+        {
+            attempts++;
+            return ready
+                ? new MarkerResult(true, null, true, 0, 0, 1)
+                : new MarkerResult(false, "catalog loading", false, 0, 1, 0);
+        };
+
+        MapCustomPins.Place(kind, Spot, "Copper");
+        Assert.Equal(1, attempts);
+
+        // Not ready yet: a single Step does not hammer SetKiln
+        MapCustomPinStore.Step();
+        Assert.Equal(1, attempts);
+
+        // Catalog becomes ready: next Step retries immediately and succeeds
+        ready = true;
+        MapCustomPinStore.Step();
+        Assert.Equal(2, attempts);
+
+        // Once clean, further Steps do zero marker sync work
+        for (var i = 0; i < 30; i++) MapCustomPinStore.Step();
+        Assert.Equal(2, attempts);
+    }
+
+    [Fact]
+    public void Corrupt_pin_entries_in_saved_json_are_skipped_or_clamped_safely()
+    {
+        var longNote = new string('é', 200); // 400 UTF-8 bytes (> 256)
+        var path = MapCustomPinStore.PathOf(_charKey!);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $$"""
+        {
+          "format": 1,
+          "character": "{{_charKey}}",
+          "pins": [
+            {"id":"p1","modId":"m","kindId":"k","kindDisplayName":"Spot","fallbackIcon":0,"x":100,"y":50,"z":200,"note":"{{longNote}}","rgba":4294967295},
+            {"id":"p1","modId":"m","kindId":"k","kindDisplayName":"Dup","fallbackIcon":1,"x":100,"y":50,"z":200,"note":"duplicate"},
+            {"id":"p2","modId":"m","kindId":"k","kindDisplayName":"OOB","fallbackIcon":1,"x":99999,"y":50,"z":200,"note":"out of bounds"},
+            {"id":"","modId":"m","kindId":"k","x":100,"y":50,"z":200}
+          ]
+        }
+        """);
+
+        var pins = MapCustomPins.Pins;
+        var loaded = Assert.Single(pins);
+        Assert.Equal("p1", loaded.Id);
+        Assert.Equal(MapCustomPins.DefaultFallbackIconId, loaded.FallbackIcon.Id);
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(loaded.Note) <= MapCustomPins.MaxNoteBytes);
+        Assert.DoesNotContain('\uFFFD', loaded.Note);
+    }
+
+    [Fact]
+    public void Step_is_a_noop_when_unused_by_any_mod_or_saved_file()
+    {
+        var keyReads = 0;
+        MapCustomPinStore.CharacterKeyOverride = () => { keyReads++; return _charKey; };
+
+        // No kinds registered, no saved files, no subscribers, no editor -> Step does zero work
+        MapCustomPinStore.Step();
+        Assert.Equal(0, keyReads);
+
+        // Once a mod registers a kind, Step activates; when it unloads with 0 pins saved, Step returns to zero work
+        var mod = Mod("noop.mod", 512);
+        var reg = As(mod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("tmp", "Tmp", Chest)));
+        MapCustomPinStore.Step();
+        Assert.Equal(1, keyReads);
+
+        reg.Dispose();
+        mod.Retire();
+        MapCustomPinStore.Step();
+        Assert.Equal(1, keyReads);
     }
 }

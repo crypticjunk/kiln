@@ -7,8 +7,9 @@
 //   - a mod registers a kind with its own DisplayName, optional PNG icon and a required game FallbackIcon;
 //   - players place, edit (note, colour, compass/world visibility) and remove pins through the map and Kiln's small
 //     edit/remove window;
-//   - Kiln keeps pins per character in kiln/data/custom-pins/<character>.json via Kiln.Saves' atomic sidecar writer
-//     (CharacterSidecar.Replace with .prev backup and corrupt archival), never in the game's character save;
+//   - Kiln keeps pins per world + character in kiln/data/custom-pins/<key>.json via Kiln.Saves' atomic sidecar writer
+//     (CharacterSidecar.Replace with .prev backup and corrupt archival), never in the game's character save; on servers
+//     without Kiln, nothing reliable identifies the remote world so pins are separated by character name instead;
 //   - works whether the server has the mod or not (pure client-side);
 //   - removing the mod never loses player pins: saved pins still load, draw with their saved FallbackIcon, and stay
 //     editable and removable until the mod returns.
@@ -16,6 +17,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -96,14 +98,16 @@ public enum MapCustomPinChangeKind
 public sealed record MapCustomPinChangedEvent(MapCustomPinChangeKind Kind, string CharacterKey, MapCustomPin? Pin);
 
 /// <summary>Mod-defined custom map pin kinds that players can place, edit (with notes) and remove on the world map,
-/// kept per character by Kiln in <c>kiln/data/custom-pins/</c>. Works client-side whether or not the server has the
-/// mod, and never loses player pins when a mod is uninstalled (falling back to the kind's saved game icon). Since 1.0.
-/// </summary>
+/// kept by Kiln in <c>kiln/data/custom-pins/</c>. Works client-side whether or not the server has the mod, and never
+/// loses player pins when a mod is uninstalled (falling back to the kind's saved game icon). Since 1.0.</summary>
 /// <remarks>
 /// <para>Experimental (KILNX002): not yet verified end-to-end in a running game.</para>
-/// <para>On a hosted game or a Kiln server, pins are keyed by the character's <c>keen::CharacterId</c> GUID so they
-/// travel with that character across worlds. On a vanilla server (which does not send a character id to Kiln), pins are
-/// stored under the shared client key <c>"local"</c>.</para>
+/// <para>On a hosted game or a Kiln server, pins are keyed by world + character (<c>w-&lt;world&gt;__c-&lt;character&gt;</c>,
+/// falling back to the server's stable <c>ServerId</c> before a world id is known) so each world and character keeps
+/// its own pins. On a server without Kiln (vanilla), Kiln has no reliable way to identify the remote world or server,
+/// so pins are separated by character using the local player's character name from the client world's
+/// <c>CustomPlayerStringsSystem</c> (<c>vanilla__n-&lt;name&gt;-&lt;hash&gt;</c>, shared across vanilla servers for
+/// that character, or <c>vanilla__unknown</c> when the name cannot be read on that build).</para>
 /// </remarks>
 [ClientOnly]
 [Experimental("KILNX002", UrlFormat = "https://github.com/frostdev-ops/kiln/blob/main/docs/kiln/modding/analyzers.md#kilnx002")]
@@ -122,8 +126,8 @@ public static class MapCustomPins
     [AnyThread]
     public static bool Available => MapCustomPinStore.IsClient();
 
-    /// <summary>The active character storage key (character GUID hex when known, <c>"local"</c> on a vanilla server), or
-    /// null when not in a client world or on a dedicated server.</summary>
+    /// <summary>The active pin storage key (world + character on hosted games and Kiln servers; character key on a
+    /// server without Kiln), or null when not in a client world, while handshaking, or on a dedicated server.</summary>
     [AnyThread]
     public static string? ActiveCharacter => MapCustomPinStore.EnsureActiveCharacter();
 
@@ -251,38 +255,74 @@ internal static class MapCustomPinStore
 
     internal static readonly IDisposable InertHandle = new Inert();
 
+    internal readonly record struct ClientPinContext(
+        bool IsClient,
+        bool InGame,
+        bool IsHosting,
+        uint WorldSession,
+        EntityId LocalPlayer,
+        string? HostedWorldId,
+        Guid HostedCharacterId,
+        NetPeerState? ServerState,
+        Guid RemoteCharacterId,
+        string? RemoteWorldId,
+        string? RemoteServerId,
+        string? LocalCharacterName);
+
     // Test hooks
     internal static Func<string?>? CharacterKeyOverride;
+    internal static Func<ClientPinContext>? ContextOverride;
     internal static string? DirectoryOverride;
     internal static Action<MapCustomPin>? SyncMarkerOverride;
+    internal static Func<MapCustomPin, MarkerResult>? SyncMarkerResultOverride;
     internal static Action<string>? RemoveMarkerOverride;
     internal static Action? ClearMarkersOverride;
+    internal static Func<bool>? IconsReadyOverride;
 
     private static readonly object Lock = new();
     private static readonly object FileLock = new();
     private static readonly List<KindEntry> KindList = new();
     private static readonly HashSet<ModContext> Watched = new(ReferenceEqualityComparer.Instance);
     private static readonly List<MapCustomPin> PinList = new();
+    private static volatile MapCustomPin[] _pinsSnapshot = [];
+    private static volatile KindEntry[] _kindsSnapshot = [];
     private static (Action<MapCustomPinChangedEvent> Fn, ModContext? Owner)[] _changed = [];
     private static string? _activeChar;
+    private static uint _activeSession;
     private static ulong _markerOwner;
+    private static int _markersDirty;
+    private static bool _lastIconsReady;
+    private static uint _retryTicks;
+    private static volatile bool _hasSavedOnDisk;
+
+    // Client-main-thread cached local character name (from kiln.items.client CustomPlayerStringsSystem)
+    private static uint _nameSession;
+    private static uint _namePlayer;
+    private static string? _cachedLocalName;
+    private static uint _nameProbeTicks;
 
     internal static bool IsClient() => MapRuntime.IsClientOverride?.Invoke() ?? (Client.Available && Client.IsClient);
 
-    internal static bool HasKinds
+    internal static bool HasKinds => _kindsSnapshot.Length > 0;
+
+    internal static bool HasPins => _pinsSnapshot.Length > 0;
+
+    internal static bool HasKindsOrPins => _kindsSnapshot.Length > 0 || _pinsSnapshot.Length > 0;
+
+    internal static bool HasActiveCharacter => Volatile.Read(ref _activeChar) is not null;
+
+    /// <summary>Lock-free, allocation-free snapshot of currently loaded pins for render and window threads.</summary>
+    internal static MapCustomPin[] SnapshotPins() => _pinsSnapshot;
+
+    /// <summary>Lock-free lookup of a registered kind for the render thread.</summary>
+    internal static KindEntry? FindKindEntrySnapshot(string modId, string kindId)
     {
-        get { lock (Lock) return KindList.Count > 0; }
+        foreach (var k in _kindsSnapshot)
+            if (k.Live && k.Info.ModId == modId && k.Info.Id == kindId) return k;
+        return null;
     }
 
-    internal static bool HasPins
-    {
-        get { lock (Lock) return PinList.Count > 0; }
-    }
-
-    internal static bool HasKindsOrPins
-    {
-        get { lock (Lock) return KindList.Count > 0 || PinList.Count > 0; }
-    }
+    internal static void MarkMarkersDirty() => Volatile.Write(ref _markersDirty, 1);
 
     internal static void ValidateSpec(MapCustomPinKindSpec spec)
     {
@@ -334,7 +374,14 @@ internal static class MapCustomPinStore
                 : Path.Combine(who.Mod.Info.Directory, spec.IconPath);
             if (!File.Exists(path))
                 throw new ArgumentException($"IconPath file not found: '{spec.IconPath}'", nameof(spec));
-            png = File.ReadAllBytes(path);
+            try
+            {
+                png = File.ReadAllBytes(path);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                throw new ArgumentException($"IconPath could not be read: '{spec.IconPath}' ({e.Message})", nameof(spec), e);
+            }
             if (png.Length == 0)
                 throw new ArgumentException($"IconPath file is empty: '{spec.IconPath}'", nameof(spec));
         }
@@ -363,6 +410,7 @@ internal static class MapCustomPinStore
                 KindList[idx] = entry;
             }
             else KindList.Add(entry);
+            _kindsSnapshot = KindList.ToArray();
         }
         DisposeImage(replaced);
         MapRuntime.EnsureClient();
@@ -383,7 +431,11 @@ internal static class MapCustomPinStore
     private static void RemoveKind(KindEntry entry)
     {
         entry.Live = false;
-        lock (Lock) KindList.Remove(entry);
+        lock (Lock)
+        {
+            KindList.Remove(entry);
+            _kindsSnapshot = KindList.ToArray();
+        }
         DisposeImage(entry);
         // Never remove player pins! Refresh markers so pins fall back to their saved FallbackIcon.
         SyncAllMarkers();
@@ -397,6 +449,7 @@ internal static class MapCustomPinStore
             gone = KindList.Where(k => ReferenceEquals(k.Owner, mod)).ToList();
             foreach (var k in gone) k.Live = false;
             KindList.RemoveAll(k => ReferenceEquals(k.Owner, mod));
+            _kindsSnapshot = KindList.ToArray();
             Watched.Remove(mod);
             _changed = _changed.Where(h => !ReferenceEquals(h.Owner, mod)).ToArray();
         }
@@ -429,38 +482,207 @@ internal static class MapCustomPinStore
             return KindList.FirstOrDefault(k => k.Live && k.Info.ModId == modId && k.Info.Id == kindId);
     }
 
-    internal static string? ResolveCharacterKey()
+    internal static string SafeSlugWithHash(string raw)
     {
-        if (CharacterKeyOverride is { } o) return o();
-        if (!IsClient()) return null;
-        if (Client.Available && Client.IsHosting && Players.Available)
+        var trimmed = raw.Trim();
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(trimmed)))[..12].ToLowerInvariant();
+        var sb = new StringBuilder(24);
+        var lastDash = true;
+        foreach (var ch in trimmed)
         {
-            var local = Client.LocalPlayer;
-            var p = !local.IsNone ? Players.Find(local) : null;
-            p ??= Players.All.FirstOrDefault(x => x.InGame && x.Slot == 0);
-            if (p is { CharacterId: var cid } && cid != Guid.Empty) return cid.ToString("N");
+            if (sb.Length >= 24) break;
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                lastDash = false;
+            }
+            else if (!lastDash)
+            {
+                sb.Append('-');
+                lastDash = true;
+            }
         }
-        if (CharacterSync.ClientCharacter is var remote && remote != Guid.Empty) return remote.ToString("N");
-        if (Client.Available && Client.InGame) return "local";
-        return null;
+        while (sb.Length > 0 && sb[^1] == '-') sb.Length--;
+        return sb.Length > 0 ? $"{sb}-{hash}" : hash;
+    }
+
+    private static string FormatWorldSegment(string? worldId, string? serverId, bool hosting)
+    {
+        if (!string.IsNullOrWhiteSpace(worldId))
+        {
+            var trimmed = worldId.Trim();
+            if (Guid.TryParse(trimmed, out var g) && g != Guid.Empty) return "w-" + g.ToString("N");
+            return "w-" + SafeSlugWithHash(trimmed);
+        }
+        if (!hosting && !string.IsNullOrWhiteSpace(serverId))
+        {
+            var trimmed = serverId.Trim();
+            var pure = trimmed.Length <= 64 && trimmed.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+            return "s-" + (pure ? trimmed.ToLowerInvariant() : SafeSlugWithHash(trimmed));
+        }
+        return hosting ? "hosted" : "remote";
+    }
+
+    private static string FormatCharSegment(Guid charId, string? charName)
+    {
+        if (charId != Guid.Empty) return "c-" + charId.ToString("N");
+        if (!string.IsNullOrWhiteSpace(charName)) return "n-" + SafeSlugWithHash(charName);
+        return "unknown";
+    }
+
+    internal static string? ResolveStorageKey(in ClientPinContext ctx)
+    {
+        if (!ctx.IsClient || !ctx.InGame) return null;
+        if (ctx.IsHosting)
+        {
+            var w = FormatWorldSegment(ctx.HostedWorldId, null, hosting: true);
+            var c = FormatCharSegment(ctx.HostedCharacterId, ctx.LocalCharacterName);
+            return $"{w}__{c}";
+        }
+        // Remote server: wait while the Kiln handshake is still connecting so vanilla pins never flash on a Kiln server.
+        if (ctx.ServerState == NetPeerState.Connecting) return null;
+        var isKiln = ctx.ServerState == NetPeerState.Ready
+            || ctx.RemoteCharacterId != Guid.Empty
+            || !string.IsNullOrWhiteSpace(ctx.RemoteWorldId);
+        if (isKiln)
+        {
+            var serverId = ctx.ServerState == NetPeerState.Ready ? ctx.RemoteServerId : null;
+            var w = FormatWorldSegment(ctx.RemoteWorldId, serverId, hosting: false);
+            var c = FormatCharSegment(ctx.RemoteCharacterId, ctx.LocalCharacterName);
+            return $"{w}__{c}";
+        }
+        // Vanilla server (no Kiln): nothing reliable identifies the remote world; separate at least by character name.
+        return "vanilla__" + FormatCharSegment(Guid.Empty, ctx.LocalCharacterName);
+    }
+
+    private static void RefreshLocalCharacterName()
+    {
+        if (!Client.Available || !Client.InGame)
+        {
+            _nameSession = 0;
+            _namePlayer = 0;
+            Volatile.Write(ref _cachedLocalName, null);
+            _nameProbeTicks = 0;
+            return;
+        }
+        var session = Client.ClientWorldSession;
+        var local = Client.LocalPlayer;
+        if (local.IsNone) return;
+        if (session != _nameSession || local.Value != _namePlayer)
+        {
+            _nameSession = session;
+            _namePlayer = local.Value;
+            Volatile.Write(ref _cachedLocalName, null);
+            _nameProbeTicks = 0;
+        }
+        if (Volatile.Read(ref _cachedLocalName) is not null) return;
+        if (_nameProbeTicks++ % 25 != 0) return;
+        if (CharacterSync.ReadClientCharacterName(local) is { } name)
+            Volatile.Write(ref _cachedLocalName, name);
+    }
+
+    private static ClientPinContext CaptureContext()
+    {
+        if (ContextOverride is { } o) return o();
+        var isClient = IsClient();
+        if (!isClient || !Client.Available || !Client.InGame)
+            return default;
+        var hosting = Client.IsHosting;
+        var session = Client.ClientWorldSession;
+        var local = Client.LocalPlayer;
+        if (Client.IsClientThread) RefreshLocalCharacterName();
+        var cachedName = Volatile.Read(ref _cachedLocalName);
+        if (hosting)
+        {
+            Guid cid = Guid.Empty;
+            if (Players.Available)
+            {
+                var p = !local.IsNone ? Players.Find(local) : null;
+                p ??= Players.All.FirstOrDefault(x => x.InGame && x.Slot == 0);
+                if (p is not null) cid = p.CharacterId;
+            }
+            string? wid = null;
+            try { if (Saves.Available) wid = Saves.WorldId; }
+            catch (Exception e) when (e is InvalidOperationException or KilnUnavailableException) { }
+            return new ClientPinContext(true, true, true, session, local, wid, cid, null, Guid.Empty, null, null, cachedName);
+        }
+        NetPeerState? peerState = null;
+        string? serverId = null;
+        if (Network.Available)
+        {
+            peerState = Network.Server?.State;
+            if (peerState == NetPeerState.Ready)
+            {
+                try { serverId = Network.ServerAdvert?.ServerId; }
+                catch (Exception e) when (e is InvalidOperationException or KilnUnavailableException) { }
+            }
+        }
+        return new ClientPinContext(true, true, false, session, local, null, Guid.Empty, peerState,
+            CharacterSync.ClientCharacter, CharacterSync.ClientWorld, serverId, cachedName);
+    }
+
+    internal static string? ResolveCharacterKey(out uint worldSession)
+    {
+        if (CharacterKeyOverride is { } o)
+        {
+            worldSession = 0;
+            return o();
+        }
+        var ctx = CaptureContext();
+        worldSession = ctx.WorldSession;
+        return ResolveStorageKey(ctx);
+    }
+
+    internal static string? ResolveCharacterKey() => ResolveCharacterKey(out _);
+
+    private static bool IsProvisionalHostedUpgrade(string? previous, string? next, uint previousSession, uint nextSession)
+    {
+        if (previous is null || next is null || previousSession == 0 || previousSession != nextSession) return false;
+        if (!previous.StartsWith("hosted__", StringComparison.Ordinal) || !next.StartsWith("w-", StringComparison.Ordinal)) return false;
+        var sep = next.IndexOf("__", StringComparison.Ordinal);
+        return sep > 0 && string.Equals(previous["hosted".Length..], next[sep..], StringComparison.Ordinal);
     }
 
     internal static string? EnsureActiveCharacter()
     {
-        var key = ResolveCharacterKey();
+        var key = ResolveCharacterKey(out var session);
         string? loadedKey = null;
-        bool switched;
+        string? migratedFromKey = null;
+        MapCustomPin[]? migrateToSave = null;
         lock (Lock)
         {
-            switched = !string.Equals(_activeChar, key, StringComparison.Ordinal);
-            if (!switched) return _activeChar;
+            if (string.Equals(_activeChar, key, StringComparison.Ordinal))
+            {
+                if (session != 0) _activeSession = session;
+                return _activeChar;
+            }
+            var prevKey = _activeChar;
+            var prevSession = _activeSession;
+            var prevPins = PinList.Count > 0 ? PinList.ToArray() : null;
             _activeChar = key;
+            _activeSession = session;
             PinList.Clear();
             if (key is not null)
             {
-                PinList.AddRange(LoadFile(key));
+                var loaded = LoadFile(key);
+                if (loaded.Count == 0 && prevPins is not null && IsProvisionalHostedUpgrade(prevKey, key, prevSession, session))
+                {
+                    PinList.AddRange(prevPins);
+                    migrateToSave = prevPins;
+                    migratedFromKey = prevKey;
+                }
+                else
+                {
+                    PinList.AddRange(loaded);
+                }
                 loadedKey = key;
             }
+            _pinsSnapshot = PinList.ToArray();
+        }
+        if (migrateToSave is not null && loadedKey is not null)
+        {
+            if (SaveFile(loadedKey, migrateToSave) && migratedFromKey is not null)
+                SaveFile(migratedFromKey, []);
         }
         ClearAllMarkers();
         if (loadedKey is not null)
@@ -468,25 +690,39 @@ internal static class MapCustomPinStore
             SyncAllMarkers();
             Raise(new MapCustomPinChangedEvent(MapCustomPinChangeKind.Loaded, loadedKey, null));
         }
+        else
+        {
+            Volatile.Write(ref _markersDirty, 0);
+        }
         return key;
     }
 
     internal static void Step()
     {
+        if (!HasKindsOrPins && !_hasSavedOnDisk && Volatile.Read(ref _changed).Length == 0 && !MapCustomPinUi.IsEditorOpen && Volatile.Read(ref _markersDirty) == 0)
+            return;
+        if (Client.Available && Client.IsClientThread) RefreshLocalCharacterName();
         EnsureActiveCharacter();
+        var iconsReady = IconsReadyOverride?.Invoke() ?? (Capabilities.Is("markers.catalog") && Markers.Icons.IsReady);
+        var becameReady = iconsReady && !_lastIconsReady;
+        _lastIconsReady = iconsReady;
+        if (Volatile.Read(ref _markersDirty) != 0 && _pinsSnapshot.Length > 0 && (becameReady || ++_retryTicks % 25 == 0))
+            SyncAllMarkers();
         MapCustomPinUi.Step();
     }
 
     internal static IReadOnlyList<MapCustomPin> GetPins()
     {
         EnsureActiveCharacter();
-        lock (Lock) return PinList.ToArray();
+        return _pinsSnapshot;
     }
 
     internal static MapCustomPin? GetPin(string id)
     {
         EnsureActiveCharacter();
-        lock (Lock) return PinList.FirstOrDefault(p => p.Id == id);
+        foreach (var p in _pinsSnapshot)
+            if (p.Id == id) return p;
+        return null;
     }
 
     internal static MapCustomPin Place(MapCustomPinKind kind, WorldPosition position, string note,
@@ -511,7 +747,7 @@ internal static class MapCustomPinStore
         lock (Lock)
         {
             PinList.Add(pin);
-            snapshot = PinList.ToArray();
+            _pinsSnapshot = snapshot = PinList.ToArray();
         }
         SaveFile(charKey, snapshot);
         SyncOneMarker(pin);
@@ -542,7 +778,7 @@ internal static class MapCustomPinStore
                 ShowInWorld = showInWorld ?? cur.ShowInWorld,
             };
             PinList[idx] = updated;
-            snapshot = PinList.ToArray();
+            _pinsSnapshot = snapshot = PinList.ToArray();
         }
         SaveFile(charKey, snapshot);
         SyncOneMarker(updated);
@@ -562,7 +798,7 @@ internal static class MapCustomPinStore
             if (idx < 0) return false;
             removed = PinList[idx];
             PinList.RemoveAt(idx);
-            snapshot = PinList.ToArray();
+            _pinsSnapshot = snapshot = PinList.ToArray();
         }
         SaveFile(charKey, snapshot);
         RemoveOneMarker(removed.Id);
@@ -618,38 +854,49 @@ internal static class MapCustomPinStore
 
     private static string MarkerKeyOf(string pinId) => "p:" + pinId;
 
-    private static string SanitizeMarkerText(string text)
+    private static string TruncateUtf8(string text, int maxBytes)
     {
-        if (string.IsNullOrEmpty(text)) return "";
-        var sb = new StringBuilder(Math.Min(text.Length, 128));
-        foreach (var ch in text)
-        {
-            if (ch is '\r' or '\n' or '\t') sb.Append(' ');
-            else if (ch >= 0x20 && ch != 0x7f) sb.Append(ch);
-        }
-        var clean = sb.ToString().Trim();
-        var bytes = Encoding.UTF8.GetBytes(clean);
-        if (bytes.Length <= 128) return clean;
-        var len = 128;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        if (bytes.Length <= maxBytes) return text;
+        var len = maxBytes;
         while (len > 0 && (bytes[len] & 0xC0) == 0x80) len--;
         return Encoding.UTF8.GetString(bytes, 0, len);
     }
 
-    internal static void SyncOneMarker(MapCustomPin pin)
+    private static string SanitizeMarkerText(string text)
     {
-        if (SyncMarkerOverride is { } o) { o(pin); return; }
-        var hasCustomPng = FindKindEntry(pin.ModId, pin.KindId) is { PngBytes: not null };
+        if (string.IsNullOrEmpty(text)) return "";
+        var sb = new StringBuilder(Math.Min(text.Length, 128));
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var v = rune.Value;
+            if (v is '\r' or '\n' or '\t') sb.Append(' ');
+            else if (v >= 0x20 && (v < 0x7f || v > 0x9f)) sb.Append(rune);
+        }
+        return TruncateUtf8(sb.ToString().Trim(), 128);
+    }
+
+    internal static bool SyncOneMarker(MapCustomPin pin)
+    {
+        if (SyncMarkerResultOverride is { } ro)
+        {
+            var r = ro(pin);
+            if (!r.Ok) Volatile.Write(ref _markersDirty, 1);
+            return r.Ok;
+        }
+        if (SyncMarkerOverride is { } o) { o(pin); return true; }
+        var hasCustomPng = FindKindEntrySnapshot(pin.ModId, pin.KindId) is { PngBytes: not null, ImageFailed: false };
         var surfaces = MarkerSurface.Map
             | (pin.ShowOnCompass ? MarkerSurface.Compass : 0)
             | (pin.ShowInWorld ? MarkerSurface.World : 0);
         // When a custom PNG is active on the overlay we still publish Compass/World markers; for Map, publish the
-        // fallback icon when no custom PNG is active (e.g., mod removed) so player pins never vanish.
+        // fallback icon when no custom PNG is active (e.g., mod removed or PNG failed to load) so player pins never vanish.
         if (hasCustomPng) surfaces &= ~MarkerSurface.Map;
         var key = MarkerKeyOf(pin.Id);
         if (surfaces == 0)
         {
             Markers.RemoveKiln(MarkerOwner(), key);
-            return;
+            return true;
         }
         var icon = (surfaces & MarkerSurface.Map) != 0
             ? (pin.FallbackIcon.Id != 0 ? pin.FallbackIcon : new MarkerIcon(MapCustomPins.DefaultFallbackIconId))
@@ -659,7 +906,13 @@ internal static class MapCustomPinStore
             : MarkerMapLabel.None;
         var spec = new MarkerSpec(key, pin.Position, SanitizeMarkerText(pin.DisplayName), icon, surfaces,
             Rgba: pin.Rgba, MapLabel: label);
-        Markers.SetKiln(MarkerOwner(), MapCustomPins.MarkerNamespace, spec);
+        var res = Markers.SetKiln(MarkerOwner(), MapCustomPins.MarkerNamespace, spec);
+        if (!res.Ok)
+        {
+            Volatile.Write(ref _markersDirty, 1);
+            return false;
+        }
+        return true;
     }
 
     internal static void RemoveOneMarker(string pinId)
@@ -676,12 +929,12 @@ internal static class MapCustomPinStore
 
     internal static void SyncAllMarkers()
     {
-        MapCustomPin[] pins;
-        lock (Lock) pins = PinList.ToArray();
+        Volatile.Write(ref _markersDirty, 0);
+        var pins = _pinsSnapshot;
         foreach (var p in pins) SyncOneMarker(p);
     }
 
-    // ---- Per-character atomic JSON persistence (kiln/data/custom-pins/<character>.json) ----
+    // ---- Per-(world + character) atomic JSON persistence (kiln/data/custom-pins/<key>.json) ----
 
     internal static string PathOf(string characterKey)
     {
@@ -697,7 +950,20 @@ internal static class MapCustomPinStore
         try
         {
             var dir = DirectoryOverride ?? Path.Combine(KilnPaths.Root, "data", "custom-pins");
-            return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.json").Any();
+            if (!Directory.Exists(dir)) return false;
+            foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+            {
+                if (TryParseFile(file, out var pins))
+                {
+                    if (pins.Count > 0) { _hasSavedOnDisk = true; return true; }
+                }
+                else if (TryParseFile(file + ".prev", out var prev) && prev.Count > 0)
+                {
+                    _hasSavedOnDisk = true;
+                    return true;
+                }
+            }
+            return false;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -731,6 +997,7 @@ internal static class MapCustomPinStore
             var root = JsonNode.Parse(File.ReadAllBytes(path)) as JsonObject;
             if (root is null) return false;
             if (root["pins"] is not JsonArray arr) return true;
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var item in arr)
             {
                 if (item is not JsonObject o) continue;
@@ -738,6 +1005,7 @@ internal static class MapCustomPinStore
                 var modId = o["modId"]?.GetValue<string>();
                 var kindId = o["kindId"]?.GetValue<string>();
                 if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(modId) || string.IsNullOrWhiteSpace(kindId)) continue;
+                if (!seenIds.Add(id)) continue;
                 var kindName = o["kindDisplayName"]?.GetValue<string>();
                 if (string.IsNullOrWhiteSpace(kindName)) kindName = kindId;
                 var iconId = o["fallbackIcon"]?.GetValue<uint>() ?? MapCustomPins.DefaultFallbackIconId;
@@ -745,8 +1013,9 @@ internal static class MapCustomPinStore
                 var x = o["x"]?.GetValue<double>() ?? 0;
                 var y = o["y"]?.GetValue<double>() ?? 0;
                 var z = o["z"]?.GetValue<double>() ?? 0;
-                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z)) continue;
-                var note = o["note"]?.GetValue<string>() ?? "";
+                if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z) ||
+                    x < -1000 || x > 12000 || z < -1000 || z > 12000 || y < -1000 || y > 5000) continue;
+                var note = TruncateUtf8(o["note"]?.GetValue<string>() ?? "", MapCustomPins.MaxNoteBytes);
                 var rgba = o["rgba"]?.GetValue<uint>() ?? 0xffffffffu;
                 var compass = o["showOnCompass"]?.GetValue<bool>() ?? false;
                 var world = o["showInWorld"]?.GetValue<bool>() ?? false;
@@ -761,7 +1030,7 @@ internal static class MapCustomPinStore
         }
     }
 
-    private static void SaveFile(string characterKey, MapCustomPin[] pins)
+    private static bool SaveFile(string characterKey, MapCustomPin[] pins)
     {
         var path = PathOf(characterKey);
         var arr = new JsonArray();
@@ -797,10 +1066,13 @@ internal static class MapCustomPinStore
             {
                 var disk = new DiskTime();
                 CharacterSidecar.Replace(path, bytes, Readable(path), ref disk);
+                if (pins.Length > 0) _hasSavedOnDisk = true;
+                return true;
             }
             catch (Exception e)
             {
                 MapCalls.Log(LogLevel.Error, $"custom pins: saving '{path}' failed: {e.Message}");
+                return false;
             }
         }
     }
@@ -812,18 +1084,32 @@ internal static class MapCustomPinStore
         {
             old = KindList.ToList();
             KindList.Clear();
+            _kindsSnapshot = [];
             Watched.Clear();
             PinList.Clear();
+            _pinsSnapshot = [];
             _changed = [];
             _activeChar = null;
+            _activeSession = 0;
             _markerOwner = 0;
+            Volatile.Write(ref _markersDirty, 0);
+            _lastIconsReady = false;
+            _retryTicks = 0;
+            _hasSavedOnDisk = false;
+            _nameSession = 0;
+            _namePlayer = 0;
+            Volatile.Write(ref _cachedLocalName, null);
+            _nameProbeTicks = 0;
         }
         foreach (var k in old) DisposeImage(k);
         CharacterKeyOverride = null;
+        ContextOverride = null;
         DirectoryOverride = null;
         SyncMarkerOverride = null;
+        SyncMarkerResultOverride = null;
         RemoveMarkerOverride = null;
         ClearMarkersOverride = null;
+        IconsReadyOverride = null;
         MapCustomPinUi.ResetForTests();
     }
 }

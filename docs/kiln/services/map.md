@@ -957,11 +957,20 @@ the character save ([docs/re/map.md](../../re/map.md)).
 - **Why on Kiln's side.** Static analysis of client build `27410447` confirmed that `CustomMarkerWindow` (`0xb8f200` /
   `0xb54ce0`) has a hardcoded 10-slot stack array already filled by vanilla, and `MapRebuildMarkers` (`0xdbe540`) writes
   zeroed texture UVs with no fallback if a character save contains an unknown `typeId` after a mod is removed.
-- **Per-character storage (`Kiln.Saves`).** Pins are saved atomically per character under
-  `kiln/data/custom-pins/<character>.json` using `Kiln.Saves`' `.prev` backup / corrupt-archival writer. On a hosted
-  game or a Kiln server, `<character>` is the character's `keen::CharacterId` GUID (so pins travel with that character
-  across worlds, whether or not the server has the mod). On a vanilla server (no `kiln:character` hello), pins use the
-  client key `"local"`.
+- **Per-(world + character) storage (`Kiln.Saves`).** Pins are saved atomically under
+  `kiln/data/custom-pins/<key>.json` using `Kiln.Saves`' `.prev` backup / corrupt-archival writer, working client-side
+  whether or not the server has the mod:
+  - **Hosted game**: keyed by world GUID + character GUID (`w-<world>__c-<character>`), so every world and character
+    keeps its own pins. (Pins placed on a brand-new world before its first save migrate automatically when the world
+    receives its GUID.)
+  - **Kiln server**: keyed by the server's world GUID (from `kiln:character` hello, or its stable `ServerId` before
+    world id is known) + character GUID (`w-<world>__c-<character>` / `s-<serverId>__c-<character>`).
+  - **Server without Kiln (vanilla)**: Kiln has no reliable way on a vanilla server to identify which remote world or
+    server the client joined, so pins are separated by **character** using the local player's character name from the
+    client world's `CustomPlayerStringsSystem` (`vanilla__n-<name>-<hash>`), shared across vanilla servers for that
+    character (falling back to `vanilla__unknown` if the name cannot be read on that build).
+  - **Live-game status**: `MapCustomPins` (including PNG overlay drawing, editor window, and vanilla-server character
+    name reads) is verified by unit tests and has not yet been tested end-to-end in a running game or vanilla server.
 - **Safe mod removal.** Disposing the registration handle or unloading/removing the mod removes the kind and its PNG
   icon, **never the player's pins**. Saved pins still load, draw on the map using their saved `FallbackIcon`, and stay
   editable and removable in Kiln's pin window; reinstalling the mod automatically restores the custom PNG icon.

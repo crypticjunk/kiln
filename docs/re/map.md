@@ -1250,8 +1250,8 @@ and whether personal pins carry a note field separate from their name (`kiln#330
   and `kiln.markers` (`markers.cpp:253`) verifies the SHA-256 of `MapMarkerRegistryResource` against `markers.map_pair`
   and latches `markers.map` off if the registry changes.
 - **Consequence.** Mod-defined custom pin kinds (`MapCustomPins`, `Kiln.Map`, experimental `KILNX002`) live on Kiln's
-  side (per-character JSON under `kiln/data/custom-pins/`, Kiln's own map overlay + small edit/remove window, saved
-  fallback game icon so pins survive mod removal).
+  side (per-world/character JSON under `kiln/data/custom-pins/`, Kiln's own map overlay + small edit/remove window,
+  saved fallback game icon so pins survive mod removal).
 
 ### Personal pin note field (`kiln#330`) **[dis]**
 - Character save load (`0x3b0430`) and `pins/Create` (`0xe8f470`, writing into `0xc0`-byte runtime nodes) confirm that

@@ -49,14 +49,16 @@ internal static class MapCustomPinUi
         get { lock (Lock) return _editor is { Closing: false }; }
     }
 
-    /// <summary>Finds the nearest custom pin under <paramref name="pixel"/> on the open map, or null.</summary>
+    /// <summary>Finds the nearest custom pin under <paramref name="pixel"/> on the open map, or null. Lock-free snapshot
+    /// read safe on the window and render threads (never triggers disk I/O).</summary>
     internal static MapCustomPin? HitTest(MapView view, Vector2 pixel)
     {
-        if (!MapCustomPinStore.HasPins) return null;
+        var pins = MapCustomPinStore.SnapshotPins();
+        if (pins.Length == 0) return null;
         var radius = MapRuntime.HitRadiusUnits * view.PixelsPerUnit;
         MapCustomPin? best = null;
         var bestDist = float.MaxValue;
-        foreach (var pin in MapCustomPinStore.GetPins())
+        foreach (var pin in pins)
         {
             if (!view.IsVisible(pin.Position)) continue;
             var at = view.WorldToScreen(pin.Position);
@@ -189,22 +191,23 @@ internal static class MapCustomPinUi
     {
         bool close;
         lock (Lock) close = _editor is { } e && (e.Closing || (_window is { } w && !w.Open));
-        if (close || (IsEditorOpen && !Map.IsOpen)) CloseWindow();
+        if (close || (IsEditorOpen && (!Map.IsOpen || !MapCustomPinStore.HasActiveCharacter))) CloseWindow();
     }
 
     // ---- Overlay render pass: draw custom PNG pin icons on the open map ----
 
     internal static void Draw(RenderFrameEvent frame)
     {
-        if (!MapCustomPinStore.HasPins) return;
+        var pins = MapCustomPinStore.SnapshotPins();
+        if (pins.Length == 0 || !MapCustomPinStore.HasActiveCharacter) return;
         var view = MapRuntime.CurrentView();
         if (view is null) return;
-        var pins = MapCustomPinStore.GetPins();
-        if (pins.Count == 0) return;
 
-        var size = IconSizeUnits * view.PixelsPerUnit;
+        var rawSize = IconSizeUnits * view.PixelsPerUnit;
+        var size = float.IsFinite(rawSize) ? Math.Clamp(rawSize, 4f, 256f) : IconSizeUnits;
         var cursor = ClientArea.Cursor();
         MapCustomPin? hovered = null;
+        var hoveredHasNativeTooltip = false;
         var bestHover = MapRuntime.HitRadiusUnits * view.PixelsPerUnit;
 
         foreach (var pin in pins)
@@ -213,10 +216,11 @@ internal static class MapCustomPinUi
             var at = view.WorldToScreen(pin.Position);
             if (!float.IsFinite(at.X) || !float.IsFinite(at.Y)) continue;
 
-            var kindEntry = MapCustomPinStore.FindKindEntry(pin.ModId, pin.KindId);
-            if (kindEntry is { PngBytes: not null })
+            var kindEntry = MapCustomPinStore.FindKindEntrySnapshot(pin.ModId, pin.KindId);
+            var drawsCustomPng = kindEntry is { PngBytes: not null, ImageFailed: false };
+            if (drawsCustomPng)
             {
-                var img = EnsureImage(kindEntry);
+                var img = EnsureImage(kindEntry!);
                 if (img is not null)
                 {
                     var tint = Color.FromRgba(pin.Rgba);
@@ -235,13 +239,14 @@ internal static class MapCustomPinUi
                 {
                     bestHover = d;
                     hovered = pin;
+                    hoveredHasNativeTooltip = !drawsCustomPng && kindEntry is not null && Capabilities.Is("markers.map_text");
                 }
             }
         }
 
-        if (hovered is not null && cursor is { } tipAt)
+        if (hovered is not null && !hoveredHasNativeTooltip && cursor is { } tipAt)
         {
-            var kindLoaded = MapCustomPinStore.FindKind(hovered.ModId, hovered.KindId) is not null;
+            var kindLoaded = MapCustomPinStore.FindKindEntrySnapshot(hovered.ModId, hovered.KindId) is not null;
             var label = string.IsNullOrWhiteSpace(hovered.Note)
                 ? hovered.KindDisplayName
                 : $"{hovered.KindDisplayName}: {hovered.Note}";
@@ -257,7 +262,12 @@ internal static class MapCustomPinUi
         using var kiln = MapRuntime.AsKiln();
         using var noModFlow = ModAttribution.WithoutModFlow();
         var loaded = Ui.LoadImage(entry.PngBytes);
-        if (loaded is null) entry.ImageFailed = true;
+        if (loaded is null)
+        {
+            entry.ImageFailed = true;
+            MapCalls.Log(LogLevel.Warn, $"custom pins: icon PNG for '{entry.Info.FullId}' could not be loaded; falling back to game icon");
+            MapCustomPinStore.MarkMarkersDirty();
+        }
         else entry.LoadedImage = loaded;
         return loaded;
     }
@@ -272,8 +282,12 @@ internal static class MapCustomPinUi
 
     private static void DrawEditor(UiDraw ui, EditorState st)
     {
-        if (st.Closing) return;
-        var kindEntry = st.Kind is { } k ? MapCustomPinStore.FindKindEntry(k.ModId, k.Id) : null;
+        if (st.Closing || !MapCustomPinStore.HasActiveCharacter)
+        {
+            st.Closing = true;
+            return;
+        }
+        var kindEntry = st.Kind is { } k ? MapCustomPinStore.FindKindEntrySnapshot(k.ModId, k.Id) : null;
         if (kindEntry is not null && EnsureImage(kindEntry) is { } img)
         {
             ui.Image(img, 24 * ui.Scale, 24 * ui.Scale);
@@ -312,6 +326,7 @@ internal static class MapCustomPinUi
             MapRuntime.Transport.PostClient(() =>
             {
                 CloseWindow();
+                if (MapCustomPinStore.EnsureActiveCharacter() is null) return;
                 if (snap.IsEdit && snap.PinId is not null)
                     MapCustomPins.Update(snap.PinId, snap.Note, snap.Rgba, null, snap.ShowOnCompass, snap.ShowInWorld);
                 else if (snap.Kind is not null)
@@ -328,6 +343,7 @@ internal static class MapCustomPinUi
                 MapRuntime.Transport.PostClient(() =>
                 {
                     CloseWindow();
+                    if (MapCustomPinStore.EnsureActiveCharacter() is null) return;
                     MapCustomPins.Remove(removeId);
                 });
                 return;

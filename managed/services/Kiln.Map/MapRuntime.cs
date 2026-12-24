@@ -218,7 +218,7 @@ internal static class MapRuntime
             var click = new MapClick(button, mods, pixel, world, marker, view) { Height = marker?.Position.Y };
             // while Kiln's menu is open a press is no new click (the menu closes on it), but the game's menu keeps its trigger
             var popup = MapPopup.IsOpen;
-            var (game, kiln) = MapGameMenu.Decide(click, !popup && (MapMenuModel.Applies(marker) || MapCustomPinStore.HasKinds || MapCustomPinUi.HitTest(view, pixel) is not null));
+            var (game, kiln) = MapGameMenu.Decide(click, !popup && (MapMenuModel.Applies(marker) || (marker is null && MapCustomPinStore.HasKinds) || MapCustomPinUi.HitTest(view, pixel) is not null));
             if (popup) return !game;
             click = click with { OpenedMenu = kiln, ReachedGame = game };
             if (Queue.Count < 16) Queue.Enqueue(click);
