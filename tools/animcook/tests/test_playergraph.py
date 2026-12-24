@@ -1225,6 +1225,15 @@ class SyncPoses(Base):
             self.assertEqual(self.in_step_on_the_way(v, "m", name), [st.get("sync", False)] * 3, name)
         self.assertEqual({self.status(rep, n)["status"] for n in states}, {"live"})
 
+    def test_without_a_free_transition_of_its_own_it_is_said(self):
+        s = Synth(main_fill=24)  # one free global transition: the two kinds can't share it
+        out, rep = self.merge(mod(dict(self.poses(30, "plain"), **self.poses(5, "step", sync=True))), raw=s.raw())
+        for name in (f"step{i:03d}" for i in range(5)):
+            self.refused(rep, name, "no room for a pose that begins in the stride")
+        self.assertEqual({self.status(rep, f"plain{i:03d}")["status"] for i in range(30)}, {"live"})
+        out, rep = self.merge(mod(self.poses(5, "step", sync=True)), raw=s.raw())  # alone, they have it
+        self.assertEqual({s["status"] for s in rep["states"]}, {"live"})
+
     def test_order_does_not_change_a_byte(self):
         a = dict(self.poses(30, "a"), walk=dict(self.SEAT, sync=True), trot=dict(self.SEAT, sync=True))
         b = dict(self.poses(5, "b", sync=True), idle=self.SEAT)
