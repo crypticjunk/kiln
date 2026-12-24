@@ -452,6 +452,8 @@ struct Swap {
     staged: Option<PathBuf>,
     live: PathBuf,
     aside: PathBuf,
+    /// Of the save or Kiln's records of the world: they only come back together ([`put_back`]).
+    world: bool,
 }
 
 /// One change made to the disk, so that it can be undone. The numbers are [`Swap`]s.
@@ -751,7 +753,7 @@ fn plan(server: &Path, save: &Path, parts: &Unpacked, aside: &Path) -> Result<Ve
     // the backup lacks, and the backup's come after it. Stopped in between, no save is beside another's records.
     for (rel, staged) in &parts.records {
         if parts.save.is_some() || staged.is_some() {
-            swaps.push(Swap { staged: None, live: live.join(rel), aside: kept.join(rel) });
+            swaps.push(Swap { staged: None, live: live.join(rel), aside: kept.join(rel), world: true });
         }
     }
     if let Some(staged) = &parts.save {
@@ -760,17 +762,18 @@ fn plan(server: &Path, save: &Path, parts: &Unpacked, aside: &Path) -> Result<Ve
             // a linked save folder stays a link: today's files leave the folder it leads to, then the backup's arrive.
             // (Not the folder itself: it may be the root of a disk, or in a folder this user may not write.)
             for e in entries(save)? {
-                swaps.push(Swap { staged: None, live: e.path(), aside: old_save.join(e.file_name()) });
+                swaps.push(Swap { staged: None, live: e.path(), aside: old_save.join(e.file_name()), world: true });
             }
             for e in entries(staged)? {
-                swaps.push(Swap { staged: Some(e.path()), live: save.join(e.file_name()), aside: old_save.join(e.file_name()) });
+                swaps.push(Swap { staged: Some(e.path()), live: save.join(e.file_name()), aside: old_save.join(e.file_name()),
+                    world: true });
             }
         } else {
-            swaps.push(Swap { staged: Some(staged.clone()), live: save.to_path_buf(), aside: old_save });
+            swaps.push(Swap { staged: Some(staged.clone()), live: save.to_path_buf(), aside: old_save, world: true });
         }
     }
     for (rel, staged) in parts.records.iter().filter(|(_, staged)| staged.is_some()) {
-        swaps.push(Swap { staged: staged.clone(), live: live.join(rel), aside: kept.join(rel) });
+        swaps.push(Swap { staged: staged.clone(), live: live.join(rel), aside: kept.join(rel), world: true });
     }
     if let Some(data) = &parts.data {
         let records: Vec<PathBuf> = parts.records.iter().map(|(rel, _)| data.join(rel)).collect();
@@ -796,7 +799,7 @@ fn merge(staged: &Path, live: &Path, aside: &Path, records: &[PathBuf], allow_ro
             merge(&e.path(), &live.join(e.file_name()), &aside.join(e.file_name()), records, false, swaps)?;
         }
     } else {
-        swaps.push(Swap { staged: Some(staged.to_path_buf()), live: live.to_path_buf(), aside: aside.to_path_buf() });
+        swaps.push(Swap { staged: Some(staged.to_path_buf()), live: live.to_path_buf(), aside: aside.to_path_buf(), world: false });
     }
     Ok(())
 }
@@ -1510,23 +1513,26 @@ fn make_parents(path: &Path, did: &mut Vec<Did>) -> Result<()> {
     Ok(())
 }
 
-/// Undoes `did`, newest first. Returns what could not be put back, as sentences.
+/// Undoes `did`, newest first. Returns what could not be put back, as sentences. When a part of the world is stuck, the
+/// rest of the old one stays aside with it: a save without its records, or beside the backup's, must not be there for a
+/// server that somebody starts by hand.
 fn put_back(swaps: &[Swap], did: &[Did]) -> Vec<String> {
     let mut stuck = Vec::new();
     // by path: Kiln's records of the world leave and arrive in two swaps
     let mut in_the_way: Vec<&Path> = Vec::new();
+    let mut world_stuck = false;
     for d in did.iter().rev() {
         match d {
-            // a copy of the backup: removed
             Did::Placed(i) => {
-                if let Err(e) = remove_entry(&swaps[*i].live) {
+                if let Err(e) = take_out(&swaps[*i]) {
                     in_the_way.push(&swaps[*i].live);
+                    world_stuck |= swaps[*i].world;
                     stuck.push(format!("{} still holds the backup's copy ({e})", swaps[*i].live.display()));
                 }
             }
             Did::Aside(i) => {
                 let s = &swaps[*i];
-                let back = if in_the_way.contains(&s.live.as_path()) {
+                let back = if in_the_way.contains(&s.live.as_path()) || (s.world && world_stuck) {
                     false
                 } else if s.live.symlink_metadata().is_ok() {
                     // the move aside stopped while `live` was being removed: filled up again from the whole copy
@@ -1539,6 +1545,7 @@ fn put_back(swaps: &[Swap], did: &[Did]) -> Vec<String> {
                     !matches!(move_entry(&s.aside, &s.live), Err((_, false)))
                 };
                 if !back {
+                    world_stuck |= s.world;
                     stuck.push(format!("{} belongs in {}", s.aside.display(), s.live.display()));
                 }
             }
@@ -1548,6 +1555,25 @@ fn put_back(swaps: &[Swap], did: &[Did]) -> Vec<String> {
         }
     }
     stuck
+}
+
+/// Takes a copy of the backup out of its place: whole, in one step, back to where it was unpacked (deleted with that), or
+/// to a name of its own and deleted there. One in use stays in its place whole: with half of it deleted, the next start
+/// would take it for a world that changed since, and keep it instead of the one from before.
+fn take_out(s: &Swap) -> std::io::Result<()> {
+    if !there(&s.live) {
+        return Ok(());
+    }
+    if let Some(staged) = s.staged.as_ref().filter(|p| !there(p)) && rename_here(&s.live, staged).is_ok() {
+        return Ok(());
+    }
+    let part = partial(&s.live);
+    remove_entry(&part)?;
+    rename_here(&s.live, &part)?;
+    // (a backup's folders can be read-only) what cannot be deleted yet keeps nothing from its place
+    let _ = crate::util::make_tree_writable(&part);
+    let _ = remove_entry(&part);
+    Ok(())
 }
 
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1561,6 +1587,8 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// [`rename`] on one disk.
 fn rename_here(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    restore_tests::before_any_rename(from)?;
     let start = std::time::Instant::now();
     loop {
         match std::fs::rename(from, to) {
@@ -1690,6 +1718,8 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
 
 /// Removes a file, folder or link; a link is never followed. Nothing there is fine.
 fn remove_entry(p: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    restore_tests::before_removing(p)?;
     match p.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),

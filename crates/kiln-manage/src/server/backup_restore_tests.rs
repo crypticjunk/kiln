@@ -19,6 +19,41 @@ thread_local! {
     static AFTER_TAR: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// The power goes at this step (the first is 1) of what a restore, or taking one back, does to the disk.
     static CUT_AT: Cell<u32> = const { Cell::new(0) };
+    /// From the failure of [`FAIL_PLACING`] on another program has this file open.
+    static THEN_IN_USE: RefCell<Option<InUse>> = const { RefCell::new(None) };
+    static IN_USE: RefCell<Option<InUse>> = const { RefCell::new(None) };
+}
+
+/// A file another program has open, as on Windows: it cannot be deleted, and unless it was opened so that it may be,
+/// nor can a folder above it be renamed.
+#[derive(Clone)]
+struct InUse {
+    file: PathBuf,
+    renames: bool,
+}
+
+/// `p` is about to be removed. With a file of it in use everything else in it goes, and then the removal fails.
+pub(super) fn before_removing(p: &Path) -> std::io::Result<()> {
+    fn rest(dir: &Path, held: &Path) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|e| e != held) {
+            if held.starts_with(&e) { rest(&e, held) } else { let _ = std::fs::remove_file(&e).or_else(|_| std::fs::remove_dir_all(&e)); }
+        }
+    }
+    let Some(held) = IN_USE.with_borrow(|u| u.as_ref().map(|u| u.file.clone())).filter(|f| f.starts_with(p) && f.exists()) else {
+        return Ok(());
+    };
+    if held != p {
+        rest(p, &held);
+    }
+    Err(std::io::Error::other("injected: a file is in use"))
+}
+
+/// `p` is about to be renamed.
+pub(super) fn before_any_rename(p: &Path) -> std::io::Result<()> {
+    match IN_USE.with_borrow(|u| u.as_ref().is_some_and(|u| !u.renames && u.file.starts_with(p) && u.file.exists())) {
+        true => Err(std::io::Error::other("injected: a file in it is in use")),
+        false => Ok(()),
+    }
 }
 
 /// One change on the disk is done. A panic is the power cut: nothing that Kiln would still do is done.
@@ -50,6 +85,7 @@ pub(super) fn before_placing(live: &Path) -> Result<()> {
     match FAIL_PLACING.with_borrow(|end| end.as_ref().is_some_and(|end| live.ends_with(end))) {
         true => {
             STUCK.set(THEN_STUCK.get());
+            IN_USE.set(THEN_IN_USE.take());
             Err(Error::new(ErrorCode::Io, "injected failure while moving"))
         }
         false => Ok(()),
@@ -102,6 +138,8 @@ impl Drop for Server {
         STUCK.set(false);
         AFTER_TAR.set(None);
         CUT_AT.set(0);
+        THEN_IN_USE.set(None);
+        IN_USE.set(None);
         let _ = crate::util::make_tree_writable(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -1963,6 +2001,32 @@ fn a_world_in_or_with_a_link_gets_its_records_back_too() {
         assert_eq!(s.get("savegame/3ad85aea-1"), b"a slot the backup lacks", "{case}: {said}");
         assert_eq!(s.get(WORLD), b"records of today", "{case}: {said}");
         assert!(s.replaced().is_empty(), "{case}: {:?}", s.replaced());
+    }
+}
+
+/// A restore fails while another program has a file of the backup's save open. The copy leaves its place whole or not at
+/// all: a half-deleted one would pass for a world that changed since, and keep the old one away.
+#[test]
+fn a_backup_copy_in_use_is_never_left_half_deleted() {
+    for renames in [true, false] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        let today = s.everything();
+        FAIL_PLACING.set(Some(CHESTS.into()));
+        THEN_IN_USE.set(Some(InUse { file: s.dir.join("savegame/3ad85aea-index"), renames }));
+        let e = s.restore(&name).0.expect_err("the restore reported success");
+        if renames {
+            assert!(e.message.contains("everything was put back"), "{}", e.message);
+        } else {
+            assert!(e.message.contains("NOT everything could be put back"), "{}", e.message);
+            assert_eq!(s.get(SAVE), noise(1), "half of the backup's copy is left: {}", e.message);
+            assert!(!s.dir.join(WORLD).exists(), "today's records are beside the backup's save: {}", e.message);
+        }
+        IN_USE.set(None);
+        FAIL_PLACING.set(None);
+        s.start().unwrap();
+        assert_eq!(s.everything(), today, "it may be renamed: {renames}");
     }
 }
 
