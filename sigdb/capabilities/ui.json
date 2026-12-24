@@ -2799,7 +2799,7 @@
             "outline/data.tint_sp",
             "outline/data.glow_sp"
           ],
-          "at": "native/services/ui/model_colors.cpp:166"
+          "at": "native/services/ui/model_colors.cpp:167"
         }
       ],
       "api": [
@@ -2809,9 +2809,9 @@
         "KilnRenderApi.model_colors_status"
       ],
       "evidence": [
-        "native/services/ui/model_colors.cpp:166",
-        "native/services/ui/model_colors.cpp:356",
-        "native/services/ui/model_colors.cpp:480",
+        "native/services/ui/model_colors.cpp:167",
+        "native/services/ui/model_colors.cpp:361",
+        "native/services/ui/model_colors.cpp:498",
         "native/services/ui/model_colors_core.h:1"
       ],
       "confidence": "checked",
