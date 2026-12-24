@@ -674,6 +674,11 @@ public static unsafe partial class Gameplay
         uint n;
         int rc;
         fixed (uint* p = buf) rc = t->WorkshopRecipes(workshop, p, (uint)buf.Length, &n);
+        if (rc == 5 && n > (uint)buf.Length)  // a mod can make the game's list longer: n is how many there are
+        {
+            buf = new uint[n];
+            fixed (uint* p = buf) rc = t->WorkshopRecipes(workshop, p, (uint)buf.Length, &n);
+        }
         if (rc == 2) return [];
         if (rc != Ok && rc != 5) Check(rc, "Gameplay.WorkshopRecipes", Caps.Recipes);
         return buf.Take((int)Math.Min(n, (uint)buf.Length)).ToArray();

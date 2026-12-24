@@ -1292,6 +1292,38 @@ static void test_kept_room_last_resort() {
     }
 }
 
+// Kiln's pieces can lie 3.5 GB apart with nothing free between them (Windows, 33.30): one address says which piece is
+// near it, not which one also reaches what else the memory points at.
+static void test_between() {
+    std::printf("== a block that has to reach two places\n");
+    SimSpace sp;
+    Logs lg;
+    const uintptr_t t = 0x200000000ull;
+    const uintptr_t above = t + 1884 * MB, below = t - 1702 * MB, far = t + 1500 * MB;
+    sp.fill(t - 3 * GB, t + 3 * GB, 4 * MB);
+    NearMemory nm = make(sp, lg);
+    nm.add(above, 256 * KB);
+    nm.add(below, 256 * KB);
+    const auto in = [](uintptr_t p, uintptr_t piece) { return p >= piece && p < piece + 256 * KB; };
+    const uintptr_t one = nm.alloc(t, 4096);
+    CHECK(in(one, below), "one address takes the nearer piece (%llx)", (unsigned long long)one);
+    CHECK(in(nm.alloc_between(t, t, t, 4096), below), "nothing else to reach: as alloc");
+    CHECK(in(nm.alloc_between(t, far, far, 4096), above), "the piece that reaches both");
+    CHECK(in(nm.alloc_between(far, t, t, 4096), above), "and from the other one");
+    // no piece reaches both and nothing is free between them, or no place could: what alloc gives (33.30's place)
+    CHECK(in(nm.alloc_between(t, t - 1500 * MB, t + 1500 * MB, 4096), below), "no place for all: the one near the target");
+    const uint64_t asked = sp.queries;
+    CHECK(in(nm.alloc_between(t, t - 1500 * MB, t + 1500 * MB + 128 * KB, 4096), below), "nor for a span a little wider");
+    CHECK(sp.queries == asked, "which does not walk the address space again (%llu more)", (unsigned long long)(sp.queries - asked));
+    CHECK(in(nm.alloc_between(t, t - 2100 * MB, t + 2100 * MB, 4096), below), "further apart than any place reaches: the same");
+    CHECK(lg.warnings() == 0, "a first try that finds nothing is not a failure: %s", lg.warning() ? lg.warning()->c_str() : "");
+    Logs none;
+    NearMemory empty = make(sp, none);
+    CHECK(empty.alloc_between(t, far, far, 16) == 0, "no memory at all");
+    CHECK(none.warnings() == 1 && none.warning()->find("nothing free within 2 GB of ") != std::string::npos, "one line, alloc's own (%d)",
+          none.warnings());
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     // every test twice: as Windows answers a query, and as Wine does
@@ -1317,6 +1349,7 @@ int main() {
         test_wine_legacy_va_layout();
         test_wine_unplaceable_ladder_log();
         test_kept_room_last_resort();
+        test_between();
     }
     std::printf("near-test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

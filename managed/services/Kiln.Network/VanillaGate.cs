@@ -40,7 +40,7 @@ internal static class VanillaGate
         config.ModSyncStated ? [] : statedMods.Where(id => !clientMods.Contains(id) && !config.OptionalMods.Contains(id, StringComparer.Ordinal)).ToList();
 
     /// <summary>Whether Kiln-only entities must wait for a client's content ack: only when some exist and its content sync
-    /// can bring definitions. They're sent when it acks, or when the wait runs out.</summary>
+    /// can bring definitions. They're sent when it has applied its state, or when the wait runs out.</summary>
     internal static bool AwaitsDefinitions(uint kilnTemplates, bool hasContentChannel) => kilnTemplates > 0 && hasContentChannel;
 
     /// <summary>Whether an acked content state, built when the server had <paramref name="stateTemplates"/> Kiln-only
@@ -48,9 +48,20 @@ internal static class VanillaGate
     /// lacks what it added.</summary>
     internal static bool StateCoversTemplates(uint stateTemplates, uint now) => stateTemplates >= now;
 
-    /// <summary>Whether the wait for that ack is over.</summary>
-    internal static bool DefinitionsWaitOver(DateTime? since, DateTime now, NetworkConfig config) =>
-        since is { } s && (now - s).TotalSeconds >= config.DefinitionsWaitSeconds;
+    /// <summary>How long Kiln-only entities wait for the applied state of a client that answered "deferred", counted from that
+    /// answer. Its game has the server's content and applies it once its world runs, so the wait lasts as long as its loading:
+    /// far more than <c>definitionsWaitSeconds</c> on a slow PC. An entity sent before that is built with the client's own
+    /// template values and keeps them for as long as it lives there, and nothing on the client waits for what is held back
+    /// (kiln.net queues nothing for a held entity). The wait still ends, so that a game that never confirms gets them.</summary>
+    internal const double DeferredDefinitionsWaitSeconds = 120;
+
+    /// <summary>Whether the wait for that ack is over. <paramref name="deferred"/>: when the client first answered "deferred"
+    /// in this wait (null: it hasn't); <see cref="DeferredDefinitionsWaitSeconds"/> from then replace
+    /// <c>definitionsWaitSeconds</c>.</summary>
+    internal static bool DefinitionsWaitOver(DateTime? since, DateTime now, NetworkConfig config, DateTime? deferred = null) =>
+        since is { } s && (deferred is { } d
+            ? (now - d).TotalSeconds >= DeferredDefinitionsWaitSeconds
+            : (now - s).TotalSeconds >= config.DefinitionsWaitSeconds);
 
     /// <summary>What a refused client is told. A vanilla client's game discards this frame (no code reads the channel)
     /// and shows its own login error; a Kiln build too old to prove itself shows this text.</summary>

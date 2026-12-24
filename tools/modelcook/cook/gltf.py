@@ -59,6 +59,20 @@ def _load(path, *, sources=None):
     return doc, buffers
 
 
+def external_buffers(base, name):
+    """The files beside a glTF that its buffers are in, named from `base` as the glTF is (a change in one means a new cook). None for a glTF that does
+    not read, and not one that is not there: a server's cook skips a model without opening its buffers."""
+    try:
+        raw = (Path(base) / name).read_bytes()
+        if raw[:4] == b"glTF":
+            raw = raw[20:20 + struct.unpack_from("<I", raw, 12)[0]]
+        uris = [b.get("uri") for b in json.loads(raw).get("buffers", [])]
+        beside = [(Path(name).parent / u).as_posix() for u in uris if u and not u.startswith("data:")]
+        return [f for f in beside if (Path(base) / f).is_file()]
+    except (OSError, ValueError, TypeError, AttributeError, struct.error):
+        return []
+
+
 def _elements(doc, buffers, view, offset, comp, n, count, norm):
     fmt, size = COMP[comp]
     bv = doc["bufferViews"][view]

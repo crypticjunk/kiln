@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 using System.Reflection;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -52,16 +53,240 @@ public sealed partial class PlayerStorageStoreTests
         }
     }
 
+    private static StorageOfferWindow WindowOf(HostedSession hosted) =>
+        (StorageOfferWindow)hosted.Session.GetType().GetField("StorageWindow", Hidden)!.GetValue(hosted.Session)!;
+
+    private static StorageOfferWindow HelloWindowOf(HostedSession hosted) =>
+        (StorageOfferWindow)hosted.Session.GetType().GetField("HelloWindow", Hidden)!.GetValue(hosted.Session)!;
+
+    /// <summary>Lets the offer window run out, one check a second (one check counts two seconds at most).</summary>
+    private static void TimeOut(StorageOfferWindow window)
+    {
+        var from = CharacterSync.Clock();
+        for (var second = 1; !window.Decided && second <= 60; second++) window.Poll(from + TimeSpan.FromSeconds(second), false);
+    }
+
+    private static NetPeer ReadyPeer() => (NetPeer)Activator.CreateInstance(typeof(NetPeer), Hidden, null, [7u], null)!;
+
+    /// <summary>A joined client's session over 30 s of checks, two a second: the seconds after the join at which a hello
+    /// was put on the wire. The peer is ready from <paramref name="readyFrom"/> on.</summary>
+    private static List<double> Hellos(Action<HostedSession, double>? meanwhile = null, double readyFrom = 0,
+        Func<double, bool>? delivers = null, bool imports = true, bool serverOwned = false)
+    {
+        using var h = new InstanceHarness();
+        var clock = CharacterSync.Clock;
+        var sender = CharacterSync.HelloSender;
+        var joined = TimeSpan.FromHours(1);
+        var now = joined;
+        var sent = new List<double>();
+        try
+        {
+            InstanceHarness.Store.Storage.Native = null;  // so a session that imports no progress asks for nothing
+            CharacterSync.Clock = () => now;
+            CharacterSync.HelloSender = (_, hello) =>
+            {
+                Assert.Equal(imports, hello.Imports);
+                var at = (now - joined).TotalSeconds;
+                sent.Add(at);
+                return delivers?.Invoke(at) ?? true;
+            };
+            var greet = typeof(CharacterSync).GetMethod("Greet", Hidden)!;
+            var peer = ReadyPeer();
+            using var hosted = new HostedSession();
+            hosted.Session.GetType().GetField("ProgressAllowed")!.SetValue(hosted.Session, imports);
+            if (serverOwned)  // as Tick does at the join of a character created here with a profile that keeps mod data
+            {
+                hosted.Session.GetType().GetField("ServerOwned")!.SetValue(hosted.Session, true);
+                hosted.Session.GetType().GetField("ImportRule")!.SetValue(hosted.Session, new PartRule(PartMode.Keep));
+                WindowOf(hosted).Poll(now, true);
+            }
+            for (var check = 0; check <= 60; check++)
+            {
+                var at = check * 0.5;
+                now = joined + TimeSpan.FromSeconds(at);
+                meanwhile?.Invoke(hosted, at);
+                WindowOf(hosted).Poll(now, false);  // as in Tick: the windows first, then the hello
+                if (serverOwned) HelloWindowOf(hosted).Poll(now, false);
+                if (at >= readyFrom) greet.Invoke(null, [hosted.Session, peer]);
+            }
+            return sent;
+        }
+        finally
+        {
+            CharacterSync.Clock = clock;
+            CharacterSync.HelloSender = sender;
+        }
+    }
+
+    // kiln.net can report a hello sent and still drop it, so it is repeated until the client's offer is here.
+    [Fact]
+    public void A_hello_is_sent_again_every_three_seconds_until_the_offer_or_the_end_of_the_window()
+    {
+        Assert.Equal<double>([0, 3, 6, 9, 12], Hellos());
+        Assert.Equal<double>([0, 3], Hellos(meanwhile: (hosted, at) =>
+        {
+            if (at == 4) hosted.Session.GetType().GetField("Offered")!.SetValue(hosted.Session, true);
+        }));
+    }
+
+    // Its storage window is decided at the join, but the mod data its profile keeps is asked for at this one join only.
+    [Fact]
+    public void A_server_owned_characters_hello_is_repeated_for_the_same_fifteen_seconds()
+    {
+        Assert.Equal<double>([0, 3, 6, 9, 12], Hellos(serverOwned: true));
+        Assert.Equal<double>([0], Hellos(serverOwned: true, imports: false));
+        Assert.Equal<double>([20], Hellos(serverOwned: true, readyFrom: 20));
+    }
+
+    // A frozen server must not spend a server-owned character's 15-second hello repeat window while it is stalled.
+    [Fact]
+    public void A_frozen_server_does_not_use_up_a_server_owned_characters_hello_window()
+    {
+        using var h = new InstanceHarness();
+        var clock = CharacterSync.Clock;
+        var sender = CharacterSync.HelloSender;
+        var joined = TimeSpan.FromHours(1);
+        var now = joined;
+        var sent = new List<double>();
+        try
+        {
+            InstanceHarness.Store.Storage.Native = null;
+            CharacterSync.Clock = () => now;
+            CharacterSync.HelloSender = (_, _) => { sent.Add((now - joined).TotalSeconds); return true; };
+            var greet = typeof(CharacterSync).GetMethod("Greet", Hidden)!;
+            var peer = ReadyPeer();
+            using var hosted = new HostedSession();
+            hosted.Session.GetType().GetField("ProgressAllowed")!.SetValue(hosted.Session, true);
+            hosted.Session.GetType().GetField("ServerOwned")!.SetValue(hosted.Session, true);
+            hosted.Session.GetType().GetField("ImportRule")!.SetValue(hosted.Session, new PartRule(PartMode.Keep));
+            WindowOf(hosted).Poll(now, true);
+
+            // t = 0: first hello goes out
+            HelloWindowOf(hosted).Poll(now, false);
+            greet.Invoke(null, [hosted.Session, peer]);
+
+            // Server stalls for 20 seconds (past raw 15 s): only CheckLimit (2 s) is counted against HelloWindow.
+            for (var check = 0; check <= 30; check++)
+            {
+                now = joined + TimeSpan.FromSeconds(20 + check * 0.5);
+                HelloWindowOf(hosted).Poll(now, false);
+                greet.Invoke(null, [hosted.Session, peer]);
+            }
+
+            Assert.Equal<double>([0, 20, 23, 26, 29, 32], sent);
+        }
+        finally
+        {
+            CharacterSync.Clock = clock;
+            CharacterSync.HelloSender = sender;
+        }
+    }
+
+    [Fact]
+    public void A_hello_that_asks_for_no_offer_goes_out_once()
+    {
+        Assert.Equal<double>([0], Hellos(imports: false));
+        Assert.Equal<double>([0, 0.5, 1], Hellos(imports: false, delivers: at => at >= 1));
+    }
+
+    [Fact]
+    public void A_hello_that_did_not_go_out_is_tried_again_only_while_the_offer_window_is_open()
+    {
+        Assert.Equal<double>([0, 0.5, 1, 4, 7, 10, 13], Hellos(delivers: at => at >= 1));
+        // A peer ready only after the window closed still gets its hello (the client's progress travels with the offer): one.
+        Assert.Equal<double>([20], Hellos(readyFrom: 20));
+        Assert.Equal<double>([20], Hellos(readyFrom: 20, delivers: _ => false));
+    }
+
+    // A client that got the hello twice offers twice. The first offer decides; the second changes nothing.
+    [Fact]
+    public void A_second_offer_changes_nothing()
+    {
+        using var h = new InstanceHarness();
+        var persist = new Persist { JoinWitness = "elsewhere" };
+        var store = InstanceHarness.Store.Storage;
+        store.Native = persist;
+        try
+        {
+            using var hosted = new HostedSession();
+            hosted.Session.GetType().GetField("Local")!.SetValue(hosted.Session, false);  // a joined client: it offers
+            var channel = (NetChannel)Activator.CreateInstance(typeof(NetChannel), Hidden, null, ["kiln:character", "1", false, null, 256 * 1024], null)!;
+            channel.RegisterJson<CharResult>();
+            var peer = ReadyPeer();  // never connected here, so no answer leaves the process
+            typeof(NetPeer).GetProperty(nameof(NetPeer.Player))!.SetValue(peer, new EntityId(1));
+            var ctx = (NetContext)Activator.CreateInstance(typeof(NetContext), Hidden, null, [channel, peer, NetDirection.ToServer], null)!;
+            var onOffer = typeof(CharacterSync).GetMethod("OnOffer", Hidden)!;
+            void Offer(long revision, string kills, int slot)
+            {
+                var mods = new Dictionary<string, Dictionary<string, JsonElement>>
+                {
+                    ["sword-mod"] = new() { ["kills"] = JsonDocument.Parse(kills).RootElement },
+                    ["kiln-items"] = new() { ["storage"] = JsonDocument.Parse(PlayerStorageDocumentTests.Doc("elsewhere", 20, slot: slot).Write(8)).RootElement },
+                };
+                onOffer.Invoke(null, [new CharOffer(hosted.Character.Id, revision, mods), ctx]);
+            }
+            string Kills() => CharacterStore.Snapshot(hosted.Character)["sword-mod"]["kills"];
+            object? Field(string name) => hosted.Session.GetType().GetField(name)!.GetValue(hosted.Session);
+
+            Offer(1, "5", slot: 1);
+            var acked = Field("Acked");
+            var storage = Field("StorageOffer");
+            var restored = persist.Restored;
+            Assert.Equal(1, CharacterStore.RevisionOf(hosted.Character));
+            Assert.Equal("5", Kills());
+            Assert.NotNull(restored);
+
+            Offer(2, "900", slot: 5);
+            Assert.Equal(1, CharacterStore.RevisionOf(hosted.Character));
+            Assert.Equal("5", Kills());
+            Assert.Same(acked, Field("Acked"));
+            Assert.Same(storage, Field("StorageOffer"));
+            Assert.Same(restored, persist.Restored);
+        }
+        finally { store.Native = null; }
+    }
+
+    [Fact]
+    public void A_closed_sessions_storage_is_followed_for_120_seconds()
+    {
+        using var h = new InstanceHarness();
+        var leaving = (System.Collections.IList)typeof(CharacterSync).GetField("Leaving", Hidden)!.GetValue(null)!;
+        var store = InstanceHarness.Store.Storage;
+        var clock = CharacterSync.Clock;
+        var now = TimeSpan.FromHours(1);
+        leaving.Clear();
+        store.Native = new Persist();
+        try
+        {
+            CharacterSync.Clock = () => now;
+            using var hosted = new HostedSession();
+            typeof(CharacterSync).GetMethod("Close", Hidden)!.Invoke(null, [hosted.Session]);
+            HostedSession.Sessions.Clear();
+            now += TimeSpan.FromSeconds(120);
+            CharacterSync.DropExpiredLeaving();
+            Assert.Single(leaving);
+            now += TimeSpan.FromMilliseconds(1);
+            CharacterSync.DropExpiredLeaving();
+            Assert.Empty(leaving);
+        }
+        finally
+        {
+            CharacterSync.Clock = clock;
+            leaving.Clear();
+            store.Native = null;
+        }
+    }
+
     [Theory]
-    [InlineData(0UL)]
-    [InlineData(40UL * 25)] // a new character joins at a world save, long into its session, while the writer is busy with it
-    public void A_restore_still_waiting_after_30_seconds_says_what_it_waits_for_once(ulong inSession)
+    [InlineData(0)]
+    [InlineData(40)] // a new character joins at a world save, long into its session, while the writer is busy with it
+    public void A_restore_still_waiting_after_30_seconds_says_what_it_waits_for_once(int secondsInSession)
     {
         using var h = new InstanceHarness();
         var persist = new Persist();
         var store = InstanceHarness.Store.Storage;
-        var ticks = typeof(CharacterSync).GetField("_ticks", Hidden)!;
-        var oldTicks = ticks.GetValue(null);
+        var clock = CharacterSync.Clock;
+        var now = TimeSpan.FromHours(1);
         var hook = WorldStore.IoHook;
         var backend = Backend.Current;
         try
@@ -76,12 +301,11 @@ public sealed partial class PlayerStorageStoreTests
             h.Restart(1, new FakeInstanceWorld(), tick: false);
             Assert.True(InstanceHarness.Store.LoadDeferred);
             store.Native = persist;
-            ticks.SetValue(null, 100UL);
+            CharacterSync.Clock = () => now;
             using var hosted = new HostedSession();
-            var first = 100UL + inSession;
-            ticks.SetValue(null, first);
-            var window = (StorageOfferWindow)hosted.Session.GetType().GetField("StorageWindow", Hidden)!.GetValue(hosted.Session)!;
-            window.Offer();
+            var first = now + TimeSpan.FromSeconds(secondsInSession);
+            now = first;
+            WindowOf(hosted).Offer();
             var tap = new LogTap(backend);
             Backend.Current = tap;
             var restore = typeof(CharacterSync).GetMethod("RestoreStorage", Hidden)!;
@@ -90,12 +314,12 @@ public sealed partial class PlayerStorageStoreTests
                 lock (tap.Lines) return tap.Lines.Count(l => l.Contains("still not restored", StringComparison.Ordinal));
             }
             restore.Invoke(null, [hosted.Session]);
-            ticks.SetValue(null, first + 30 * 25 - 1);
+            now = first + TimeSpan.FromSeconds(29.9);
             restore.Invoke(null, [hosted.Session]);
             Assert.Equal(0, Said());
-            ticks.SetValue(null, first + 30 * 25);
+            now = first + TimeSpan.FromSeconds(30);
             restore.Invoke(null, [hosted.Session]);
-            ticks.SetValue(null, first + 60 * 25);
+            now = first + TimeSpan.FromSeconds(60);
             restore.Invoke(null, [hosted.Session]);
             Assert.Equal(1, Said());
             lock (tap.Lines)
@@ -106,7 +330,7 @@ public sealed partial class PlayerStorageStoreTests
         {
             Backend.Current = backend;
             WorldStore.IoHook = hook;
-            ticks.SetValue(null, oldTicks);
+            CharacterSync.Clock = clock;
             store.Native = null;
         }
     }
@@ -406,7 +630,7 @@ public sealed partial class PlayerStorageStoreTests
             var type = typeof(CharacterSync).GetNestedType("Session", BindingFlags.NonPublic)!;
             var session = Activator.CreateInstance(type, Hidden, null, [character, new EntityId(1), "late player"], null)!;
             var window = (StorageOfferWindow)type.GetField("StorageWindow", Hidden)!.GetValue(session)!;
-            Assert.True(window.Poll(ulong.MaxValue / 2, vanilla: false));
+            TimeOut(window);
             Assert.True(window.TimedOut);
             typeof(CharacterSync).GetMethod("RestoreStorage", Hidden)!.Invoke(null, [session]);   // server copy only
             var restored = persist.Restored!.ToJsonString();

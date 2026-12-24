@@ -1071,15 +1071,30 @@ need the same mod and boot graph. Check the served state with `Find` after boot.
   at this start; a change to them applies from the next start`). The same line appears for every mod with
   player states when the game or server shuts down, where it means nothing. Don't register a resource from code under the GUID of a
   clip one of your states plays: nothing stops it, and the clip would change under the running graph.
-- **34 ways in per machine.** A machine holds 34 global transitions (one per state that can be entered from any state); a
-  full-body machine that would go past 34 takes all of its mod states into nested machines of 34 each (a machine inside one
-  state of the machine), but an overlay machine
-  does not nest: it has room for 21 (`SM_Staff_Overlay`), 30 (`SM_Ground_Bow_Overlay`), 30 (`SM_Air_Bow_Overlay`), 28
+- **34 ways in per machine.** A machine holds 34 global transitions (one per state that can be entered from any state), and
+  the game's own take many of them. A full-body machine that would go past 34 takes all of its mod states into nested
+  machines of up to 34 states each (a machine inside one state of the machine). When its free ways in are too few for that,
+  each of them holds up to 34 such machines, a second level (since 0.2.0-dev.33.31). An overlay machine does not nest: it
+  has room for 21 (`SM_Staff_Overlay`), 30 (`SM_Ground_Bow_Overlay`), 30 (`SM_Air_Bow_Overlay`), 28
   (`SM_Ranged_Attack_Additive`) and 29 (`SM_Wand_Overlay`) states across all mods, and the states past that, in order of mod
   id and then state name, are refused.
-- **`SM_Main` has room for six.** Six states like its states load as they are; with a seventh, all of its mod states nest,
-  and a nested state loses the neighbour's ways out to other states: a mod's dodge roll then no longer cancels into the game's
-  dodge attack.
+- **`SM_Main` has six free ways in.** Six states like its states load as they are; with a seventh, all of its mod states
+  nest, and a nested state loses the neighbour's ways out to other states: a mod's dodge roll then no longer cancels into the
+  game's dodge attack. Nested, the six take 6 x 34 = 204 states on one level and 6 x 34 x 34 = 6,936 on two.
+- **The graph as a whole has an end too.** The game counts a graph's state machines and saved poses up to 255, and the
+  player's own graph has 81 today: the nested machines of all mods share the 174 left, which is room for about 5,700 nested
+  states. What is past that, in the machines' order in the graph and then by mod id and state name, is refused, each state
+  with its reason.
+- **Every state costs memory, once per player.** The game keeps the animation of all players, villagers and creatures in one
+  block of a fixed size: 25 MB on a client and 44 MB on a server, 8 MB of either taken from the start. When it is full, the
+  game can stop with "Out of memory". A player takes about 0.7 MB of it without mods. 250 mod states add about 0.04 MB to
+  every player, 480 add 0.24 MB, 2,000 add 0.8 MB and 5,700 add 2 MB (worked out from the game's code, not measured). Kiln
+  doesn't refuse a state for this, so keep thousands of states to small groups: with 2,000, sixteen players close together
+  are too many for a client.
+- **More states can move others** to another nested machine at a later start. State ids stay, and nothing needs doing. A
+  nested state's own `blendIn` counts when the state before it sits in the same nested machine; coming from anywhere else,
+  the fade takes the length of the way in of one neighbour: the `like` of the first state in the machine it goes into, not
+  always its own.
 - **One clip for every weapon.** The game picks the clip of a jump attack or a guard per weapon family; your state plays its
   one clip for every weapon.
 - **No way from one mod state to another** but the next sequence: your states copy the game's transitions, never each

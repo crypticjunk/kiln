@@ -2272,6 +2272,13 @@
       "program": "program {0}",
       "ability": "ability {0}",
       "code": "code"
+    },
+    "pools": {
+      "header": "Point pools",
+      "left": "{0} left",
+      "over": "over",
+      "node_cost": "{pool} points: {cost}  ({available} left)",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {
@@ -2558,6 +2565,34 @@
       "chat": "Chat",
       "notifications": "Notifications",
       "multitool": "Multitool"
+    }
+  },
+  "map_pins": {
+    "heading": "Custom pins",
+    "place_menu": "Place custom pin",
+    "edit_menu": "Edit pin ({name})",
+    "remove_menu": "Remove pin ({name})",
+    "title_place": "Place custom pin",
+    "title_edit": "Edit custom pin",
+    "mod_missing_short": "(mod not loaded)",
+    "mod_missing": "(mod not loaded - fallback icon active)",
+    "position": "Position: {x}, {z}",
+    "note": "Note",
+    "colour": "Colour:",
+    "compass": "Show on compass",
+    "world": "Show in world",
+    "save": "Save",
+    "remove": "Remove",
+    "cancel": "Cancel",
+    "color": {
+      "white": "White",
+      "pink": "Pink",
+      "green": "Green",
+      "lavender": "Lavender",
+      "gold": "Gold",
+      "purple": "Purple",
+      "teal": "Teal",
+      "grey": "Grey"
     }
   }
 }

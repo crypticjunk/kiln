@@ -2722,7 +2722,7 @@ fn blocks(out: &mut Out, m: &LMod, code: &Code, cat: Option<&Catalog>) {
             "slot" => (&["armor slot"], "an armor slot", &["head", "chest", "arms", "legs", "feet", "ring"]),
             "set" => (&["armor set"], "an armor set", &["warrior", "mage", "ranger"]),
             "look" => (&["worn look"], "a worn look", &[]),
-            "station" => (&["station"], "a station", &["hand"]),
+            "station" => (&["station", "NPC"], "a station or NPC", &["hand"]),
             "placement" => (&["placement"], "a placement", &[]),
             "comfort" => (&["comfort"], "a comfort", &[]),
             "processing" => (&["processing"], "a processing", &[]),

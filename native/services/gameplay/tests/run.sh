@@ -39,6 +39,10 @@ g++ -std=c++20 -O1 -g -pthread -Wall -Wextra -fsanitize=address,undefined \
 g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
     -I"$here/../../../core/abi" "$here/protect_test.cpp" -o "$out/protect_test"
 "$out/protect_test"
+# kiln.gameplay's workshop recipe list: the game's lists, and a mod's longer ones (since 0.2.0-dev.33.31)
+g++ -std=c++20 -D__fastcall= -O1 -g -pthread -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I"$here/../../../core/abi" "$here/recipes_test.cpp" "$here/../recipes.cpp" -o "$out/recipes_test"
+"$out/recipes_test"
 # event:Gameplay's fields: every cancelable event kind's field (gate_fields.h; review of INT3a: 31.33's protection kinds)
 g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
     -I"$here/../../../core/abi" "$here/gate_fields_test.cpp" -o "$out/gate_fields_test"

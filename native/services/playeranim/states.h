@@ -29,7 +29,8 @@ constexpr double kBlendMax = 5.0;      // known to work; longer blends warn, nev
 constexpr double kSmoothing = 0.2;     // playerstates.SMOOTHING, BLEND_DEPTH, POSE_NUMBERS
 constexpr int kBlendDepth = 4;         // known to work (the game's own graphs go 3 deep); deeper warns, up to kBlendDepthMost
 // A blend N deep stacks N + 1 poses in the 131,072 bytes a creature gets for them, and the game writes on past the end without a check. The
-// player's graph is one for every mod and runs on the server too; it has room for 13 more poses under a state of SM_Main.
+// player's graph is one for every mod and runs on the server too: of its 26 poses a blend 8 deep takes up to 19 in SM_Main and 23 in the
+// deepest machine, two nested machines above it counted (playerstates.BLEND_DEPTH_MOST has the sum).
 constexpr int kBlendDepthMost = 8;
 constexpr size_t kPoseNumbers = 2;
 // How deep the reader nests JSON (objects and arrays) before it refuses "too deeply nested": its parser recurses once per level,
@@ -93,6 +94,7 @@ struct State {
     bool merge_unavailable = false;  // the merge failed before this state could go live
     std::optional<std::string> kind, machine, status, reason;
     std::vector<std::string> warnings;
+    std::string log_as;  // the log's: states refused with the same share a line; empty: the reason itself (refusal_lines)
 
     // Record a warning once per state.
     void warn(const std::string& text);
@@ -108,6 +110,10 @@ struct State {
     // The report's line: mod, name, guid, id, kind, like, machine, status, reason, "numbers" when it has any, "start" when it is timed.
     nlohmann::ordered_json entry() const;
 };
+
+// The log's lines for the refused states, in the states' order: those refused for one and the same thing share a line (how many, of
+// which mods, the first few), any other keeps its reason. Every state keeps its own reason in the report and for the mod that asks.
+std::vector<std::string> refusal_lines(const std::vector<State>& states);
 
 struct ModStates {
     std::string mod;

@@ -379,7 +379,7 @@
       "evidence": [
         "native/services/gameplay/demand_hooks.cpp:36-47",
         "native/services/gameplay/hooks.cpp:528-569",
-        "managed/services/Kiln.Gameplay/Gameplay.cs:743"
+        "managed/services/Kiln.Gameplay/Gameplay.cs:748"
       ],
       "confidence": "checked",
       "note": "Session row of the craft hook group: an observe detour (see gameplay.craft for the kiln-items station context it sets)."
@@ -942,10 +942,10 @@
         "Gameplay.WorkshopRecipes"
       ],
       "evidence": [
-        "native/services/gameplay/recipes.cpp:96-132"
+        "native/services/gameplay/recipes.cpp:121-157"
       ],
       "confidence": "checked",
-      "note": "Calls the game's RecipeFind and reads the recipe registry (gameplay/recipes.*) under SEH."
+      "note": "Calls the game's RecipeFind and reads the recipe registry (gameplay/recipes.*) under SEH; a workshop's list with the sizes in content/RecipeFinishLoading's running code, when they fit together, else the build record's."
     },
     "gameplay.spawn": {
       "kind": "sigdb-feature",
