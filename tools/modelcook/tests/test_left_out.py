@@ -80,7 +80,7 @@ class LeftOut(Base):
 
         def model(k, t, source, *a, **kw):
             made.append(Path(source[0]).stem)
-            if "good" not in source[0] and "golem" not in source[0]:
+            if made[-1] in ("bad", "worse"):
                 raise ValueError(f"too many joints in {Path(source[0]).stem}")
             return real(k, t, source, *a, **kw)
 
@@ -95,7 +95,7 @@ class LeftOut(Base):
         self.assertTrue(report["ok"])
         self.assertEqual((made.count("bad"), made.count("worse"), made.count("good")), (1, 1, 2))
         said = json.loads((mod / "assets" / "cooked" / "left-out.json").read_text())
-        self.assertEqual({k: v for k, v in said.items()}, {"body bad": "too many joints in bad", "body worse": "too many joints in worse"})
+        self.assertEqual(said, {"body bad": "too many joints in bad", "body worse": "too many joints in worse"})
 
 
 if __name__ == "__main__":
