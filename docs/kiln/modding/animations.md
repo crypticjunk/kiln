@@ -854,11 +854,11 @@ and guard are states of its own, with their clips written by a script):
 | `clip` | a clip of your mod's cook, by its key in the recipe's [clips](#clips) step; or a clip's GUID written out (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`), one that the game or another mod serves |
 | `like` | the game's state yours is placed like (its **neighbour**): its name, or `Machine/State` when several machines have a state of that name |
 | `blend` | a pose only, instead of `clip`: clips mixed by numbers your mod sets while the pose runs ([a pose that follows numbers](../services/playeranim.md#a-pose-that-follows-numbers)). Known to work up to 4 deep (the game's own graphs go 3 deep); 5 to 8 deep warn and still merge. Deeper than 8 the state is refused: every mod's poses share the player's one graph, each blend inside a blend stacks one pose more in the game's 131,072 bytes, and the game does not check the end. Since 0.2.0-dev.33.28 |
-| `blendIn` | seconds to blend into your state, 0 or more (known to work from 0 to 5; longer blends warn and still merge). Default: the neighbour's |
+| `blendIn` | seconds to blend into your state, 0 or more (known to work from 0 to 5; longer blends warn and still merge). Default: the neighbour's; none with `sync` |
 | `kind` | Set to `"pose"` for a whole-body pose that plays until your mod ends it. Use a supported full-body neighbour in `SM_Main` for `like`, such as `Parry_FullBody`. Omit `kind` for ordinary states. |
 | `loop` | A pose defaults to `true`. With `false` it plays once and holds its last frame ([a pose that plays once](../services/playeranim.md#a-pose-that-plays-once)), since 0.2.0-dev.33.28. Other states default to the clip's own loop flag. |
 | `timed` | a pose only: `true` places the clip by the server's clock, so every screen shows the same place of it. Always so with `"loop": false`. Since 0.2.0-dev.33.28 |
-| `sync` | a pose only: `true` takes over the place in the stride. While the two are faded neither moves on: use it with `blendIn` 0 or very short ([a pose that keeps the step](../services/playeranim.md#a-pose-that-keeps-the-step)). Not with `timed` or `"loop": false`. Since 0.2.0-dev.33.31 |
+| `sync` | a pose only: `true` takes over the place in the stride. While two poses are faded neither moves on, so it has no fade unless you give it a `blendIn` ([a pose that keeps the step](../services/playeranim.md#a-pose-that-keeps-the-step)). Not with `timed` or `"loop": false`. Since 0.2.0-dev.33.31 |
 | `speed` | how fast the clip plays, above 0. Default: the neighbour's, which is 1 in every state of the game |
 
 Strict JSON: no comments, no trailing commas, no key twice, no key outside the table. The mod's id comes from its
@@ -1096,7 +1096,7 @@ need the same mod and boot graph. Check the served state with `Find` after boot.
 - **More states can move others** to another nested machine at a later start. State ids stay, and nothing needs doing. A
   nested state's own `blendIn` counts when the state before it sits in the same nested machine; coming from anywhere else,
   the fade takes the length of the way in of one neighbour: the `like` of the first state in the machine it goes into, not
-  always its own.
+  always its own. Poses with `sync` have nested machines of their own; the way into one takes the shortest `blendIn` in it.
 - **One clip for every weapon.** The game picks the clip of a jump attack or a guard per weapon family; your state plays its
   one clip for every weapon.
 - **No way from one mod state to another** but the next sequence: your states copy the game's transitions, never each

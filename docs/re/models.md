@@ -389,7 +389,9 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        the outermost level that differs decides: a change between states of one machine goes by the target state's flag, a
        change into a nested machine from outside by its wrapper state's. While a state with the flag fades in, **neither pose
        moves on** for the whole fade (0.1 s: 6 steps of 1/60 s, 0.25 s: 15), whatever the transition's event mode, root motion
-       mode or curve; a state without the flag runs from its start at once. Local transitions are tried before global ones
+       mode or curve; a state without the flag runs from its start at once. With a fade of 0 the picture of the change itself shows
+       the new clip at the left one's share, also through one or two wrappers whose way in takes 0, and for a state that is not
+       its machine's first: so the merge gives the way into a nested machine of such states the shortest fade of theirs. Local transitions are tried before global ones
        (`0x945390`, `0x945100`, from `0x934710` and `0x937510`). No state of the game's graphs sets the flag. Measured by
        running the game's animation code on graphs Kiln's merge makes from a small stand-in of the player's graph, and on a
        creature's graph; not seen in the game.
