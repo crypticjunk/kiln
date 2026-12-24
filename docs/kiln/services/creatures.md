@@ -779,7 +779,7 @@ number a mod holds in a creature's graph, written behind the game's own by the s
 536, on a game client, any thread: `graph_input_show`, `graph_input_hide` and `graph_screen_get`, the same for one
 screen's own copy, by a Before stage on `client_update_animation_graph_2`. In C#: `ActorAnimations`
 ([animations.md](../modding/animations.md#a-creatures-numbers-from-c)).
-Since 1.0, appended after `visibility_range_get` (`header.size` >= 592): `make_noise(owner, &request)` (offset 576;
+Since 1.0, appended after `hit_shapes_status` (`header.size` >= 592): `make_noise(&request)` (offset 576;
 tick; queues a `keen::ecs::NoiseEvent` for the next `kiln_creatures` step, snapshotting sender `EntityTagContainer` tags
 on the tick thread) and `last_noise(entity, &out)` (offset 584; tick; reads `DynamicEnemy01BehaviorState` noise fields
 by runtime reflection into `KilnCreatureLastNoise`; `Creatures.MakeNoise` and `CreatureRef.LastNoise`).
