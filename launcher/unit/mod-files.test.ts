@@ -63,6 +63,24 @@ describe("files the system handed the launcher", () => {
     }
   });
 
+  // the backend's word can be missing: no listener (listen refused), a watcher that ended. The window coming to the front
+  // after the double-click asks too.
+  test("also taken when the window gets the focus, until stopped", async () => {
+    const win = new EventTarget();
+    let asked = 0;
+    const got: string[][] = [];
+    const stop = followModFiles(() => Promise.reject(new Error("no events")), async () => (++asked === 2 ? ["/tmp/b.kiln"] : []), (p) => got.push(p), win);
+    await settle();
+    expect(asked).toBe(1);
+    win.dispatchEvent(new Event("focus"));
+    await settle();
+    expect([asked, got]).toEqual([2, [["/tmp/b.kiln"]]]);
+    stop();
+    win.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(asked).toBe(2);
+  });
+
   test("stopped before the listener is there: it is let go and nothing is asked", async () => {
     let off = 0, asked = 0;
     const stop = followModFiles(async () => () => { off++; }, async () => { asked++; return []; }, () => {});
