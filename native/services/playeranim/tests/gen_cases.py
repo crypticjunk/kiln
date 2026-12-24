@@ -464,6 +464,10 @@ def synced(out):
     case("a long fade is said", [mod_input({"long": dict(seat, sync=True, blendIn=0.3), "short": dict(seat, sync=True, blendIn=0.125),
                                              "off": dict(seat, sync=False, blendIn=1)})])
     case("nested, a machine for each kind", [mod_input(dict(poses(30, "plain"), **poses(5, "step", sync=True)))])
+    case("nested, the shortest fade of the stride ones", [mod_input(dict(poses(30, "plain", blendIn=0.5), **poses(5, "step", sync=True, blendIn=0.0625),
+                                                                           last=dict(seat, sync=True, blendIn=0.03125)))])
+    case("two levels, the shortest fade of an outer machine's", [mod_input(dict(poses(170, "plain"), **poses(34, "slow", sync=True, blendIn=0.0625),
+                                                                                  walk=dict(seat, sync=True)))])
     case("only the stride ones nest", [mod_input(poses(40, sync=True))])
     case("two levels, an outer machine for each kind", [mod_input(dict(poses(170, "plain"), **poses(35, "step", sync=True)))])
     a = dict(poses(30, "a"), walk=dict(seat, sync=True), trot=dict(seat, sync=True))

@@ -1450,8 +1450,8 @@ bool boot_state_graph_tests(const std::string& cases, const std::string& types_j
         return res.graph ? *res.graph : Bytes{};
     };
     const std::string from_csharp =
-        R"({"mod":"b","generation":7,"name":"walk","pose":{"clip":"x","like":"SM_Main/Parry_FullBody","kind":"pose","blendIn":0.15,"sync":true}})";
-    write_mod("b", R"({"format":1,"states":{"walk":{"clip":"x","like":"SM_Main/Parry_FullBody","kind":"pose","blendIn":0.15,"sync":true}}})");
+        R"({"mod":"b","generation":7,"name":"walk","pose":{"clip":"x","like":"SM_Main/Parry_FullBody","kind":"pose","blendIn":0,"sync":true}})";
+    write_mod("b", R"({"format":1,"states":{"walk":{"clip":"x","like":"SM_Main/Parry_FullBody","kind":"pose","sync":true}}})");
     player_start([] { boot_owner_states.erase("b"); });
     const Bytes pose_file = merged_now();
     write_mod("b", nullptr);

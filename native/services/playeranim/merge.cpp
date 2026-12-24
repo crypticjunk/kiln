@@ -1775,11 +1775,11 @@ private:
     }
 
     // playergraph._nest: a copy of M named `name` holding `states`, entered by the global transitions `entries`, behind a wrapper state of
-    // the machine `parent` that is entered when the state input is one of `ids`, `sync` when its states begin in the stride. Appends its
-    // nodes; -> the wrapper's global transition.
+    // the machine `parent` that is entered when the state input is one of `ids`. `fade`: the seconds that takes when its states begin in
+    // the stride (rule 15). Appends its nodes; -> the wrapper's global transition.
     Value nest(Graph& g, const Value& M, const Value& blank, Id parent, const std::string& name, const std::array<Id, 5>& nids,
-               const std::vector<Id>& states, std::vector<Value> entries, const Neighbour& first_nb, const std::vector<Id>& ids, bool sync,
-               std::vector<Value>* block) {
+               const std::vector<Id>& states, std::vector<Value> entries, const Neighbour& first_nb, const std::vector<Id>& ids,
+               std::optional<double> fade, std::vector<Value>* block) {
         const auto [inner_id, pose_id, wrapper_id, list_id, global_id] = nids;
         Value ref = M.at("transitionRefInfo");
         ref.set("fromState", Value::list());
@@ -1804,6 +1804,7 @@ private:
         Value wgt = first_nb.entry_fields();
         wgt.set("toState", Value::hk(wrapper_id));
         wgt.set("conditionNode", Value::hk(list_id));
+        if (fade) wgt.set("duration", Value::real(*fade));
         Value wrapper = *first_nb.state;
         wrapper.set("id", Value::hk(wrapper_id));
         wrapper.set("debugName", Value::text(name));
@@ -1811,7 +1812,7 @@ private:
         wrapper.set("parentStateMachineId", Value::hk(parent));
         wrapper.set("retriggerBlendDuration", wgt.at("duration"));
         wrapper.set("restartOnRetrigger", Value::boolean(false));
-        if (sync) wrapper.set("syncStartTime", Value::boolean(true));
+        if (fade) wrapper.set("syncStartTime", Value::boolean(true));
         Value pose = *first_nb.pose;
         pose.set("id", Value::hk(pose_id));
         pose.set("input", Value::hk(inner_id));
@@ -1876,6 +1877,7 @@ private:
                     Value wgt;
                     const Neighbour* first;
                     std::vector<Id> ids;
+                    std::optional<double> fade;
                 };
                 std::vector<Below> below;
                 const std::vector<Group>& groups = *mp.groups;
@@ -1883,7 +1885,9 @@ private:
                 for (size_t at = 0; at < groups.size(); ++at) {
                     const Group& gr = groups[at];
                     const size_t k = gr.k;
-                    const bool sync = gr.items[0].w->st.sync;  // one kind to a group
+                    std::optional<double> fade;  // the shortest of the group's states, when they begin in the stride: one kind to a group
+                    for (const Item& it : gr.items)
+                        if (it.w->st.sync) fade = std::min(fade.value_or(*it.w->st.blend_in), *it.w->st.blend_in);
                     const Id parent = mp.outers.empty() ? mid : mp.outers.at(k)[0];
                     std::vector<Value> inner_gts;
                     std::vector<Id> inner_states, unused, ids;
@@ -1896,23 +1900,24 @@ private:
                         take_ids(*it.w, *it.nb);
                     }
                     Value wgt = nest(g, *M, blank, parent, "kiln.nest." + mname + "." + std::to_string(gr.gi), gr.nids, inner_states, std::move(inner_gts),
-                                     *gr.items[0].nb, ids, sync, &block);
+                                     *gr.items[0].nb, ids, fade, &block);
                     if (mp.outers.empty()) {
                         gts.push_back(std::move(wgt));
                         new_states.push_back(gr.nids[2]);
                         continue;
                     }
-                    below.push_back({gr.nids[2], std::move(wgt), gr.items[0].nb, std::move(ids)});
+                    below.push_back({gr.nids[2], std::move(wgt), gr.items[0].nb, std::move(ids), fade});
                     if (at + 1 < groups.size() && groups[at + 1].k == k) continue;
                     std::vector<Id> states, all;
                     std::vector<Value> entries;
                     for (Below& b : below) {
+                        if (b.fade) fade = std::min(*fade, *b.fade);
                         states.push_back(b.wrapper);
                         entries.push_back(std::move(b.wgt));
                         all.insert(all.end(), b.ids.begin(), b.ids.end());
                     }
                     gts.push_back(nest(g, *M, blank, mid, "kiln.nest." + mname + ".outer." + std::to_string(k), mp.outers.at(k), states, std::move(entries),
-                                       *below[0].first, all, sync, &block));
+                                       *below[0].first, all, fade, &block));
                     new_states.push_back(mp.outers.at(k)[2]);
                     below.clear();
                 }

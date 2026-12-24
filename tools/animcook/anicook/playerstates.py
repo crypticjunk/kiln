@@ -40,7 +40,7 @@ from kfc.animgraph import fnv_guid
 from .graphgen import ENGINE_FLOATS, derive, progress_id, start_id
 
 FORMAT = 1
-SYNC_FADE = 0.125  # seconds: a longer blendIn on a pose with "sync" is said (the legs stand still that long)
+SYNC_FADE = 0.1  # seconds: a longer blendIn on a pose with "sync" is said (the legs stand still that long); without the key it has no fade
 FILE_NAME = "player-states.json"
 TOP_KEYS = ("format", "states")
 STATE_KEYS = ("clip", "like", "blendIn", "loop", "speed", "kind", "blend", "timed", "sync")
@@ -335,7 +335,9 @@ def _check_state(st, value):
                             "it can't also begin in the stride")
         else:
             st.sync = d["sync"]
-            if st.sync and st.blend_in is not None and st.blend_in > SYNC_FADE:
+            if st.sync and "blendIn" not in d:
+                st.blend_in = 0.0
+            elif st.sync and st.blend_in is not None and st.blend_in > game_float(SYNC_FADE):
                 st.warn(f"sync: blendIn {st.blend_in:g}: while the two are faded neither moves on, so the legs stand still that long; use no fade "
                         "or a very short one (under about 0.1 s)")
     if st.timed and "speed" in d:

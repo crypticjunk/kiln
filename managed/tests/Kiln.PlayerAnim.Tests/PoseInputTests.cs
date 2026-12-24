@@ -443,7 +443,6 @@ public sealed unsafe class PoseInputTests
         {
             (new PlayerAnimPose("seat") { Clip = "sit", Loop = false }, ",\"loop\":false}}"),
             (new PlayerAnimPose("seat") { Clip = "sit", Timed = true }, ",\"timed\":true}}"),
-            (new PlayerAnimPose("seat") { Clip = "sit", Sync = true }, ",\"sync\":true}}"),
             (new PlayerAnimPose("seat") { Clip = "sit", Sync = false }, "}}"),
         })
         {
@@ -458,8 +457,19 @@ public sealed unsafe class PoseInputTests
     {
         Assert.Equal(PlayerAnimStateStatus.Pending, Declare(kiln, mod, new PlayerAnimPose("walk") { Clip = "x", Sync = true }).Status);
         Assert.Equal("{\"mod\":\"sway-mod\",\"generation\":7,\"name\":\"walk\",\"pose\":{\"clip\":\"x\",\"like\":\"SM_Main/Parry_FullBody\"," +
-            "\"kind\":\"pose\",\"blendIn\":0.15,\"sync\":true}}", _json);
+            "\"kind\":\"pose\",\"blendIn\":0,\"sync\":true}}", _json);
     });
+
+    [Fact]
+    public void Only_a_synced_pose_has_no_fade_of_its_own()
+    {
+        var walk = new PlayerAnimPose("walk") { Clip = "x" };
+        Assert.Equal(0.15f, walk.BlendIn);
+        Assert.Equal(0f, (walk with { Sync = true }).BlendIn);
+        Assert.Equal(0.15f, new PlayerAnimPose("walk") { BlendIn = 0.15f, Sync = true }.BlendIn); // what the author says counts,
+        Assert.Equal(0.05f, new PlayerAnimPose("walk") { Sync = true, BlendIn = 0.05f }.BlendIn); // in either order
+        Assert.Equal(0.3f, (walk with { BlendIn = 0.3f, Sync = false }).BlendIn);
+    }
 
     [Fact]
     public void A_state_says_whether_it_begins_in_the_stride() => Run((kiln, mod) =>

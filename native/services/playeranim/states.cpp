@@ -779,7 +779,9 @@ std::vector<std::string> check_state(State& st, const Json& value) {
                                "it can't also begin in the stride");
         else {
             st.sync = v->t == Json::True;
-            if (st.sync && st.blend_in && *st.blend_in > kSyncFade) {
+            if (st.sync && !value.find("blendIn")) {
+                st.blend_in = 0.0;
+            } else if (st.sync && st.blend_in && *st.blend_in > kSyncFade) {
                 char b[32];
                 std::snprintf(b, sizeof b, "%g", *st.blend_in);
                 st.warn("sync: blendIn " + std::string(b) + ": while the two are faded neither moves on, so the legs stand still that long; use no fade "

@@ -1176,11 +1176,11 @@ class SyncPoses(Base):
         return [s["syncStartTime"] for s in way]
 
     def test_a_pose_begins_in_step(self):
-        states = {"walk": dict(self.SEAT, sync=True), "sit": self.SEAT}
+        states = {"walk": dict(self.SEAT, sync=True, blendIn=0), "sit": self.SEAT}
         v, rep = self.merged(states)
         self.assertEqual(self.in_step_on_the_way(v, "m", "walk"), [True])
         self.assertEqual(self.in_step_on_the_way(v, "m", "sit"), [False])
-        plain, _ = self.merged({"walk": self.SEAT, "sit": self.SEAT})
+        plain, _ = self.merged({"walk": dict(self.SEAT, blendIn=0), "sit": self.SEAT})
         walk = PG.node_id("m", "walk", "state")
         changed = [(a["value"]["id"]["value"], sorted(k for k in a["value"] if a["value"][k] != b["value"][k]))
                    for a, b in zip(plain["nodeDefinitions"], v["nodeDefinitions"]) if a != b]
@@ -1195,12 +1195,41 @@ class SyncPoses(Base):
     def test_a_long_fade_is_said(self):
         states = {"long": dict(self.SEAT, sync=True, blendIn=0.3), "short": dict(self.SEAT, sync=True, blendIn=0.1),
                   "none": dict(self.SEAT, sync=True, blendIn=0), "own": dict(self.SEAT, sync=True), "off": dict(self.SEAT, sync=False, blendIn=0.3),
-                  "code": dict(self.SEAT, sync=True, blendIn=0.15), "like": dict(self.SEAT, sync=True, blendIn=0.12)}  # 0.15: PlayerAnimPose's own
+                  "seven": dict(self.SEAT, sync=True, blendIn=0.12)}  # 0.12 s: seven pictures
         _, rep = self.merged(states)
         for name in states:
             said = [w for w in self.status(rep, name).get("warnings", []) if "stand still" in w]
-            self.assertEqual(len(said), 1 if name in ("long", "code") else 0, (name, said))
+            self.assertEqual(len(said), 1 if name in ("long", "seven") else 0, (name, said))
         self.assertIn("blendIn 0.3:", self.status(rep, "long")["warnings"][0])
+
+    def fades(self, v, mod_, name):
+        """The seconds each change into the state on its way takes: (by the global transition, by a retrigger)."""
+        entries = {e["toState"]["value"]: e["duration"] for m in v["nodeDefinitions"] if m["value"]["type"] == "StateMachine"
+                   for e in m["value"]["globalTransitions"][:m["value"]["numGlobalTransitions"]]}
+        return [(entries[s["id"]["value"]], s["retriggerBlendDuration"]) for s in self.way(v, PS.State(mod_, name).id)]
+
+    def test_without_a_blend_in_it_has_no_fade(self):
+        v, _ = self.merged({"walk": dict(self.SEAT, sync=True), "slow": dict(self.SEAT, sync=True, blendIn=0.0625), "sit": self.SEAT})
+        self.assertEqual(self.fades(v, "m", "walk"), [(0.0, 0.0)])
+        self.assertEqual(self.fades(v, "m", "slow"), [(0.0625, 0.0625)])
+        neighbour = self.by_id(v)[PG.node_id("m", "sit", "state")]["retriggerBlendDuration"]
+        self.assertGreater(neighbour, 0)
+        self.assertEqual(self.fades(v, "m", "sit")[0][1], neighbour, "a pose without the key keeps its neighbour's")
+
+    def test_a_nested_one_fades_no_longer_than_it_says(self):
+        plain, slow = self.poses(30, "plain", blendIn=0.5), self.poses(3, "slow", sync=True, blendIn=0.0625)
+        for more, want in (({}, 0.0625), ({"walk": dict(self.SEAT, sync=True)}, 0.0)):  # the shortest of a nested machine's poses
+            v, rep = self.merged(dict(plain, **slow, **more))
+            self.assertEqual(rep["machines"][0]["nested"], 2)
+            for name in list(slow) + list(more):
+                self.assertEqual(self.fades(v, "m", name)[0], (want, want), name)
+                self.assertEqual(self.fades(v, "m", name)[1][0], 0.0625 if name in slow else 0.0, name)
+            before, _ = self.merged(self.poses(40, "plain", blendIn=0.5))
+            self.assertEqual(self.fades(v, "m", "plain000"), self.fades(before, "m", "plain000"), "the others' way in is what it was")
+        # two levels: 5 + 2 nested machines, the outer one takes the shortest of both of its own
+        v, _ = self.merged(dict(self.poses(170, "plain"), **self.poses(34, "slow", sync=True, blendIn=0.0625), walk=dict(self.SEAT, sync=True)))
+        self.assertEqual([x[0] for x in self.fades(v, "m", "slow000")], [0.0, 0.0625, 0.0625])
+        self.assertEqual([x[0] for x in self.fades(v, "m", "walk")], [0.0, 0.0, 0.0])
 
     def test_a_blend_begins_in_step(self):
         v, _ = self.merged({"sway": dict(BlendedPoses.SWAY, sync=True)})

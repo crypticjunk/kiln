@@ -46,6 +46,7 @@ What the merge does for a new state N whose neighbour (`like`) is L in machine M
     before was through its own. Between two states of one machine the target's flag decides; into another nested machine the flag of that
     machine's wrapper does, and into another outer one the outer wrapper's (read from the game's code, docs/re/). So when rule 8 nests,
     these states have nested and outer machines of their own, whose wrappers have the flag: after the others, numbered on from theirs.
+    Both poses stand still while they are faded, so the way into such a machine takes the shortest blendIn of its states, not a neighbour's.
 A neighbour has a kind (SUPPORTED): "state" (entered when the state input holds its id) or "overlay" (entered when an overlay is
 active, IsOverlayActive). For an overlay neighbour the conditions of rules 4 to 6 are IsOverlayActive and IsOverlayActiveList on N's id
 (the same FNV-1a of its GUID), rule 7 does not apply, nothing goes into usedInputIds, and rule 8 does not nest: states past the machine's
@@ -1151,10 +1152,10 @@ def _state_nodes(g, st, nb, parent, local):
     return nodes, gt, trans
 
 
-def _nest(g, M, blank, parent, name, nids, states, entries, first_nb, ids, sync):
+def _nest(g, M, blank, parent, name, nids, states, entries, first_nb, ids, fade):
     """A copy of M named `name` holding `states`, entered by the global transitions `entries`, behind a wrapper state of the machine
-    `parent` that is entered when the state input is one of `ids`, `sync` when its states begin in the stride. -> (the nodes in rule 9's
-    order, the wrapper's global transition)."""
+    `parent` that is entered when the state input is one of `ids`. `fade`: the seconds that takes when its states begin in the stride
+    (rule 15), else None. -> (the nodes in rule 9's order, the wrapper's global transition)."""
     inner_id, pose_id, wrapper_id, list_id, global_id = nids
     ref = copy.deepcopy(M["transitionRefInfo"])
     ref.update(fromState=[], toState=[], duration=[])
@@ -1164,9 +1165,11 @@ def _nest(g, M, blank, parent, name, nids, states, entries, first_nb, ids, sync)
                      numGlobalTransitions=len(entries), globalTransitionNodeId={"value": global_id}, debugName=name)
     wgt = first_nb.entry_fields()
     wgt["toState"], wgt["conditionNode"] = {"value": wrapper_id}, {"value": list_id}
+    if fade is not None:
+        wgt["duration"] = fade
     wrapper = _copy_of("StateMachineState", first_nb.state, id={"value": wrapper_id}, debugName=name, poseResult={"value": pose_id},
                        parentStateMachineId={"value": parent}, retriggerBlendDuration=wgt["duration"], restartOnRetrigger=False,
-                       **({"syncStartTime": True} if sync else {}))
+                       **({"syncStartTime": True} if fade is not None else {}))
     entry = ENTRIES[first_nb.kind]
     return [inner, _copy_of("PoseResult", first_nb.pose, id={"value": pose_id}, input={"value": inner_id}), wrapper,
             entry.new_list(g.first[entry.multi], list_id, ids)], wgt
@@ -1213,7 +1216,7 @@ def _build(g, types, plan, report):
                 new_trans += trans
                 take_ids(st, nb)
         else:
-            below = []  # the nested machines of the outer one being filled: (wrapper id, its global transition, first neighbour, ids)
+            below = []  # the nested machines of the outer one being filled: (wrapper id, its global transition, first neighbour, ids, fade)
             for at, (gi, group, nids, k) in enumerate(groups):
                 parent = mid if outers is None else outers[k][0]
                 inner_gts, inner_states = [], []
@@ -1223,18 +1226,20 @@ def _build(g, types, plan, report):
                     inner_gts.append(gt)
                     inner_states.append(st.rids["state"])
                     take_ids(st, nb)
-                first_nb, ids, sync = group[0][1], [st.id for st, _ in group], group[0][0].sync
-                nodes, wgt = _nest(g, M, blank, parent, f"kiln.nest.{M['debugName']}.{gi}", nids, inner_states, inner_gts, first_nb, ids, sync)
+                first_nb, ids = group[0][1], [st.id for st, _ in group]
+                fade = min(st.blend_in for st, _ in group) if group[0][0].sync else None  # one kind to a group
+                nodes, wgt = _nest(g, M, blank, parent, f"kiln.nest.{M['debugName']}.{gi}", nids, inner_states, inner_gts, first_nb, ids, fade)
                 block += nodes
                 if outers is None:
                     gts.append(wgt)
                     new_states.append(nids[2])
                     continue
-                below.append((nids[2], wgt, first_nb, ids))
+                below.append((nids[2], wgt, first_nb, ids, fade))
                 if at + 1 < len(groups) and groups[at + 1][3] == k:
                     continue
                 nodes, wgt = _nest(g, M, blank, mid, f"kiln.nest.{M['debugName']}.outer.{k}", outers[k], [x[0] for x in below],
-                                   [x[1] for x in below], below[0][2], [i for x in below for i in x[3]], sync)
+                                   [x[1] for x in below], below[0][2], [i for x in below for i in x[3]],
+                                   None if fade is None else min(x[4] for x in below))
                 block += nodes
                 gts.append(wgt)
                 new_states.append(outers[k][2])
