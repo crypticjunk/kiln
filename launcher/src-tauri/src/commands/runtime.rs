@@ -50,13 +50,13 @@ pub fn import_shipped(app: &AppHandle) {
     }
     // a game status made before the shipped runtime was known or copied in said "nothing to update": after a launcher
     // update the "Updated to" notice and Play's note waited for the next poll, which an unfocused window never sends.
-    // Fresh game statuses go out now, and the update status with the shipped runtime's version (the only one the window
-    // installs by itself after an update).
+    // Fresh game statuses go out now for the games already looked at (the others are computed with it when asked), and the
+    // update status with the shipped runtime's version (the only one the window installs by itself after an update).
     crate::state::forget_install_states();
     let app = app.clone();
     std::thread::spawn(move || {
         let games = dirs().and_then(|d| kiln_manage::game::known(&d)).unwrap_or_default();
-        for g in games {
+        for g in crate::state::looked_at(games) {
             crate::watch::emit_status(&app, &g.id);
         }
         #[cfg(feature = "self-update")]
