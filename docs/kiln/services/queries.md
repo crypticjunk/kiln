@@ -835,8 +835,8 @@ world's first step. `owners` is the count, `written` what fit in `capacity` (0 a
 ([Who used it](#who-used-it-since-10)).
 Since 1.0 also `colliders_by(owner, &request, out, capacity, &result)` at offset 224 (table size 232): queries the
 server's broad-phase physics scene for unique entities whose colliders overlap the box or sphere in
-`KilnQueryEntitiesRequest` (extents at most `KILN_QUERY_COLLIDER_MAX_EXTENT` = 256 m), writing ids into `out` sorted
-nearest first and counts/status into `KilnQueryEntitiesResult`. Tick thread, outside programs; requires
+`KilnQueryEntityRequest` (extents at most `KILN_QUERY_COLLIDER_MAX_EXTENT` = 256 m), writing ids into `out` sorted
+nearest first and counts/status into `KilnQueryEntityResult`. Tick thread, outside programs; requires
 `queries.collider_volume` ([Colliders and props](#colliders-and-props-since-10)).
 
 
