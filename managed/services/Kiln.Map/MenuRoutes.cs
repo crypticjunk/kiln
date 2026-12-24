@@ -1,50 +1,114 @@
 // SPDX-License-Identifier: MIT
-// Gameplay can open the stock menu. The expanded overlay may only switch
-// tabs in its existing session and generation.
+// The player's Equipment Manager (Settings > Kiln, off by default): starts it while it is on and everything it needs is
+// here, else the panel on the Character page stays. And the ways from it to the game's own menu: opening a tab from play,
+// and switching tabs in the menu that is open.
 namespace Kiln;
 
 internal static class MenuRoutes
 {
+    internal const string Capability = "ui.equipment_manager";
+    private static readonly object Lock = new();
     private static EquipmentManager? _manager;
+    private static bool _reported;
+    private static string? _said, _missing;
 
-    internal static unsafe void Start()
+    /// <summary>Why the Equipment Manager cannot run here (<see cref="CapabilityReason.None"/>: it can). Tests replace it.</summary>
+    internal static Func<(CapabilityReason Reason, string Why)> Missing = Look;
+
+    internal static bool Running
     {
-        try
-        {
-            if (_manager != null || !Client.Available || !Client.IsClient || !EquipmentOptions.Enabled) return;
-            using var scope = MapRuntime.AsKiln();
-            if (RunningGame.BuildName != "game build 27410447" || !Ui.Available || !UiNative.HasGameUi ||
-                !EquipmentManager.WheelSupported || MapNative.T2 == null)
-            {
-                MapCalls.Log(LogLevel.Warn, "Equipment manager unavailable on this client. Using Character.");
-                return;
-            }
-            var manager = new EquipmentManager(() => HudFrame(Client.ClientWorldSession),
-                (page, world) => _ = Request(page, world));
-            manager.Install();
-            _manager = manager;
-            var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(MenuRoutes).Assembly);
-            if (context != null) context.Unloading += static _ => Shutdown();
-            if (EquipmentOptions.OverlayEnabled)
-            {
-                EquipmentOverlayHost.Install(MapRuntime.OverlayMenu, route: OverlayRoute);
-                MapCalls.Log(LogLevel.Info, "Equipment header registered for the native menu.");
-            }
-            MapCalls.Log(LogLevel.Info, "Integrated Equipment registered for gameplay entry.");
-        }
-        catch (Exception e) { MapCalls.Log(LogLevel.Warn, $"Equipment manager unavailable: {e.Message}"); }
+        get { lock (Lock) return _manager != null; }
     }
 
-    // A hosted world can stop while the same game and runtime remain alive.
-    // Only release the process-lifetime registration with the owning assembly.
+    internal static void Start()
+    {
+        PlayerLook.EquipmentManagerChanged += Refresh;
+        var context = System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(MenuRoutes).Assembly);
+        if (context != null) context.Unloading += static _ => Shutdown();
+        Refresh();
+    }
+
+    /// <summary>Follows the player's setting and what is here now. Any thread. Also runs with every report of Kiln.Map's
+    /// capability rows: the game's names can load after the start, and a fault can take a part away.</summary>
+    internal static void Refresh()
+    {
+        lock (Lock)
+        {
+            var on = PlayerLook.Current.EquipmentManager;
+            if (!on && !_reported) return;  // never switched on: nothing runs and no row says so
+            var (reason, why) = on ? Missing() : (CapabilityReason.Policy, "switched off in Settings > Kiln");
+            try
+            {
+                if (reason == CapabilityReason.None) Install();
+                else Remove();
+            }
+            catch (Exception e)
+            {
+                (reason, why) = (CapabilityReason.Faulted, $"{e.GetType().Name}: {e.Message}");
+                Remove();
+            }
+            _reported = true;
+            ServiceCaps.Report(Capability, reason == CapabilityReason.None ? CapabilityState.Available : CapabilityState.Unavailable,
+                reason, why);
+            var line = !on ? "The Equipment Manager is off." : reason == CapabilityReason.None ? "The Equipment Manager is on."
+                : $"The Equipment Manager cannot run here, the Character page keeps its equipment panel: {why}";
+            // The game's names can load a little after the start: a missing part is news when it is still missing next time.
+            var missing = on && reason != CapabilityReason.None ? why : null;
+            var again = missing == _missing;
+            _missing = missing;
+            if (line == _said || (missing != null && !again)) return;
+            _said = line;
+            MapCalls.Log(missing != null ? LogLevel.Warn : LogLevel.Info, line);
+        }
+    }
+
+    private static unsafe (CapabilityReason Reason, string Why) Look()
+    {
+        if (!Client.Available || !Client.IsClient) return (CapabilityReason.WrongSide, "it is part of the game client");
+        if (UiNative.T == null) return ServiceCaps.MissingService("kiln.ui", "Kiln's overlay (kiln.ui) is not here");
+        if (UiNative.DrawingOffReason is { } off) return (CapabilityReason.Faulted, off);
+        if (!UiNative.HasGameUi || UiNative.T3 == null || UiNative.PopupsSlot == null || !UiWidgets.Available ||
+            !EquipmentManager.WheelSupported || !EquipmentOverlayHost.PointerAvailable)
+            return (CapabilityReason.ServiceOlder, "this kiln-ui is older than Kiln's other files");
+        var needs = ServiceCaps.Cause(CapabilityReason.None, "", "ui.screens", "ui.popups", "map.open", "map.tabs");
+        if (needs.Reason != CapabilityReason.None) return needs;
+        if (MapNative.ReadState(out var why) is not { } state) return (CapabilityReason.ServiceMissing, why);
+        return state.Has(MapNative.OpOpenMenu) && state.Has(MapNative.OpSwitchTab)
+            ? (CapabilityReason.None, "")
+            : (CapabilityReason.SymbolMissing, state.Reason.Length > 0 ? state.Reason : "Kiln cannot open the game's menu tabs here");
+    }
+
+    private static void Install()
+    {
+        if (_manager != null) return;
+        using var scope = MapRuntime.AsKiln();
+        _manager = new EquipmentManager(() => HudFrame(Client.ClientWorldSession), (page, world) => _ = Request(page, world));
+        _manager.Install();
+        EquipmentMoves.Install();
+        EquipmentOverlayHost.Install(MapRuntime.OverlayMenu, route: OverlayRoute);
+    }
+
+    private static void Remove()
+    {
+        if (_manager is not { } manager) return;
+        _manager = null;
+        try { EquipmentOverlayHost.Shutdown(); }
+        finally
+        {
+            try { manager.Dispose(); }
+            finally { EquipmentMoves.Uninstall(); }
+        }
+    }
+
+    // Only with the assembly: a hosted world can stop while the game and its runtime go on.
     internal static void Shutdown()
     {
+        PlayerLook.EquipmentManagerChanged -= Refresh;
         try
         {
-            try { EquipmentOverlayHost.Shutdown(); }
-            finally { Interlocked.Exchange(ref _manager, null)?.Dispose(); }
+            lock (Lock) Remove();
         }
-        catch (Exception e) { MapCalls.Log(LogLevel.Warn, $"Equipment teardown: {e.Message}"); }
+        catch (Exception e) { MapCalls.Log(LogLevel.Warn, $"Equipment Manager: {e.Message}"); }
     }
 
     // This method is called on the game thread. The completion only logs.

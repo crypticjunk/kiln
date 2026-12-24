@@ -91,13 +91,11 @@ internal static class EquipmentOverlay
 
     private static bool Paint(UiDraw ui, EquipmentOverlayHost.Snapshot live, long version)
     {
-        var config = EquipmentOptions.Overlay;
         var pad = UiWidgets.Input.Device == UiInputDevice.Gamepad;
         var keyboard = EquipmentManager.Prompt(false);
         var controller = EquipmentManager.Prompt(true);
-        var prompt = config.ShowBinding ? (pad ? controller : keyboard) : "";
-        if (EquipmentOverlayArt.Layout(ui, Label, prompt, pad, config.OffsetX, config.OffsetY,
-            config.Scale, config.Compact, UiGameLook.Scale) is not { } plan) return false;
+        var prompt = pad ? controller : keyboard;
+        if (EquipmentOverlayArt.Layout(ui, Label, prompt, pad, UiGameLook.Scale) is not { } plan) return false;
         var box = plan.Bounds;
         using var inset = ui.PushVar(UiStyleVar.WindowPadding, 0, 0);
         using var border = ui.PushVar(UiStyleVar.WindowBorderSize, 0);

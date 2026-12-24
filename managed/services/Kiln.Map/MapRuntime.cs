@@ -321,12 +321,6 @@ internal static class MapRuntime
                 Tab: (uint)MapMenuTab.Character, Frame: > 0, Generation: > 0 } s ||
             (s.Flags & MapNative.StateInGame) != 0)
             return default;
-        // The opener depends on reflected names which may load after service startup.
-        // Only a confirmed Character observation can change the presentation fallback.
-        // An open popup is temporary. A missing popup service prevents guarded
-        // manager admission altogether and needs the original panel instead.
-        EquipmentPanel.ManagerSupport = s.Has(MapNative.OpOpenMenu) &&
-            (!EquipmentManager.InstalledHere || UiNative.ReadPopups() != null);
         return (s.Generation, s.Frame);
     }
 

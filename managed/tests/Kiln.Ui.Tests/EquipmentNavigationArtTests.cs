@@ -68,7 +68,7 @@ public sealed unsafe class EquipmentNavigationArtTests : IDisposable
     {
         UiDraw ui = new() { Frame = new UiNative.Frame { Width = 1920, Height = 1080, DpiScale = 1 } };
         var plan = Assert.IsType<EquipmentLauncher.Placement>(
-            EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "Shift+F8", false, 0, 0, 1, false));
+            EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "Shift+F8", false));
         foreach (bool hot in new[] { false, true })
         {
             Runs.Clear();
@@ -120,7 +120,7 @@ public sealed unsafe class EquipmentNavigationArtTests : IDisposable
             var keyboard = Runs.ToArray();
             foreach (var page in NavigationPages.Visible(false, true))
             {
-                string name = NavigationHeader.English[(int)page - 1];
+                string name = NavigationHeader.Label(page);
                 var caption = Assert.Single(keyboard, r => r.Label == name);
                 // The fake measures one 8 x 16 cell per ASCII character.
                 _pointer = (caption.X + name.Length * 4, caption.Y + 8);

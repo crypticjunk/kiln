@@ -114,6 +114,32 @@ public sealed class LayoutTests
         }
     }
 
+    // The text size the screen really uses (NavigationHeader.BodyFont) up to Kiln's largest settings, on every shape of window.
+    [Theory]
+    [InlineData(1024, 768)]
+    [InlineData(1280, 720)]
+    [InlineData(1280, 800)]
+    [InlineData(1280, 1024)]
+    [InlineData(1600, 1200)]
+    [InlineData(1920, 1080)]
+    [InlineData(2560, 1080)]
+    [InlineData(3440, 1440)]
+    [InlineData(3840, 2160)]
+    public void TheLargestSettingsStillShowEverySlotOnEveryShapeOfWindow(int w, int h)
+    {
+        foreach (float dpi in new[] { 1f, 1.5f, 2f })
+        foreach (float text in new[] { .8f, 1f, 1.4f })
+        foreach (int lines in new[] { 1, 2 })
+        foreach (int slots in new[] { 1, 3, 8, 32 })
+        {
+            float fit = Math.Min(w / 1920f, h / 1080f);
+            float font = Math.Clamp(Math.Max(18 * dpi, 19 * dpi * text), 15, Math.Max(20, h / 36f));
+            var plan = EquipmentLayout.Create(w, h, lines * MathF.Ceiling(77.5f * fit), dpi, font, slots, slots, EquipmentSheet.MaxPack);
+            Assert.True(plan.Valid, $"{w}x{h}, scale {dpi}, font {font}, {slots} slots");
+            Assert.True(plan.Detail.Height >= 8 * font && Right(plan.Right) <= w && Bottom(plan.Footer) <= h);
+        }
+    }
+
     [Fact]
     public void SmallGroupsReturnUnusedRowsToTheBackpackWithoutMovingTheInspector()
     {

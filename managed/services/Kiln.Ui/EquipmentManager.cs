@@ -12,7 +12,7 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<NavigationPa
 
     internal Func<uint> World = static () => Client.InGame ? Client.ClientWorldSession : 0;
     internal Func<GameScreen> Current = static () => Ui.Screens.Current;
-    internal Func<bool> Focused = Foreground;
+    internal Func<bool> Focused = UrlOpener.GameHasFocus;  // live: a widget snapshot can survive alt-tab
     internal Func<EquipmentMoves.Session> OverlaySession = EquipmentMoves.ObserveSession;
     internal static EquipmentManager? OverlayOwner => Installed;
     internal static bool OverlayFocused => Installed is { } m && m.Focused();
@@ -30,12 +30,8 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<NavigationPa
     private ulong _focusHandle;
     private ulong _observedFrame;
     private long _lastTick;
-    internal static bool CharacterReady => Recent && NoWheel && Installed is { } manager && manager.Focused() &&
-        !KilnShell.Visible && !UiEngine.WaitsForKey && ConfirmPanel.Demand == 0 &&
-        UiEngine.CaptureWanted() == EquipmentPanel.Capture && !UiWidgets.Input.TextActive;
     internal static uint OverlayWorld => Installed is { } manager && manager.Focused() ? manager.World() : 0;
     internal static int OverlayEpoch => Installed is { } manager ? Volatile.Read(ref manager._generation) : -1;
-    internal static bool InstalledHere => Installed != null;
     internal static unsafe bool WheelSupported => UiNative.T2 != null && UiNative.T2->WheelActive != null;
     internal static bool NoWheel => WheelSupported && !UiWheel.IsAnyOpen;
     internal static bool Recent => Installed is { } m &&
@@ -48,15 +44,6 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<NavigationPa
     internal static bool Capturing => Installed?._screen?.IsOpen == true || EquipmentOverlayVisit.Active;
     internal static bool Owns(UiScreen screen) => ReferenceEquals(Installed?._screen, screen);
     internal static string Prompt(bool pad) => Installed?._binding?.Prompt(pad) ?? "";
-
-    // Same read-only foreground check as KeyLayout. A stale widget snapshot can
-    // survive alt-tab, so a live snapshot alone is insufficient.
-    [DllImport("user32")]
-    private static extern nint GetForegroundWindow();
-    [DllImport("user32")]
-    private static extern uint GetWindowThreadProcessId(nint window, out uint pid);
-    private static bool Foreground() => OperatingSystem.IsWindows() && GetForegroundWindow() is var w &&
-        w != 0 && GetWindowThreadProcessId(w, out var pid) != 0 && pid == (uint)Environment.ProcessId;
 
     // kiln.ui v5 subscribe_window_input. Observe only the size/kind prefix
     // of KilnUiWindowInput. A loss and return can pass between two frames.

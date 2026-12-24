@@ -20,21 +20,18 @@ internal static class EquipmentOverlayArt
         string Label, string Prompt, bool Pad, (float Width, float Height) Hint,
         (float Width, float Height) Plus, float Glyph);
 
-    internal static Placement? Layout(UiDraw ui, string label, string prompt, bool pad,
-        float offsetX, float offsetY, float scale, bool compact, UiScaleInfo game = default)
+    internal static Placement? Layout(UiDraw ui, string label, string prompt, bool pad, UiScaleInfo game = default)
     {
         float width = ui.Width, height = ui.Height;
         if (!ui.HasLayout || string.IsNullOrWhiteSpace(label) ||
-            !(float.IsFinite(width) && float.IsFinite(height) && width > 0 && height > 0 &&
-              float.IsFinite(offsetX) && float.IsFinite(offsetY) && float.IsFinite(scale) && scale > 0))
-            return null;
+            !(float.IsFinite(width) && float.IsFinite(height) && width > 0 && height > 0)) return null;
 
         // Fit the 1080p design to the limiting axis. DPI / look scale already
         // includes some screen scaling, so do not multiply both scales together.
         float fit = MathF.Min(width / 1920, height / 1080);
         float look = ui.Scale;
         if (!float.IsFinite(look) || look <= 0) return null;
-        float unit = Math.Clamp(look, .95f * fit, 1.10f * fit) * scale;
+        float unit = Math.Clamp(look, .95f * fit, 1.10f * fit);
         // In the reference header the launcher capitals start four pixels below
         // Backpack. Enlarge the label alone, leaving scale, chord and icon
         // independent of this optical correction.
@@ -61,7 +58,7 @@ internal static class EquipmentOverlayArt
         float px = MathF.Ceiling(9 * unit), py = MathF.Ceiling(3 * unit);
         float icon = MathF.Ceiling(20 * unit);
         float lw = MathF.Ceiling(text.Width), lh = MathF.Ceiling(text.Height);
-        compact |= lw + 2 * px > right - left;
+        bool compact = lw + 2 * px > right - left;  // a long word in the player's language: the icon instead
         if (compact) lw = lh = icon;
         float kw = 0, kh = 0;
         if (bound)
@@ -74,8 +71,8 @@ internal static class EquipmentOverlayArt
         float h = MathF.Max(32, lh + gap + kh + 2 * py);
         if (!(w <= right - left && h <= bottom - top)) return null;
 
-        float cx = width - (220 - offsetX) * fit;
-        float cy = (55.5f + offsetY) * fit;
+        float cx = width - 220 * fit;
+        float cy = 55.5f * fit;
         float x = Math.Clamp(MathF.Round(cx - w / 2), left, right - w);
         float inset = MathF.Floor((h - lh - gap - kh) / 2);
         float y = Math.Clamp(MathF.Round(cy - lh / 2 - gap - kh - inset), top, bottom - h);
@@ -93,7 +90,7 @@ internal static class EquipmentOverlayArt
     {
         var m = plan.Overlay;
         if (m.Label != label || m.Prompt != prompt || m.Pad != pad) return;
-        var (box, caption, key, _) = plan;
+        var (_, caption, key, _) = plan;
         float u = m.Unit;
         Color ink = hot ? EquipmentStyle.Active : EquipmentStyle.Inactive;
         if (hot)
@@ -102,11 +99,7 @@ internal static class EquipmentOverlayArt
             NavigationHeader.Bloom(ui, Layer, caption.X + caption.W / 2, divider,
                 caption.W + 38 * u, divider, false);
         }
-        if (m.Compact)
-        {
-            Helmet(ui, caption, ink);
-            if (hot && !pad) Tooltip(ui, box, m);
-        }
+        if (m.Compact) Helmet(ui, caption, ink);
         else
         {
             // Match the native capital baseline without moving the shortcut
@@ -123,21 +116,6 @@ internal static class EquipmentOverlayArt
         NavigationHeader.KeyBackground(ui, Layer, key.X, key.Y, key.W, key.H);
         EquipmentStyle.Text(ui, Layer, MathF.Round(cx - m.Hint.Width / 2), MathF.Round(cy - m.Hint.Height / 2),
             prompt, Ink, m.Small);
-    }
-
-    // There is no ImGui item to attach a tooltip to. Paint only where a whole
-    // label fits beside the compact control without extending the hit target.
-    private static void Tooltip(UiDraw ui, Box box, in Metrics m)
-    {
-        var text = EquipmentStyle.Measure(ui, m.Label, m.Small);
-        float p = MathF.Ceiling(5 * m.Unit);
-        float w = MathF.Ceiling(text.Width) + 2 * p, h = MathF.Ceiling(text.Height) + 2 * p;
-        float x = box.Right + p;
-        if (x + w > ui.Width - 3 * p) x = box.X - p - w;
-        if (!(text.Width > 0 && text.Height > 0 && h <= box.H && x >= ui.Width * .84f)) return;
-        float y = MathF.Round(box.Y + (box.H - h) / 2);
-        ui.DrawRect(UiLayer.Foreground, x, y, x + w, y + h, Ink.WithAlpha(230), p);
-        EquipmentStyle.Text(ui, Layer, x + p, y + p, m.Label, Color.White, m.Small);
     }
 
     private static bool DrawChord(UiDraw ui, string prompt, float cx, float cy, in Metrics m, Color ink)

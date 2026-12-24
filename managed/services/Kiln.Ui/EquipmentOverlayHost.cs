@@ -19,7 +19,7 @@ internal static class EquipmentOverlayHost
         Func<NavigationPage, Menu, bool, bool>? route = null)
     {
         Interlocked.CompareExchange(ref _reader, new Reader(menu, context, route), null);
-        EquipmentPanel.SheetChanged(); // retire a pre-existing Classic visit, including focus
+        EquipmentPanel.SheetChanged(); // the panel on the Character page closes and gives its focus back
     }
 
     internal static void Shutdown()

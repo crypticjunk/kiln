@@ -89,36 +89,6 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
         Assert.Single(Asked);
     }
 
-    [Fact]
-    public void CharacterFallbackUsesConfirmedOpenerSupportOnly()
-    {
-        var saved = EquipmentPanel.ManagerSupport;
-        try
-        {
-            var character = State(MapNative.StateMenu, tab: (uint)MapMenuTab.Character);
-            StateData = character;
-            Assert.Equal((12ul, 41ul), MapRuntime.CharacterMenu());
-            Assert.True(EquipmentPanel.ManagerSupport);
-
-            var unavailable = character with { Ops = LegacyOps };
-            foreach (var s in new[] { unavailable with { Tab = (uint)MapMenuTab.Inventory },
-                unavailable with { Frame = 0 }, unavailable with { Generation = 0 },
-                unavailable with { Flags = MapNative.StateMenu | MapNative.StateClosing }, null })
-            {
-                StateData = s;
-                Assert.Equal(default, MapRuntime.CharacterMenu());
-                Assert.True(EquipmentPanel.ManagerSupport);
-            }
-            StateData = unavailable;
-            Assert.Equal((12ul, 41ul), MapRuntime.CharacterMenu());
-            Assert.False(EquipmentPanel.ManagerSupport);
-            StateData = character;
-            Assert.Equal((12ul, 41ul), MapRuntime.CharacterMenu());
-            Assert.True(EquipmentPanel.ManagerSupport);
-        }
-        finally { EquipmentPanel.ManagerSupport = saved; }
-    }
-
     private static unsafe MapNative.Result Result(uint status, uint why, string text)
     {
         var r = new MapNative.Result { Size = (uint)sizeof(MapNative.Result), Status = status, Why = why };

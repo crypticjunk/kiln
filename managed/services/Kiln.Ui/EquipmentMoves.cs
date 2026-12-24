@@ -27,17 +27,20 @@ internal static class EquipmentMoves
 
     private static readonly Gate Live = new(Current, static () => Environment.TickCount64,
         PlayerStorageMirror.PickHostedEquipment, UiEngine.Log);
-    private static int _installed = -1;
+    private static IDisposable? _tick;
 
-    internal static void Install()
-    {
-        var generation = ServiceTick.Generation;
-        if (Interlocked.Exchange(ref _installed, generation) == generation) return;
-        ServiceTick.Add("kiln equipment moves", static (in TickInfo tick) =>
+    // While the Equipment Manager is installed: a host's own moves wait for the next server step.
+    internal static void Install() =>
+        Interlocked.Exchange(ref _tick, ServiceTick.Add("kiln equipment moves", static (in TickInfo tick) =>
         {
             if (PlayerStorageMirror.Sheet is { Slots.Length: > 0 } && Game.IsTickThread)
                 Live.Tick(tick.Step, tick.WallDeltaMs);
-        });
+        }))?.Dispose();
+
+    internal static void Uninstall()
+    {
+        Live.Cancel();
+        Interlocked.Exchange(ref _tick, null)?.Dispose();
     }
 
     internal static void SheetChanged() => Live.Refresh();
@@ -144,16 +147,16 @@ internal static class EquipmentMoves
             {
                 Reconcile();
                 if (!ReferenceEquals(_bound, shown) || shown.Slots.Length == 0)
-                    return (false, KilnText.T("equipment_manager.waiting_for_equipment_data"));
+                    return (false, KilnText.T("equipment_manager.loading"));
                 if (_sent != null) return (false, KilnText.T("equipment_manager.waiting_for_server"));
-                if (!StorageAvailable(shown)) return (false, KilnText.T("equipment_manager.storage_unavailable_rejoin_if_needed"));
+                if (!StorageAvailable(shown)) return (false, KilnText.T("equipment_manager.storage_unavailable"));
                 if (!Ready(session, now))
                 {
                     _intent = null;
-                    return (false, KilnText.T("equipment_manager.read_only_waiting_for_an"));
+                    return (false, KilnText.T("equipment_manager.not_now"));
                 }
                 _owner = session;
-                if (_intent != null) return (false, KilnText.T("equipment_manager.checking_equipment"));
+                if (_intent != null) return (false, KilnText.T("equipment_manager.one_moment"));
                 return (true, _message ?? Explanation(shown.Result));
             }
         }
@@ -187,10 +190,10 @@ internal static class EquipmentMoves
                     !StorageAvailable(shown) || _sent != null || _intent != null) return false;
                 _owner = session;
                 if (!shown.Allows(slot, choice))
-                    return Refuse((uint)slot >= shown.Slots.Length ? KilnText.T("equipment_manager.select_a_destination_slot") :
-                        choice == -1 ? KilnText.T("equipment_manager.this_slot_is_already_empty") :
-                        !shown.Slots[slot].Item.IsNone ? KilnText.T("equipment_manager.unequip_the_current_item_first") :
-                        KilnText.T("equipment_manager.that_item_does_not_fit"));
+                    return Refuse((uint)slot >= shown.Slots.Length ? KilnText.T("equipment_manager.select_slot_first") :
+                        choice == -1 ? KilnText.T("equipment_manager.slot_empty") :
+                        !shown.Slots[slot].Item.IsNone ? KilnText.T("equipment_manager.unequip_first") :
+                        KilnText.T("equipment_manager.does_not_fit"));
                 _message = null;
                 request = _intent = new(new(++_number, shown, slot, choice, session, now), _step, canAct);
                 if (session.State == ClientState.Hosting) return true;
@@ -215,7 +218,7 @@ internal static class EquipmentMoves
                 if (!consecutive || request.Step + 1 != step || request.Pick.Session != session)
                 {
                     _intent = null;
-                    Refuse(KilnText.T("equipment_manager.world_interrupted_select_the_item"));
+                    Refuse(KilnText.T("equipment_manager.interrupted"));
                     return;
                 }
             }
@@ -235,7 +238,7 @@ internal static class EquipmentMoves
                 if (!ReferenceEquals(_intent, request)) return false;
                 _intent = null;
                 if (!valid || (local && (_step != request.Step + 1 || time() - pick.Started is < 0 or > MaxStepMs)))
-                    return Refuse(KilnText.T("equipment_manager.move_interrupted_select_the_item"));
+                    return Refuse(KilnText.T("equipment_manager.interrupted"));
                 // Cancel can revoke the intent up to this handoff. Retain no
                 // visit, input callback or draw context while waiting for a reply.
                 _sent = pick;
@@ -262,7 +265,7 @@ internal static class EquipmentMoves
             {
                 if (!ReferenceEquals(_sent, pick)) return false;
                 _sent = null;
-                return Refuse(KilnText.T("equipment_manager.move_unavailable_check_your_selection"));
+                return Refuse(KilnText.T("equipment_manager.not_sent"));
             }
         }
     }
@@ -270,12 +273,12 @@ internal static class EquipmentMoves
     internal static string Explanation(ItemsStatus status) => status switch
     {
         ItemsStatus.Done => "",
-        ItemsStatus.NoRoom => KilnText.T("equipment_manager.no_room_free_a_backpack"),
+        ItemsStatus.NoRoom => KilnText.T("equipment_manager.no_room"),
         ItemsStatus.SlotChanged or ItemsStatus.NotEnough => KilnText.T("equipment_manager.inventory_changed"),
-        ItemsStatus.NoInventory or ItemsStatus.Unavailable => KilnText.T("equipment_manager.equipment_storage_unavailable"),
-        ItemsStatus.UnknownItem or ItemsStatus.Filtered or ItemsStatus.Invalid => KilnText.T("equipment_manager.item_unavailable_or_incompatible"),
-        ItemsStatus.Dropped => KilnText.T("equipment_manager.move_dropped_check_the_current"),
-        ItemsStatus.Refused => KilnText.T("equipment_manager.the_server_refused_this_move"),
-        _ => KilnText.T("equipment_manager.check_your_equipment_before_trying")
+        ItemsStatus.NoInventory or ItemsStatus.Unavailable => KilnText.T("equipment_manager.storage_unavailable"),
+        ItemsStatus.UnknownItem or ItemsStatus.Filtered or ItemsStatus.Invalid => KilnText.T("equipment_manager.cant_equip"),
+        ItemsStatus.Dropped => KilnText.T("equipment_manager.not_sent"),
+        ItemsStatus.Refused => KilnText.T("equipment_manager.refused"),
+        _ => KilnText.T("equipment_manager.unclear")
     };
 }

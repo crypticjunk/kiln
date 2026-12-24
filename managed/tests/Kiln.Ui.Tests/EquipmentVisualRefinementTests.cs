@@ -80,7 +80,7 @@ public sealed unsafe class EquipmentVisualRefinementTests : IDisposable
     public void AssignedBindingRetainsItsOwnPaddingAndTheCaptionAloneGrows()
     {
         var plan = Assert.IsType<EquipmentLauncher.Placement>(
-            EquipmentOverlayArt.Layout(_ui, "EQUIPMENT", "Ctrl+F7", false, 0, 0, 1, false));
+            EquipmentOverlayArt.Layout(_ui, "EQUIPMENT", "Ctrl+F7", false));
         Assert.InRange(plan.Overlay.Font / NavigationHeader.CaptionSize, 1.05f, 1.10f);
         Assert.Equal(NavigationHeader.ShortcutSize, plan.Overlay.Small);
         EquipmentOverlayArt.Draw(_ui, plan, "EQUIPMENT", "Ctrl+F7", false, false);

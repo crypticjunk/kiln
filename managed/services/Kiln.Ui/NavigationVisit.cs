@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Private destinations for managed navigation. No enum value here is a native tab number.
-[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Kiln.Map.Tests")]
 
 namespace Kiln;
 

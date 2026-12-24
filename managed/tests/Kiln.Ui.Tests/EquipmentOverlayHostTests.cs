@@ -113,7 +113,7 @@ public sealed class EquipmentOverlayHostTests : IDisposable
         Assert.False(EquipmentOverlayHost.TryRead(out _));
         EquipmentPanel.Tick(good);
         Assert.Equal(0u, EquipmentOverlayHost.Demand);
-        Assert.False(EquipmentPanel.Classic);
+        Assert.Null(EquipmentPanel.Current);
     }
 
     public void Dispose()

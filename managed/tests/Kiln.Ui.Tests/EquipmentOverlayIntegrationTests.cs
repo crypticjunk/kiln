@@ -471,7 +471,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests : IStorageMi
     }
 
     [Fact]
-    public void ShutdownCancelsThePendingEdgeAndLeavesClassicAlone()
+    public void ShutdownCancelsThePendingEdgeAndBringsThePanelBack()
     {
         Tick();
         Draw();
@@ -482,14 +482,12 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests : IStorageMi
         Assert.Equal(0u, EquipmentOverlayHost.Demand);
         Assert.Null(KeyBindings.Find(EquipmentLauncher.Id));
         EquipmentPanel.Tick(_screen);
-        Assert.True(EquipmentPanel.Classic);
         Assert.Equal(1u, EquipmentPanel.Demand);
         Draw(visible: false);
         Assert.False(EquipmentOverlay.Signal(false));
         _manager.Install();
         EquipmentOverlayHost.Install(() => _menu);
         Tick();
-        Assert.False(EquipmentPanel.Classic);
         Assert.Equal(0u, EquipmentPanel.Demand);
         Assert.False(EquipmentOverlay.Signal(false));
         Draw();

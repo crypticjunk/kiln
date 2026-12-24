@@ -47,7 +47,7 @@ public sealed class EquipmentOverlayArtTests : IDisposable
             foreach (bool pad in new[] { true, false })
             {
                 var plan = Assert.IsType<Placement>(EquipmentOverlayArt.Layout(ui, "EQUIPMENT",
-                    pad ? "LS+Y" : "Shift+F8", pad, 0, 0, 1, false, game));
+                    pad ? "LS+Y" : "Shift+F8", pad, game));
                 Assert.True(plan.Bounds.X > panel.X + panel.W);
                 Assert.True(plan.Bounds.X > w / 2f + 585 * pixel);
                 Assert.True(plan.Bounds.Right <= w && plan.Bounds.Bottom < 80 * pixel);
@@ -66,17 +66,14 @@ public sealed class EquipmentOverlayArtTests : IDisposable
     public void MeasuredLauncherFitsTheReferenceLaneWithoutAReservation(int w, int h)
     {
         foreach (float dpi in new[] { 1f, 1.5f, 2f })
-        foreach (float scale in new[] { .8f, 1f, 1.25f })
         foreach (bool pad in new[] { false, true })
-        foreach (bool inset in new[] { false, true })
         foreach (bool longer in new[] { false, true })
         foreach (bool bound in new[] { false, true })
         {
             var ui = Frame(w, h, dpi);
             string label = longer ? new string('M', 120) : "EQUIPMENT";
             string prompt = !bound ? "" : pad ? "RS+X" : "Shift+F8";
-            Placement? Resolve() => EquipmentOverlayArt.Layout(ui, label, prompt, pad,
-                inset ? -60 : 0, inset ? 8 : 0, scale, false);
+            Placement? Resolve() => EquipmentOverlayArt.Layout(ui, label, prompt, pad);
             var plan = Assert.IsType<Placement>(Resolve());
             Assert.Equal(plan, Resolve()!.Value);
             Assert.Equal(longer, plan.Overlay.Compact);
@@ -97,36 +94,29 @@ public sealed class EquipmentOverlayArtTests : IDisposable
     }
 
     [Fact]
-    public void OffsetsScaleWithTheReferenceCanvasAndClampBeforeTheDivider()
+    public void TheButtonStaysAboveTheDividerAndIsLeftOutWithoutRoom()
     {
         var ui = Frame(3840, 2160, 2);
-        Placement At(float x, float y) => Assert.IsType<Placement>(
-            EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "Shift+F8", false, x, y, 1, false));
-        var p = At(0, 0);
+        var p = Assert.IsType<Placement>(EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "Shift+F8", false));
         Assert.InRange(p.Caption.Y + p.Caption.H / 2, 110f, 112f);
         Assert.InRange(p.Key.Y + p.Key.H / 2, 55f, 57f);
-        var moved = At(-20, -3);
-        Assert.Equal(p.Bounds.X - 40, moved.Bounds.X);
-        Assert.Equal(p.Bounds.Y - 6, moved.Bounds.Y);
-        Assert.True(At(-9999, -9999).Bounds.X >= 3840 * .84f);
-        Assert.True(At(9999, 9999).Bounds.Bottom < 153);
-        Assert.True(At(9999, 9999).Bounds.Right < 3840);
-        Assert.Null(EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "", false, float.NaN, 0, 1, false));
-        Assert.Null(EquipmentOverlayArt.Layout(ui, "EQUIPMENT", "", false, 0, 0, 0, false));
-        Assert.Null(EquipmentOverlayArt.Layout(ui, "EQUIPMENT", new string('M', 120), false, 0, 0, 1, false));
-        Assert.Null(EquipmentOverlayArt.Layout(Frame(200, 80, 1), "EQUIPMENT", "", false, 0, 0, 1, false));
+        Assert.True(p.Bounds.X >= 3840 * .84f && p.Bounds.Right < 3840 && p.Bounds.Bottom < 153);
+        Assert.Null(EquipmentOverlayArt.Layout(ui, " ", "", false));
+        Assert.Null(EquipmentOverlayArt.Layout(Frame(200, 80, 1), "EQUIPMENT", "", false));
     }
 
     [Fact]
-    public void PainterUsesOnlyTheActiveBindingAndShowsCompactLabelOnHover()
+    public void PainterUsesOnlyTheActiveBindingAndAnIconForATooLongLabel()
     {
         var ui = Frame(1920, 1080, 1);
+        var tooLong = new string('M', 40);
         Placement Paint(string prompt, bool pad, bool compact, bool hot)
         {
+            var label = compact ? tooLong : "EQUIPMENT";
             FakeUiTable.Texts.Clear();
             var p = Assert.IsType<Placement>(
-                EquipmentOverlayArt.Layout(ui, "EQUIPMENT", prompt, pad, 0, 0, 1, compact));
-            EquipmentOverlayArt.Draw(ui, p, "EQUIPMENT", prompt, pad, hot);
+                EquipmentOverlayArt.Layout(ui, label, prompt, pad));
+            EquipmentOverlayArt.Draw(ui, p, label, prompt, pad, hot);
             return p;
         }
         var keyboard = Paint("Shift+F8", false, false, false);
@@ -141,9 +131,8 @@ public sealed class EquipmentOverlayArtTests : IDisposable
         Assert.All(FakeUiTable.Texts, text => Assert.Equal("EQUIPMENT", text));
         var compact = Paint("Shift+F8", false, true, false);
         Assert.True(compact.Overlay.Compact && compact.Caption.W < keyboard.Caption.W);
-        Assert.DoesNotContain("EQUIPMENT", FakeUiTable.Texts);
+        Assert.DoesNotContain(tooLong, FakeUiTable.Texts);
         Assert.Contains("Shift+F8", FakeUiTable.Texts);
         Assert.Equal(compact, Paint("Shift+F8", false, true, true));
-        Assert.Contains("EQUIPMENT", FakeUiTable.Texts);
     }
 }

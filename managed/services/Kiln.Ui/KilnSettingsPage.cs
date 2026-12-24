@@ -256,7 +256,7 @@ internal static class SettingsOwners
                 });
             var feel = KilnText.T("settingspage.kiln.feedback");
             fields.Add(Toggle("look.equipment_manager", "settingspage.kiln.equipment_manager", "settingspage.kiln.equipment_manager_about",
-                feel, cur.EquipmentManager, d.EquipmentManager, "ui.equipment_manager") with { RequiresRestart = true });
+                feel, cur.EquipmentManager, d.EquipmentManager, "ui.equipment_manager"));
             fields.Add(Toggle("look.sounds", "settingspage.kiln.sounds", "settingspage.kiln.sounds_about", feel, cur.Sounds, d.Sounds, "ui.sounds"));
             fields.Add(Toggle("look.reduced_motion", "settingspage.kiln.reduced_motion", "settingspage.kiln.reduced_motion_about", feel,
                 cur.ReducedMotion, d.ReducedMotion, "ui.reduced_motion"));

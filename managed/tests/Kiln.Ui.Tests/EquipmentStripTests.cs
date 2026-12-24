@@ -14,7 +14,6 @@ public sealed class StripTests
     {
         var backend = Backend.Current;
         var reader = EquipmentPanel.CharacterTab;
-        var support = EquipmentPanel.ManagerSupport;
         var changed = PlayerStorageMirror.SheetChanged;
         try
         {
@@ -23,7 +22,6 @@ public sealed class StripTests
             UiNative.ResetForTests();
             PlayerStorageMirror.ResetForTests();
             PlayerStorageMirror.SheetChanged = EquipmentPanel.SheetChanged;
-            EquipmentPanel.ManagerSupport = true;
             EquipmentPanel.CharacterTab = () => (7, 42);
             var screen = GameScreen.None with { State = GameUiState.Play, Hud = HudScreen.Character, Frame = 42 };
             var sheet = new EquipmentSheet(2, 1,
@@ -37,6 +35,7 @@ public sealed class StripTests
             using (var manager = new EquipmentManager(() => 0, _ => { }))
             {
                 manager.Install();
+                EquipmentOverlayHost.Install(static () => default);
                 Assert.Equal(0u, EquipmentPanel.Capture);
                 Assert.Equal(0u, EquipmentPanel.Demand);
                 Assert.False(EquipmentPanel.TryPick(visit, sheet, 0, -1, screen, true));
@@ -53,27 +52,22 @@ public sealed class StripTests
                     Assert.Equal(0u, EquipmentPanel.Demand);
                     Assert.Equal(0u, EquipmentPanel.Capture);
                 }
-                EquipmentOverlay.Draw(ui); // No Play host or reservation is installed.
+                EquipmentOverlay.Draw(ui);  // no tab is confirmed: no button either
                 Assert.Empty(FakeUiTable.Texts);
                 Assert.Same(sheet, PlayerStorageMirror.Sheet);
-                EquipmentPanel.ManagerSupport = false;
-                EquipmentPanel.Tick(screen);
-                var fallback = Assert.IsType<EquipmentPanel.Visit>(EquipmentPanel.Current);
-                Assert.NotSame(visit, fallback);
-                Assert.False(fallback.Focused);
-                Assert.Equal(1u, EquipmentPanel.Demand);
-                EquipmentPanel.ManagerSupport = true;
-                EquipmentPanel.Tick(screen);
-                Assert.Null(EquipmentPanel.Current);
+                EquipmentOverlayHost.Shutdown();
             }
             EquipmentPanel.Tick(screen);
+            var back = Assert.IsType<EquipmentPanel.Visit>(EquipmentPanel.Current);
+            Assert.NotSame(visit, back);
+            Assert.False(back.Focused);
             Assert.Equal(1u, EquipmentPanel.Demand);
         }
         finally
         {
+            EquipmentOverlayHost.Shutdown();
             EquipmentPanel.Tick(GameScreen.None);
             EquipmentPanel.CharacterTab = reader;
-            EquipmentPanel.ManagerSupport = support;
             PlayerStorageMirror.ResetForTests();
             PlayerStorageMirror.SheetChanged = changed;
             UiNative.ResetForTests();
