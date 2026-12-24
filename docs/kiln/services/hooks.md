@@ -159,6 +159,9 @@ KilnHookOrder o{sizeof o, /*priority*/ 0, KilnStr{"emf/ChatLogAdd", 14}, {}, Kil
   function's catalog entry (`"order"` in `schema/registry/gameFunctions.json`): the pins Kiln's services had on their
   own links before (kiln.gameplay's hooks run before `kiln.set,kiln.shroudforge,kiln.npcai` and after
   `kiln.creatures,kiln.build,kiln.rules`; the camera's and kiln.repl's taps at -100, kiln.decisions' at 100).
+  A function that can be hooked and also has a tap on its own first instruction has two links there, so its entry says
+  which runs first (`ui.actionHints`, `ui.actionHint`: a mod's hook at 1, Kiln's tap at 0). Both get the game's own
+  `caller`; `[rsp]` in the tap is the game's only while no hook runs in front of it.
 - `flags = KILN_HOOK_NEWEST_FIRST` (in `KilnHookOrder`, read only when its `size` covers it, so older plugins are
   unchanged): at one priority the flagged links run before the others, **newest first**; the others keep registration
   order. A (re)install counts as the newest: a revived link, or the same handler installed again in place. This is how
