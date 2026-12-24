@@ -25,6 +25,7 @@ void* near_alloc(uintptr_t, size_t n) {
     g_near += (n + 15) & ~size_t(15);
     return p;
 }
+void* near_alloc_between(uintptr_t target, uintptr_t, uintptr_t, size_t n) { return near_alloc(target, n); }
 size_t write_batch(std::vector<Write>& writes, uintptr_t*) {
     for (const Write& w : writes) std::memcpy(reinterpret_cast<void*>(w.addr), w.bytes, w.n);
     return writes.size();

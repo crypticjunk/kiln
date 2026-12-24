@@ -32,6 +32,7 @@
 #include "../store.cpp"
 #include "../registry_live.cpp"
 #include "moved_lists.h"  // the lists the layers move into near memory, noted for their headers
+#include "near_real.h"
 
 namespace kc {
 const KilnApi* g_api = nullptr;
@@ -85,10 +86,15 @@ size_t write_batch(std::vector<Write>& writes, uintptr_t* failed) {
     for (const Write& w : writes) done -= g_fail_addrs.count(w.addr);
     return done;
 }
-void* near_alloc(uintptr_t, size_t n) {
+fake::RealNear* g_near_real = nullptr;  // set where a test is about where memory lands: the real allocator
+void* near_alloc(uintptr_t target, size_t n) {
+    if (g_near_real) return g_near_real->alloc(target, n);
     void* p = g_arena + g_near;
     g_near += (n + 15) & ~size_t(15);
     return p;
+}
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
 }
 // a gamedata slot's kind (GD_KIND_BASE + section, registry_gd_live_test) is no kiln.content registry: kiln.gamedata names it in
 // the real build (KC_GAMEDATA); here an empty registry
@@ -2929,7 +2935,6 @@ void lore_note_texts_live() {
         registry_live_publish();
         check(rows().empty(), "retiring a ModLoad owner outside a world clears its lore texts: " + rows());
     }
-
     client = true;
     start();
     change(77, "first", "game:lore_1a2b3c4e", R"("description":"F")", &reply);
@@ -5586,6 +5591,31 @@ void live_report_trigger_logging_and_coalescing() {
           "new world resets tables_changed throttling back to INFO: " + (logs.empty() ? "<none>" : logs[0]));
 }
 
+// Kiln's pieces can lie 3.5 GB apart (near_real.h: the real near allocator): the configs list the registry makes goes where it
+// reaches the item's header and every config, not where it is merely near the header.
+void cfg_list_reaches_every_config() {
+    fake::RealNear real;
+    const uintptr_t t = fake::kGameData, above = t + fake::kAbove, below = t - fake::kBelow;
+    if (!(real.map(above, 1 << 17) && real.map_piece(below, 1 << 16))) return;
+    real.piece(above + 0x10000, 1 << 16);  // the config Kiln made lies in the first 64 KB
+    const uintptr_t header = t + 8, config = above + 64;
+    const auto owner = std::make_shared<Binding>();
+    owner->rows.emplace_back();  // what a refusal names
+    const uint8_t empty[8] = {};
+    uint8_t out[16] = {};
+    std::string why;
+    std::lock_guard lock(store_mutex());
+    g.cfg_adds[{header, 0}] = {LiveState::CfgAdd{"a", config, 11, 8, {}}};
+    g_near_real = &real;
+    const bool made = cfg_list_eval(header, 0, owner)(empty, 0, out, &why);
+    g_near_real = nullptr;
+    g.cfg_adds.clear(), g.list_copies.clear(), g.refused_keys.clear();
+    int32_t list = 0, element = 0;
+    std::memcpy(&list, out, 4);
+    if (made) std::memcpy(&element, reinterpret_cast<const void*>(header + list + 4), 4);
+    check(made && header + static_cast<intptr_t>(list) + 4 + element == config, "a config far from the item's header is listed: " + why);
+}
+
 int main() {
     std::vector<std::string> errs;
     g_registry_stack_guard = &fake_guard;  // the host has no game code to patch: the guard as on a build that has it
@@ -5674,6 +5704,7 @@ int main() {
         {"P2-3 row_list_eval_index_and_bounded_list_copies", row_list_eval_index_and_bounded_list_copies},
         {"P2-1 live_row_added_parity_and_async_change_report", live_row_added_parity_and_async_change_report},
         {"KR-4VGP live_report_trigger_logging_and_coalescing", live_report_trigger_logging_and_coalescing},
+        {"nearpair cfg_list_reaches_every_config", cfg_list_reaches_every_config},
     };
     int failed = 0;
     const char* only = std::getenv("KILN_TEST_ONLY");  // one case by name (gate_writes_cost_test.sh)

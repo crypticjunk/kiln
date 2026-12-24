@@ -24,6 +24,8 @@ namespace kpa {
 
 constexpr uint32_t kStateInput = 0x5D2BFB0Au;  // the id input every graph compares states against
 constexpr size_t kMaxGlobal = 34;              // StateMachineNodeDefinition.globalTransitions is a StaticArray of 34
+constexpr size_t kMaxCounted = 255;            // state machines, saved poses, direct-blending blend spaces: the game counts them in 8 bits
+constexpr size_t kMaxNodes = size_t{1} << 16;  // and numbers a graph's nodes in 16
 constexpr uint64_t kMaxArray = uint64_t{1} << 26;
 #define KPA_NODE "keen::anim_graph::runtime_graph::"
 constexpr const char* kGraphType = KPA_NODE "AnimationGraphResource2_0";

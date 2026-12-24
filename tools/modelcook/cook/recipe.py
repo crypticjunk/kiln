@@ -87,6 +87,7 @@ from kfc.adding import sum  # match Python 3.14 float rounding across 3.10+
 from kfc.archive import ResourceKey
 
 from . import cache as CA, cookpaths as CP, features as FT, material as MB, physics as PH, pool, reuse as RU, shared as SH, steps as S, worn as W
+from .gltf import external_buffers
 
 OPS = ("model", "visual", "worn")
 TOOL = "modelcook"
@@ -331,8 +332,12 @@ def needs_cook(path, given=None):
             return True
     # A new file can take precedence over a previous block and change the vertex format
     # even if every recorded source still matches. A glTF's own blocks are outputs.
-    sources = _names(r.get("sources", {}), p.parent)
-    made = _names(r.get("materialOutputs", {}), p.parent)
+    raw_sources = r.get("sources", {})
+    raw_made = r.get("materialOutputs", {})
+    if not isinstance(raw_sources, dict) or not isinstance(raw_made, dict):
+        return True
+    sources = _names(raw_sources, p.parent)
+    made = _names(raw_made, p.parent)
     # The mod id participates in every named material GUID, even when the recipe
     # supplies an explicit model GUID and every block still has the same bytes.
     if "materialMod" in r or any(st["op"] == "model" and _names_blocks(st) for _, st in own_steps(doc)):
@@ -346,7 +351,7 @@ def needs_cook(path, given=None):
     # a step that report knows nothing of: a worn look of the blocks in a recipe of another tool's, which its cook left to the looks run before
     if {i for i, _ in own_steps(doc)} - {st.get("step") for st in r.get("steps", [])}:
         return True
-    # Any newly added source (assets/physics.json, blocks/*.json, material blocks) that was absent during the last cook.
+    # Any newly added source (assets/physics.json, blocks/*.json, material blocks, a glTF's .bin) that was absent during the last cook.
     if any(f not in sources and f not in made for f in sources_of(doc, p)):
         return True
     try:
@@ -355,7 +360,8 @@ def needs_cook(path, given=None):
         AB = None
     if AB is not None:
         try:
-            if AB.npc_bodies(_mod_dir(p)) and not CP.fs_path(_mod_dir(p) / "assets/cooked/npc-bodies.v1.json").is_file():
+            mod_dir = _mod_dir(p)
+            if AB.npc_bodies(mod_dir) and not CP.fs_path(mod_dir / "assets/cooked/npc-bodies.v1.json").is_file():
                 return True
         except AB.BlocksError:
             return True
@@ -536,8 +542,23 @@ def sources_of(doc, path=None):
             out.add(_rel(ph, Path(path).resolve().parent))
     if path is not None:
         base = Path(path).resolve().parent
+        for f in [f for f in out if f.lower().endswith((".gltf", ".glb"))]:
+            out.update(external_buffers(base, f))
         out = {_name(f, base) for f in out}  # as needs_cook reads them out of a report: another spelling would be a new file at every start
     return sorted(out)
+
+
+def _blocks_made(doc, path):
+    """The blocks files the steps make from their glTF (mod_files in run), named as sources_of names them. A worn step is made a model step only
+    when it runs (cook/worn.py), and says there whether it makes one: here its file counts as made either way."""
+    base, mod_dir = Path(path).resolve().parent, _mod_dir(path)
+    stems = set()
+    for _, st in own_steps(doc):
+        if st.get("op") == "worn":
+            stems.add(W.stem_of(_name(st["model"], mod_dir)))
+        elif st.get("materials") == "gltf" and st.get("gltf"):
+            stems.add(st.get("stem") or st.get("name") or Path(_name(st["gltf"], base)).stem)
+    return {_rel(mod_dir / "blocks" / f"{stem}.materials.json", base) for stem in stems}
 
 
 def _legacy_server_report(r):

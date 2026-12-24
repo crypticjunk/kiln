@@ -1,18 +1,25 @@
 // SPDX-License-Identifier: MIT
 // gate: binder gameplay (the recipe registry's live read: the game's RecipeFind and workshop lists; the recipes registry writes inputs, outputs and duration into these recipes, so a read gives its applied values, G3)
 // Read-only view of g38_items::RecipeRegistry (the server world's singleton): RecipeFind (via kiln.gate.functions) and
-// the workshop map at registry+0xF8 (keen map: workshop id -> SmallDynamicArray<RecipeInfo*, 512>, 0x1008 bytes, u16
-// count at +0x1000). RecipeInfo: +0x10 id, +0x24 workshop, +0x28 inputs and +0x30 outputs (BlobArray {i32 self-relative
+// the workshop map at registry+0xF8 (keen map: workshop id -> SmallDynamicArray<RecipeInfo*, max>: 512 pointers in
+// 0x1008 bytes with the u16 count at +0x1000 in the unmodified game; a mod may make the lists longer by rewriting those
+// numbers in the game's code, so each read takes them from the running code, ../recipe_list.h). RecipeInfo: +0x10 id, +0x24 workshop, +0x28 inputs and +0x30 outputs (BlobArray {i32 self-relative
 // offset; u32 count}; inputs 48-byte items, outputs 24-byte items, item id at +0x10, count at +0x14), +0x38 duration ns,
 // +0x48 required props mask. Evidence: docs/re/gameplay.md (EMF inventory_crafting.md, checked on svn 1285601).
+#include "../recipe_list.h"  // a workshop's recipe list: its numbers from the running code
 #include "game_functions/content.g.h"
 #include "internal.h"
 
 namespace kg {
 namespace {
 namespace gf = kiln::gate::functions;
+namespace rl = kiln::recipe_list;
 
 int64_t g_workshops = 0xF8;
+// The build record's numbers of one workshop's list, and content/RecipeFinishLoading, whose code has the running ones.
+// kiln-game-value: record content/recipes.ws_stride|ws_count|ws_max
+rl::Sizes g_record{0x1008, 0x1000, 0x200};
+uintptr_t g_list_code = 0;
 bool g_ok = false;
 
 uintptr_t registry() {
@@ -58,7 +65,25 @@ struct ListCtx {
     uint32_t* out;
     uint32_t cap, count;
     bool found;
+    rl::Sizes sizes;  // one workshop's list, as the running code has it
 };
+
+struct CopyCtx {
+    uintptr_t from;
+    void* to;
+    size_t n;
+};
+
+void copy_bytes(void* p) {
+    auto* c = static_cast<CopyCtx*>(p);
+    std::memcpy(c->to, reinterpret_cast<const void*>(c->from), c->n);
+}
+
+bool guarded_copy(uintptr_t from, void* to, size_t n) {
+    CopyCtx c{from, to, n};
+    unsigned long code = 0;
+    return seh_call(&copy_bytes, &c, &code);
+}
 
 void list_one(void* p) {
     auto* c = static_cast<ListCtx*>(p);
@@ -73,11 +98,11 @@ void list_one(void* p) {
     uint64_t i = c->workshop & (cap - 1);
     for (uint64_t n = 0; n < cap && ((bits[i >> 6] >> (i & 63)) & 1); ++n, i = (i + 1) & (cap - 1)) {
         if (keys[i] != c->workshop) continue;
-        const uint8_t* arr = values + i * 0x1008ull;
+        const uint8_t* arr = values + i * static_cast<uint64_t>(c->sizes.stride);
         uint16_t count;
-        std::memcpy(&count, arr + 0x1000, 2);
+        std::memcpy(&count, arr + c->sizes.count, 2);
         c->found = true;
-        for (uint32_t k = 0; k < count && k < 512; ++k) {
+        for (uint32_t k = 0; k < count && k < c->sizes.max; ++k) {
             const uint8_t* r = *reinterpret_cast<const uint8_t* const*>(arr + k * 8ull);
             if (!r) continue;
             uint32_t ws, id;
@@ -97,6 +122,14 @@ void recipes_init() {
     int64_t ws = 0;
     g_ok = g_api->feature(KilnStr{"gameplay.recipes", 16}) && gf::content::recipeFind::is_resolved();
     if (g_api->constant(KilnStr{"gameplay/recipes.workshops", 26}, &ws) == KILN_OK) g_workshops = ws;
+    const auto record = [](const char* name, int64_t* to) {
+        int64_t v = 0;
+        if (g_api->constant(KilnStr{name, std::strlen(name)}, &v) == KILN_OK) *to = v;
+    };
+    record("content/recipes.ws_stride", &g_record.stride);
+    record("content/recipes.ws_count", &g_record.count);
+    record("content/recipes.ws_max", &g_record.max);
+    g_list_code = rl::loader(g_api);
 }
 
 KilnResult recipe(uint32_t id, KilnGameplayRecipe* out) {
@@ -121,7 +154,8 @@ KilnResult workshop_recipes(uint32_t workshop, uint32_t* out, uint32_t capacity,
     if (!g_ok) return KILN_ERR_UNAVAILABLE;
     const uintptr_t reg = registry();
     if (!reg) return KILN_ERR_UNAVAILABLE;
-    ListCtx c{reg, workshop, out, capacity, 0, false};
+    // read now, not at boot: a mod rewrites the code after Kiln's boot and before the game loads its recipes
+    ListCtx c{reg, workshop, out, capacity, 0, false, rl::live(g_list_code, g_record, &guarded_copy)};
     unsigned long code = 0;
     if (!seh_call(&list_one, &c, &code)) return KILN_ERR_INTERNAL;
     if (!c.found) return KILN_ERR_NOT_FOUND;

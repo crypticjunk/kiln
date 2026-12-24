@@ -945,7 +945,7 @@
         "native/services/gameplay/recipes.cpp:96-132"
       ],
       "confidence": "checked",
-      "note": "Calls the game's RecipeFind and reads the recipe registry (gameplay/recipes.*) under SEH."
+      "note": "Calls the game's RecipeFind and reads the recipe registry (gameplay/recipes.*) under SEH; a workshop's list with the sizes in content/RecipeFinishLoading's running code, when they fit together, else the build record's."
     },
     "gameplay.spawn": {
       "kind": "sigdb-feature",

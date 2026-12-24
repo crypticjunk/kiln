@@ -56,6 +56,7 @@ inline long long _InterlockedOr64(volatile long long* p, long long v) {
 }
 
 #include "../newcontent.cpp"
+#include "near_real.h"
 
 // ============================================================================================= the fake game =====
 namespace fake {
@@ -355,7 +356,14 @@ bool rd(uintptr_t p, void* out, size_t n) {
     std::memcpy(out, reinterpret_cast<const void*>(p), n);
     return true;
 }
-void* near_alloc(uintptr_t, size_t n) { return fake::fail_alloc ? nullptr : std::calloc(1, n ? n : 1); }
+fake::RealNear* g_near_real = nullptr;  // set where a case is about where memory lands: the real allocator
+void* near_alloc(uintptr_t target, size_t n) {
+    if (g_near_real) return g_near_real->alloc(target, n);
+    return fake::fail_alloc ? nullptr : std::calloc(1, n ? n : 1);
+}
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
+}
 void StoreMutex::lock() { m_.lock(); }
 void StoreMutex::unlock() { m_.unlock(); }
 bool StoreMutex::try_lock() { return m_.try_lock(); }
@@ -1337,6 +1345,27 @@ void case_own_probes_downstream() {
     check(fake::full_calls == full && fake::downstream_calls == down + 2,
           "Kiln's probes run downstream of its own link (call_downstream below 0), not through the whole chain");
 }
+// Kiln's pieces can lie 3.5 GB apart (near_real.h: the real near allocator): a copy of an item record goes where it reaches
+// the lists the record points at, not where it is merely near the record.
+void case_copy_reaches_its_lists() {
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow;
+    if (!real.map(g, 1 << 16) || !real.map(above, 1 << 17) || !real.map_piece(below, 1 << 16))
+        return;
+    real.piece(above + 0x10000, 1 << 16);  // the record's list lies in the first 64 KB
+    kc::L.item.size = kRec, kc::L.item_relocs = {0x40}, kc::L.i_id = 0, kc::L.i_guid = 4;
+    const uintptr_t list = above + 64;
+    const int32_t rel = static_cast<int32_t>(list - (g + 0x40));
+    std::memcpy(reinterpret_cast<void*>(g + 0x40), &rel, 4);
+    kc::g_unknown_tmpl.store(g + 0x1000);
+    kc::g_near_real = &real;
+    const uint8_t* copy = kc::make_copy(77, g, nullptr);
+    kc::g_near_real = nullptr;
+    int32_t r = 0;
+    if (copy) std::memcpy(&r, copy + 0x40, 4);
+    check(copy && reinterpret_cast<uintptr_t>(copy) + 0x40 + static_cast<intptr_t>(r) == list,
+          "a copy of a record whose list is Kiln's own, far above it, reaches that list");
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1377,6 +1406,7 @@ int main(int argc, char** argv) {
         {"an icon under a PNG", &case_icon_fallback},
         {"cancelled itemRegistryFind after ignored", &case_cancelled_after_ignored},
         {"Kiln's own probes go downstream", &case_own_probes_downstream},
+        {"a copy reaches the lists its record points at", &case_copy_reaches_its_lists},
     };
     std::string failed;
     for (const auto& [name, fn] : cases) {

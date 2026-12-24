@@ -393,6 +393,12 @@ class RecipeTests(unittest.TestCase):
         self.assertFalse(recipe.needs_cook(self.path))
         (cooked / "sound" / "chime.sound.bin").write_bytes(b"x")
         self.assertTrue(recipe.needs_cook(self.path))
+        # a report that does not read is a cook owed, not an error that ends the whole check
+        self.run_recipe(update_manifest=True)
+        self.assertFalse(recipe.needs_cook(self.path))
+        for broken in ("{", "[]"):
+            (cooked / recipe.report_name(recipe.load(self.path))).write_text(broken)
+            self.assertTrue(recipe.needs_cook(self.path), broken)
 
     def test_manifest_mismatch_and_stale(self):
         r = self.run_recipe()

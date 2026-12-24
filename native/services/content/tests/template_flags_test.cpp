@@ -675,6 +675,7 @@ bool map_read(uintptr_t, std::vector<uint32_t>*, std::vector<uint64_t>*) { retur
 std::string data_dir() { return "/nonexistent/kiln/data"; }
 void near_alloc_add(uintptr_t, size_t) {}
 void* near_alloc(uintptr_t, size_t) { return nullptr; }
+void* near_alloc_between(uintptr_t, uintptr_t, uintptr_t, size_t) { return nullptr; }
 bool gd_balance_progression_field(int32_t) { return false; }
 bool gd_balance_items_field(int32_t) { return false; }
 void gd_section_written(uint32_t) {}

@@ -2679,6 +2679,10 @@ void log_no_buff_room() {
 #endif
 }
 
+uintptr_t buff_copy_of(uintptr_t field) {
+    return BM.ok && field - BM.orig < uint64_t{BM.n} * BM.stride ? BM.array + (field - BM.orig) : field;
+}
+
 bool mirror_init(std::string* err) {
     if (BM.ok) return true;
     if (BM.tried) {
@@ -2724,6 +2728,21 @@ bool mirror_init(std::string* err) {
         if (!buff_header_size(BM.ct->size, fields_end, BM.n, BM.buckets0, &hs, &why)) return fail(why);
     }
     relocs_of(B.type, 0, 0, &BM.relocs);
+    std::vector<uint8_t> rec(BM.stride);
+    // The copy has to reach everything its records point at: the game's data near the collection, and the lists Kiln has
+    // put into a record since, which can lie far from it.
+    uintptr_t lo = BM.coll, hi = BM.coll;
+    for (uint32_t i = 0; i < BM.n; ++i) {
+        const uintptr_t src = BM.orig + static_cast<uintptr_t>(i) * BM.stride;
+        if (!rd(src, rec.data(), BM.stride)) continue;
+        for (uint32_t p : BM.relocs) {
+            int32_t rel = 0;
+            std::memcpy(&rel, rec.data() + p, 4);
+            if (!rel) continue;
+            const uintptr_t target = src + p + static_cast<intptr_t>(rel);
+            lo = std::min(lo, target), hi = std::max(hi, target);
+        }
+    }
     // The larger room first; its records are reserved now, in one block that never moves (the game may hold a pointer
     // to any record). When near memory cannot give that block, the fallback's.
     size_t bytes = 0;
@@ -2731,7 +2750,7 @@ bool mirror_init(std::string* err) {
         std::string why;
         uint32_t cap = 0;
         if (!buff_mirror_size(BM.n, room, BM.stride, &cap, &bytes, &why)) return fail(why);
-        BM.array = reinterpret_cast<uintptr_t>(near_alloc(BM.coll, bytes));
+        BM.array = reinterpret_cast<uintptr_t>(near_alloc_between(BM.coll, lo, hi, bytes));
         if (BM.array) {
             BM.cap = cap, BM.room = room, BM.expanded = room == kBuffRoomExpanded;
             break;
@@ -2745,7 +2764,6 @@ bool mirror_init(std::string* err) {
         return fail("no memory near the buff collection");
     }
     BM.array_bytes = bytes;
-    std::vector<uint8_t> rec(BM.stride);
     BM.ids.resize(BM.n);
     BM.by_id.clear();
     for (uint32_t i = 0; i < BM.n; ++i) {
@@ -2759,6 +2777,7 @@ bool mirror_init(std::string* err) {
         BM.by_id.emplace(BM.ids[i], i);
     }
     BM.ok = true;
+    g_buff_copy_of = &buff_copy_of;
     LOGI("gamedata: buff clones: Kiln's copy of the buff collection at %p (%u game buffs, room for %u clones%s, %zu bytes; %zu "
          "self-relative offsets per %u-byte record; the game's collection %p, %u map buckets)",
          reinterpret_cast<void*>(BM.array), BM.n, BM.room, BM.expanded ? "" : " (the fallback room)", bytes, BM.relocs.size(), BM.stride,
@@ -2789,7 +2808,8 @@ void sync_game_records() {
 }
 
 // A new collection header listing n + used records, with its own map (id & (buckets - 1) -> {start, count}, keys,
-// values = record indices). Kiln's memory near the game's collection; never freed (a reader may hold an old one).
+// values = record indices). Kiln's memory near Kiln's records, the one thing outside itself it points at with 32 bits (the
+// registry's slot holds its full address, so the game's collection need not be near); never freed (a reader may hold an old one).
 bool build_header(std::string* err) {
     if (BM.used > BM.room || BM.n + BM.used > BM.cap || BM.ids.size() != size_t{BM.n} + BM.used) {
         *err = "Kiln's buff collection is inconsistent (" + std::to_string(BM.used) + " clones, room " + std::to_string(BM.room) + ")";
@@ -2801,7 +2821,7 @@ bool build_header(std::string* err) {
     if (!buff_header_size(BM.ct->size, fields_end, T, BM.buckets0, &hs, err)) return false;
     const uint32_t B = hs.buckets;
     const size_t hsz = static_cast<size_t>(hs.head), esz = static_cast<size_t>(hs.entries), ksz = static_cast<size_t>(hs.keys);
-    auto* blk = static_cast<uint8_t*>(near_alloc(BM.coll, static_cast<size_t>(hs.total)));
+    auto* blk = static_cast<uint8_t*>(near_alloc(BM.array, static_cast<size_t>(hs.total)));
     if (!blk) {
         *err = "no memory near the buff collection for its header (" + std::to_string(hs.total) + " bytes)";
         return false;

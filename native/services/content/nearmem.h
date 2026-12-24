@@ -6,6 +6,9 @@
 // config element holds an i32 too. A clone of an item, a recipe or a skill node keeps the offsets of what it was copied
 // from (rebased), so it has to lie within 2 GB of that data; the list a rule adds has to lie within 2 GB of the field
 // that points at it. Every caller names its target (an address in game data) and gets memory within `reach` of it.
+// Memory that has to reach several places (a list whose entries point at other lists, a copy whose lists stay where they
+// are) is asked for with all of them (alloc_between): pieces of Kiln's own can lie more than 2 GB apart though each is near
+// the game's data.
 //
 // Where the memory comes from, in order:
 //   1. a chunk (256 KB, or more) already in use that has room and is in reach;
@@ -102,6 +105,9 @@ public:
     void boot();
     // `n` bytes (rounded up to 16) within `reach` of `target`, or 0. Never freed.
     uintptr_t alloc(uintptr_t target, size_t n);
+    // The same, but within `reach` of every address from `lo` to `hi` too when there is such a place. When there is none, what
+    // alloc(target, n) gives: the caller checks each offset it writes, as after alloc.
+    uintptr_t alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n);
     // Memory of Kiln's own that alloc may hand out (a clone's spare room).
     void add(uintptr_t base, size_t size);
     std::string report() const;
@@ -140,6 +146,7 @@ private:
         Scan scan;
         bool reported = false;
     };
+    uintptr_t alloc_within(uintptr_t target, uintptr_t reach, size_t n, bool first_try);
     uintptr_t take(Chunk& c, size_t n);
     uintptr_t large_reserve_of(uintptr_t arena_size) const;
     bool from_arena(uintptr_t target, size_t n, uintptr_t window, bool allow_reserved, uintptr_t* at, uintptr_t* size, bool* commit_failed);

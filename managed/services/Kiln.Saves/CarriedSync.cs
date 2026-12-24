@@ -144,10 +144,7 @@ internal static class CarriedSync
     /// <summary>Steps a visit waits for the player's offer, and for the world's join pass of the character and its progress
     /// decision after it: the window of player storage's offer (<see cref="StorageOfferWindow"/>, 15 seconds), timed by
     /// the same class.</summary>
-    internal const int OfferSteps = (int)(StorageOfferWindow.TimeoutSteps / WindowPerStep);
-
-    /// <summary>What <see cref="StorageOfferWindow"/> counts in one step: its 25 a second.</summary>
-    internal const ulong WindowPerStep = 25;
+    internal const int OfferSteps = 15;
 
     /// <summary>A hello without an offer goes again every so many steps while the window is open: longer than kiln.net lets a
     /// message wait (2 s), so there is never more than one of a visit's in its queue.</summary>
@@ -176,7 +173,7 @@ internal static class CarriedSync
     {
         /// <summary>The offer's window from the visit's start, and after the offer the window of the join pass and the
         /// visit's progress decision (both <see cref="StorageOfferWindow"/>, on the steps' clock).</summary>
-        public readonly StorageOfferWindow Window = new(step * WindowPerStep);
+        public readonly StorageOfferWindow Window = new(TimeSpan.FromSeconds(step));
         public StorageOfferWindow? Settling;
 
         public readonly CharacterKey Key = p.Key;
@@ -475,7 +472,7 @@ internal static class CarriedSync
         }
         if (v.OfferCame)
         {
-            v.Settling ??= new StorageOfferWindow(v.OfferAt * WindowPerStep);
+            v.Settling ??= new StorageOfferWindow(TimeSpan.FromSeconds(v.OfferAt));
             var matched = SavesRuntime.Store.Instances.JoinMatched(v.Key, v.Entity, v.Stamp);
             // a mod may refuse the visit's progress import (CharacterImportingEvent): its carried values wait for that answer
             var progress = CharacterSync.ProgressGate(v.Entity, v.Key, out _);
@@ -493,14 +490,14 @@ internal static class CarriedSync
                 finally { instances.EndPass(); }
                 return;
             }
-            if (v.Settling.Poll(_steps * WindowPerStep, vanilla: false))
+            if (v.Settling.Poll(TimeSpan.FromSeconds(_steps), vanilla: false))
                 Decide(v, CarriedVerdict.Missing, (matched
                         ? "the player's progress offer did not come in time (a mod may refuse the visit's import)"
                         : "the world's own records of the character were not matched to its items in time") +
                     ": the player's copy is not taken and stays as it is", participates: false, timedOut: true);
             return;
         }
-        if (v.Window.Poll(_steps * WindowPerStep, vanilla: false))
+        if (v.Window.Poll(TimeSpan.FromSeconds(_steps), vanilla: false))
             Decide(v, CarriedVerdict.Missing, $"no answer from the player's Kiln within {OfferSteps} seconds{(v.Hellos > 1 ? $" (asked {v.Hellos} times)" : "")}: " +
                                               "nothing is taken, nothing is sent this visit", participates: false, timedOut: true);
     }

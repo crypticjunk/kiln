@@ -38,6 +38,7 @@ void* near_alloc(uintptr_t, size_t n) {
     test_near_used += (n + 15) & ~size_t(15);
     return p;
 }
+void* near_alloc_between(uintptr_t target, uintptr_t, uintptr_t, size_t n) { return near_alloc(target, n); }
 const KilnAssetsApi* test_assets = nullptr;  // null: no assets service (every test but served_impact_programs)
 const KilnAssetsApi* assets_api() { return test_assets; }
 // The fields a case gives the item schema (perk_references); empty: none, as the other cases expect.

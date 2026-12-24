@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 
 from cook import pool  # tools/modelcook
+from cook.gltf import external_buffers
 from kfc import anim
 from kfc.adding import sum  # match Python 3.14 float rounding across 3.10+
 from kfc.archive import ResourceKey
@@ -160,6 +161,8 @@ def sources_of(doc, base):
         for k in ("gltf", "raw"):
             if k in st:
                 out.append(str(st[k]))
+        if "gltf" in st:  # and the .bin files its buffers are in
+            out += external_buffers(base, str(st["gltf"]))
     return sorted(set(out))
 
 
@@ -198,8 +201,8 @@ def needs_cook(path):
     had = r.get("sources", {})
     if not isinstance(had, dict):
         return True
-    # a file a cook reads now that the last one did not: a new blocks/*.json. Not the material blocks modelcook made after that cook's steps, but
-    # for an NPC body, whose rows count them (animcook.py cooks those again in the same run)
+    # a file a cook reads now that the last one did not: a new blocks/*.json, a glTF's .bin. Not the material blocks modelcook made after that
+    # cook's steps, but for an NPC body, whose rows count them (animcook.py cooks those again in the same run)
     had_norm = {k.replace("\\", "/"): h for k, h in had.items()}
     if any(s.replace("\\", "/") not in had_norm and (bodies or not _only_materials(p.parent / s)) for s in sources_of(doc, p.parent)):
         return True

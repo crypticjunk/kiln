@@ -11,6 +11,7 @@ merged copies stay in DIR). --game: the installed game, for the real clips' fact
 facts come from the graph's own clip nodes, as game_playergraph_check.py does.
 """
 import argparse
+import hashlib
 import json
 import random
 import struct
@@ -443,6 +444,40 @@ def timed(out):
         f["name"] += "Renamed"
     tdb = TypeDb(dump)
     m("rule14 renamed parameterHash", dict(both, throw=dict(SWAY, loop=False), sway=SWAY), types=tdb, types_name=out.types("renamed-parameter", tdb))
+
+
+def room(out):
+    """Rule 8 past one level of nested machines, and what a graph can hold. Synth(26)'s hammer machine has 6 free global transitions."""
+    s = TP.Synth(26)
+    raw = s.raw()
+    out.cases["codec"].append({"name": "synthetic, 26 hammer states", "graph": out.graph("synth26", raw)})
+    F = base_facts(s)
+
+    def fill(n, prefix="s"):
+        return {f"{prefix}{i:04d}": {"clip": "x", "like": f"Attack_Hammer_{i % 26:02d}"} for i in range(n)}
+
+    def case(name, mods, raw=raw, graph="synth26"):
+        merge_case(out, name, graph, raw, mods, F)
+    case("rule8 second level: 204 fit one level", [mod_input(fill(204))])
+    case("rule8 second level: 205", [mod_input(fill(205))])
+    a, b = fill(269, "a"), fill(211, "b")
+    case("rule8 second level: 480 of two mods", [mod_input(a, "alpha"), mod_input(b, "beta")])
+    case("rule8 second level: the other order", [mod_input(dict(reversed(list(b.items()))), "beta"), mod_input(dict(reversed(list(a.items()))), "alpha")])
+    case("rule8 second level: full", [mod_input(fill(6 * 34 * 34 + 2))])
+    for name, counted, n in (("7 nested and their outer", 247, 480), ("one level holds more", 249, 480), ("no machine left, straight in", 255, 7)):
+        case(f"rule8 counted: {name}", [mod_input(fill(n))], TP.padded(raw, counted=counted), f"synth26-counted{counted}")
+    case("rule8 numbered: 30 nodes left", [mod_input(fill(40))], TP.padded(raw, total=PG.MAX_NODES - 30), "synth26-numbered")
+
+
+def unchanged(out):
+    """A graph that fits one level of nested machines is byte for byte what 0.2.0-dev.33.30 made of it. bytes_33_30.json: per merge case that
+    version had, sha256 (16 hex digits) of the graph it wrote, null for none. Its one case that did not fit ("rule8 full") is not in it."""
+    want = json.loads((HERE / "bytes_33_30.json").read_text())
+    got = {c["name"]: None if c["bin"] is None else hashlib.sha256((out.dir / c["bin"]).read_bytes()).hexdigest()[:16] for c in out.cases["merge"]}
+    bad = sorted(n for n, h in want.items() if got.get(n, "gone") != h)
+    if bad:
+        raise SystemExit("FAIL bytes of 0.2.0-dev.33.30 changed: " + ", ".join(bad))
+    print(f"PASS {len(want)} merge cases byte for byte as 0.2.0-dev.33.30 wrote them")
 
 
 def timed_definitions(p):
@@ -886,6 +921,10 @@ def game(out, graph_path, game_dir):
             ("groups 1 and 2, two mods, the other order", [mod_input({n: both[n] for n in names[1::2]}, "pa-right"), mod_input({n: both[n] for n in names[::2]}, "pa-left")]),
             ("thirty beside a hammer state", [mod_input({f"h{i:02d}": {"clip": hn.clip["animation"], "like": hammer} for i in range(30)}, "pa-thirty")]),
             ("refusals", [mod_input(bad, "pa-bad")])]
+    main = [(name, nb) for name, _, m, nb in nbs if m["debugName"] == "SM_Main" and not nb.error]
+    for n in (480, 2000):  # rule 8's second level on the game's own SM_Main
+        many = {f"m{i:04d}": {"clip": main[i % len(main)][1].clip["animation"], "like": main[i % len(main)][0]} for i in range(n)}
+        scen.append((f"{n} states in SM_Main", [mod_input(many, "pa-many")]))
     for _, mods in scen:  # every GUID the merges ask about, so both sides see the same facts
         PG.merge(raw, types, [parse(m) for m in mods], lambda gd: seen[gd] if gd in seen else facts(gd))
     cases = []
@@ -913,6 +952,8 @@ def main():
     clip_facts_cases(out)
     out.cases["lookup"] = {"graph": out.graph("synth4", raw), "names": lookup_cases(raw)}
     fuzz(out, raw, facts)
+    room(out)
+    unchanged(out)
     if a.graph and Path(a.graph).is_file():
         game(out, a.graph, a.game)
         print(f"cases: the game's graph {a.graph}, facts from {out.cases['game']['facts_from']}")

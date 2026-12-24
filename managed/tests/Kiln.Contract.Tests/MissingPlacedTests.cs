@@ -1531,13 +1531,17 @@ public sealed unsafe class MissingPlacedTests : FakeTableTest
         _state = 2;
         Loaded(WorldA, 5);
         Run(120);
-        Assert.True(MissingContent.ForThisWorld(NewContent.Definitions().Single(d => d.Guid == Sword)));
+        Assert.True(Sent(Sword));
         Leave();
 
         Host(WorldB, 3);
-        var defs = NewContent.Definitions();
-        Assert.True(MissingContent.ForThisWorld(defs.Single(d => d.Guid == Gem)));
-        Assert.False(MissingContent.ForThisWorld(defs.Single(d => d.Guid == Sword)));
+        Assert.True(Sent(Gem));
+        Assert.False(Sent(Sword));
+        Leave();
+
+        Host(WorldA, 5);  // its own world again
+        Assert.True(Sent(Sword));
+        Assert.False(Sent(Gem));
     }
 
     [Fact]
@@ -1545,10 +1549,23 @@ public sealed unsafe class MissingPlacedTests : FakeTableTest
     {
         WorldWithItems(WorldA, 4, StarGem);
         StartClient();
+        Host(WorldA, 5);
+        Leave();
+
         Host(WorldB, 0);
-        var defs = NewContent.Definitions();
-        Assert.False(MissingContent.ForThisWorld(defs.Single(d => d.Guid == Gem)));
+        Assert.False(Sent(Gem));
+        Run(120);
+        Save();  // the first save gives the world its id and its record
+        Run(120);
+        Assert.False(Sent(Gem));
+        Leave();
+
+        Host(WorldA, 5);
+        Assert.True(Sent(Gem));
     }
+
+    /// <summary>A joined player is sent the item's definition.</summary>
+    private static bool Sent(Guid item) => MissingContent.ForThisWorld(NewContent.Definitions().Single(d => d.Guid == item));
 
     [Fact]
     public void An_item_that_gets_no_stand_in_counts_on_a_dedicated_server_too()

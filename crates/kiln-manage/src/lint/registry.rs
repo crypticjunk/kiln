@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 type Fields = HashMap<(String, String), Option<u8>>;
 struct Table {
     fields: Fields,
+    /// The registries whose entries have texts a "gameTexts" edit replaces (their schema's "entry"."texts").
     texts: BTreeSet<String>,
 }
 fn table() -> &'static Table {
@@ -200,7 +201,7 @@ pub(super) fn assumed(m: &LMod, mods: &[LMod]) -> Option<String> {
     None
 }
 
-/// The registries the field/texts table holds (tests: every shipped schema is one of them).
+/// The registries the field and texts tables hold (tests: every shipped schema is one of them).
 #[cfg(test)]
 pub(super) fn registries() -> std::collections::BTreeSet<String> {
     let t = table();
@@ -257,7 +258,7 @@ pub(super) fn clients(m: &LMod, mods: &[LMod]) -> Option<&'static str> {
                 } else if let Some(field) = edit.str_of("field") {
                     field_requirement(registry, field, declared_of(registry))?
                 } else if has_texts(registry) && (edit.get("name").is_some() || edit.get("description").is_some()) {
-                    1
+                    1  // new texts for the game's own entry show in a joined player's game only with Kiln
                 } else {
                     return None;
                 };

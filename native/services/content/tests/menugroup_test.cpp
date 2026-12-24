@@ -3,7 +3,8 @@
 // GUID>]", parse_menu_group) and "trackCrafted" (the game's "crafted once" completion query on the recipe's own id, crafted_query), on the host:
 // newcontent.cpp over the fakes of itemfind_test.cpp, with the game's reflection of keen::KnowledgeQueryData and its enums (client 26430625)
 // and an Alchemist menu for the registration order of new recipes (#356). Since 0.2.0-dev.33.23: kiln.craftmenu's tabs and
-// subcategories (cm_plan, cm_build, cm_tabs) in a menu laid out as the game's keen::FbUiCraftingRecipeCollection.
+// subcategories (cm_plan, cm_build, cm_tabs) in a menu laid out as the game's keen::FbUiCraftingRecipeCollection. Since 0.2.0-dev.33.31:
+// a workshop's recipe list a mod has made longer (recipe_list.h), through newcontent.cpp's list functions and its hidden recipes.
 #include <windows.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -40,6 +41,7 @@ inline long long _InterlockedOr64(volatile long long* p, long long v) {
 
 #include "../newcontent.cpp"
 #include "moved_lists.h"  // the recipe id list moved into near memory, noted for its header
+#include "near_real.h"
 
 // ============================================================================================= the fake game =====
 namespace fake {
@@ -118,6 +120,11 @@ int unchecked_patches = 0;       // raw links that wrote the lookup's detour the
 KilnHandle placer = 0;           // the checked placer's mid link on the lookup
 bool placer_revoked = false;
 std::vector<std::string> lines;     // kiln.log
+// recipe_lists(): RecipeFinishLoading's code, the recipe map's size, a world, and writes through the store
+uint8_t recipe_code[768];
+uint32_t recipe_rows = 0;
+uintptr_t active = 0;
+bool store_writes = false;
 KilnHandle next_handle = 1;
 
 constexpr uint32_t kKnown = 0x11112222;  // an item of the registry
@@ -188,6 +195,7 @@ KilnResult KILN_CALL symbol(KilnStr name, uintptr_t* out) {
     *out = n == "content/ItemRegistryFind"     ? reinterpret_cast<uintptr_t>(&entry)
            : n == "RegisterSingleton"          ? reinterpret_cast<uintptr_t>(&other_fn)
            : n == "content/ItemRegistryUpdate" ? reinterpret_cast<uintptr_t>(&other_fn2)
+           : n == "content/RecipeFinishLoading" ? reinterpret_cast<uintptr_t>(recipe_code)
                                                : 0;
     return *out ? KILN_OK : KILN_ERR_NOT_FOUND;
 }
@@ -220,6 +228,7 @@ KilnApi api = [] {
     a.log = &api_log;
     a.service = &service;
     a.symbol = &symbol;
+    a.owner_create = [](KilnStr) -> KilnOwner { return 9; };
     a.constant = &constant;
     a.side = &side;
     a.world = &world;
@@ -277,7 +286,9 @@ bool rd(uintptr_t p, void* out, size_t n) {
     std::memcpy(out, reinterpret_cast<const void*>(p), n);
     return true;
 }
+fake::RealNear* g_near_real = nullptr;  // set where a test is about where memory lands: the real allocator
 void* near_alloc(uintptr_t anchor, size_t n) {
+    if (g_near_real) return g_near_real->alloc(anchor, n);
     if (fake::cm_next) {
         uint8_t* p = fake::cm_arena + ((fake::cm_next - fake::cm_arena + 15) & ~size_t(15));
         if (n > sizeof fake::cm_arena - static_cast<size_t>(p - fake::cm_arena)) return nullptr;
@@ -296,6 +307,9 @@ void* near_alloc(uintptr_t anchor, size_t n) {
         return c.arena + at;
     }
     return std::calloc(1, n ? n : 1);
+}
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
 }
 size_t write_batch(std::vector<Write>& writes, uintptr_t*) {
     for (const Write& w : writes) std::memcpy(reinterpret_cast<void*>(w.addr), w.bytes, w.n);
@@ -332,7 +346,7 @@ const std::string& current_pack_dir() {
     static const std::string none;
     return none;
 }
-uintptr_t active_world() { return 0; }
+uintptr_t active_world() { return fake::active; }
 uint32_t active_kind() { return KILN_WORLD_CLIENT; }
 // Reached from newcontent.cpp's other paths (the clone builder, recipes, loot, the store); never called by these cases.
 DropLayout DL;
@@ -381,14 +395,21 @@ bool registry_live_prepare_entry_identities(const registry::json&, std::string*)
 bool registry_live_initialize_entry(uint32_t, const Entry&, const std::string&, const registry::json&, std::string*, const Schema*) {
     return true;
 }
-uint32_t map_count(uintptr_t) { return 0; }
+uint32_t map_count(uintptr_t) { return fake::recipe_rows; }
 bool map_read(uintptr_t, std::vector<uint32_t>*, std::vector<uint64_t>*) { return false; }
 std::string near_alloc_report() { return "-"; }
 std::string read_blob_string(uintptr_t) { return ""; }
 uint64_t next_code_seq() { return 1; }
-bool store_put(KilnOwner, uint64_t, uint32_t, uint32_t, int32_t, int32_t, uintptr_t, uint8_t, const uint8_t*, const std::string&) {
-    return false;
+bool store_put(KilnOwner, uint64_t, uint32_t, uint32_t, int32_t, int32_t, uintptr_t at, uint8_t n, const uint8_t* bytes, const std::string&) {
+    if (!fake::store_writes) return false;
+    std::memcpy(reinterpret_cast<void*>(at), bytes, n);
+    return true;
 }
+bool store_effective(uintptr_t at, uint8_t n, uint8_t* out) {
+    std::memcpy(out, reinterpret_cast<const void*>(at), n);
+    return true;
+}
+void set_owner_label(KilnOwner, const std::string&) {}
 bool store_drop(KilnOwner, uintptr_t) { return false; }
 bool store_original(uintptr_t, uint8_t, uint8_t*) { return false; }
 void store_originals(uintptr_t, size_t, uint8_t*) {}
@@ -1198,6 +1219,255 @@ void craft_tabs() {
     check(kc::cm_remove(bare) == KILN_OK, "Bare removed");
 }
 
+// The loader's two size instructions where the game's code has them (client build 27410447), with these numbers.
+void recipe_loader(uint32_t stride, uint32_t count, uint32_t max) {
+    uint8_t* code = fake::recipe_code;
+    std::memset(code, 0xCC, sizeof fake::recipe_code);
+    const uint8_t a[] = {0x49, 0x69, 0xD0, 0, 0, 0, 0, 0x41, 0x83, 0xE2, 0x3F};
+    const uint8_t b[] = {0x0F, 0xB7, 0x82, 0, 0, 0, 0, 0xB9, 0, 0, 0, 0, 0x66, 0x3B, 0xC1};
+    std::memcpy(code + 0x1b7, a, sizeof a);
+    std::memcpy(code + 0x1ba, &stride, 4);
+    std::memcpy(code + 0x208, b, sizeof b);
+    std::memcpy(code + 0x20b, &count, 4);
+    std::memcpy(code + 0x210, &max, 4);
+}
+
+// A game hash map's header at `at` (Engine's hm_* offsets) over `bits`, `keys` and `values`.
+void map_header(uint8_t* at, const uint64_t* bits, const uint32_t* keys, const void* values, uint64_t cap, uint32_t count) {
+    const uintptr_t b = reinterpret_cast<uintptr_t>(bits), k = reinterpret_cast<uintptr_t>(keys),
+                    v = reinterpret_cast<uintptr_t>(values);
+    std::memcpy(at + kc::E.hm_bits, &b, 8);
+    std::memcpy(at + kc::E.hm_cap, &cap, 8);
+    std::memcpy(at + kc::E.hm_keys, &k, 8);
+    std::memcpy(at + kc::E.hm_values, &v, 8);
+    std::memcpy(at + kc::E.hm_count, &count, 4);
+}
+
+// Since 0.2.0-dev.33.31: a mod may make the game's list of recipes per workshop longer by rewriting the numbers in
+// RecipeFinishLoading's code (recipe_list.h). kiln.content reads them there and writes into a list only when it checks out:
+// a made-up recipe registry with lists 1,024 long, one with 700 recipes.
+void recipe_lists() {
+    std::printf("== longer recipe lists\n");
+    struct Restore {  // the engine state as the other cases had it, on every way out
+        int64_t recipes = kc::E.recipes_map, resource = kc::E.recipes_resource;
+        int64_t map = kc::N.ws_map, stride = kc::N.ws_stride, count = kc::N.ws_count, max = kc::N.ws_max;
+        ~Restore() {
+            kc::E.recipes_map = recipes, kc::E.recipes_resource = resource;
+            kc::N.ws_map = map, kc::N.ws_stride = stride, kc::N.ws_count = count, kc::N.ws_max = max;
+            kc::g_ws[KILN_WORLD_CLIENT] = kc::WorldState{};
+            kc::g_visibility.store(std::make_shared<const kc::registry::Visibility>());
+            fake::recipe_rows = 0, fake::active = 0, fake::store_writes = false;
+        }
+    } restore;
+    using Sizes = kiln::recipe_list::Sizes;
+    const std::string unreadable_text = kiln::recipe_list::kUnreadable;
+    constexpr size_t kStride = 0x2008, kCount = 0x2000;
+    constexpr uint32_t kBig = 0x1000, kTwo = 0x2001, kThree = 0x3002, kFour = 0x4003, kNew = 0x5004, kMore = 0x6005;  // slots 0..5
+    static uint8_t memory[0x30000];  // recipe records from a 64 KiB boundary on: what a wrong count offset reads is known
+    uint8_t* const pool = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(memory) + 0xffff) & ~uintptr_t{0xffff});
+    std::vector<uint8_t> lists(8 * kStride);
+    uint64_t ws_bits[1] = {0x0F};
+    uint32_t ws_keys[8] = {kBig, kTwo, kThree, kFour};
+    std::vector<uint64_t> bits(16), values(1024);
+    std::vector<uint32_t> keys(1024);
+    uint32_t rows = 0;
+    const auto recipe = [&](uint32_t workshop) {  // a record of `workshop`'s, in the recipe map
+        uint8_t* at = pool + 0x1000 + rows * 0x40;
+        const uint32_t id = 0x900000 + rows++;
+        std::memcpy(at + kc::L.r_id, &id, 4);
+        std::memcpy(at + kc::L.r_wid, &workshop, 4);
+        uint32_t slot = id & 1023;
+        while ((bits[slot >> 6] >> (slot & 63)) & 1) slot = (slot + 1) & 1023;
+        bits[slot >> 6] |= 1ull << (slot & 63);
+        keys[slot] = id;
+        values[slot] = reinterpret_cast<uint64_t>(at);
+        return reinterpret_cast<uint64_t>(at);
+    };
+    const auto fill = [&](size_t slot, uint32_t workshop, uint16_t n) {
+        for (uint16_t i = 0; i < n; ++i) {
+            const uint64_t r = recipe(workshop);
+            std::memcpy(lists.data() + slot * kStride + i * 8, &r, 8);
+        }
+        std::memcpy(lists.data() + slot * kStride + kCount, &n, 2);
+    };
+    const auto entry = [&](size_t slot, size_t i) {
+        uint64_t r = 0;
+        std::memcpy(&r, lists.data() + slot * kStride + i * 8, 8);
+        return r;
+    };
+    const auto length = [&](size_t slot) {
+        uint16_t n = 0;
+        std::memcpy(&n, lists.data() + slot * kStride + kCount, 2);
+        return n;
+    };
+    fill(0, kBig, 700), fill(1, kTwo, 3), fill(2, kThree, 2), fill(3, kFour, 1);
+
+    static uint8_t reg[0x300];  // the recipe registry: the resource at +0x20, the recipe map at +0x100, the workshop map at +0x200
+    const uint64_t resource = 1;
+    std::memcpy(reg + 0x20, &resource, 8);
+    map_header(reg + 0x100, bits.data(), keys.data(), values.data(), 1024, rows);
+    map_header(reg + 0x200, ws_bits, ws_keys, lists.data(), 8, 4);
+    kc::E.recipes_resource = 0x20, kc::E.recipes_map = 0x100, kc::N.ws_map = 0x200;
+    kc::N.ws_stride = 0x1008, kc::N.ws_count = 0x1000, kc::N.ws_max = 0x200;  // the build record's
+    const uintptr_t first_list = reinterpret_cast<uintptr_t>(lists.data());
+
+    recipe_loader(0x2008, 0x2000, 0x400);
+    kc::WorldState& ws = kc::g_ws[KILN_WORLD_CLIENT];
+    ws = kc::WorldState{};
+    ws.world = 1, ws.rreg = reinterpret_cast<uintptr_t>(reg);
+    const Sizes sizes = kc::list_sizes(ws);
+    kc::list_sizes(ws);
+    size_t said = 0;
+    for (const auto& line : fake::lines)
+        said += line.find("the recipe list per workshop holds 1024 here instead of 512") != std::string::npos;
+    check(sizes == Sizes{0x2008, 0x2000, 0x400} && said == 1, "the running code's numbers, said once for the world");
+
+    bool unreadable = false;
+    check(kc::first_recipe_of(ws, kTwo, &unreadable) == entry(1, 0) && !unreadable, "a workshop's first recipe");
+    const uintptr_t two = kc::ws_array(ws.rreg, kTwo, sizes);
+    check(two == first_list + kStride, "the second list lies the longer stride on");
+    std::string why;
+    const uint64_t added = recipe(kTwo), first = entry(1, 0), second = entry(1, 1), third = entry(1, 2);
+    std::vector<uint8_t> want = lists;
+    std::memcpy(want.data() + kStride + 3 * 8, &added, 8);
+    want[kStride + kCount] = 4;
+    check(kc::ws_add(kc::ws_list(ws.rreg, kTwo, two, sizes), added, &why) == 1 && lists == want,
+          "add: appended, nothing else touched");
+    check(kc::ws_swap(kc::ws_list(ws.rreg, kTwo, two, sizes), second, 0, &why) && length(1) == 3 && entry(1, 0) == first &&
+              entry(1, 1) == third && entry(1, 2) == added && entry(1, 3) == 0,
+          "swap: taken out, the rest moved down");
+    const uintptr_t fresh = kc::ws_create(ws.rreg, kNew, sizes, &why);
+    check(fresh == first_list + 4 * kStride &&
+              kc::ws_add(kc::ws_list(ws.rreg, kNew, fresh, sizes), recipe(kNew), &why) == 1 && length(4) == 1,
+          "a new workshop's list, and a recipe in it: " + why);
+
+    // the hidden recipes: one past the 512th
+    fake::active = 1, fake::recipe_rows = rows, fake::store_writes = true;
+    const uint64_t kept = entry(0, 599), hidden_recipe = entry(0, 600), after_it = entry(0, 601);
+    uint32_t hidden_id = 0;
+    std::memcpy(&hidden_id, reinterpret_cast<const uint8_t*>(hidden_recipe) + kc::L.r_id, 4);
+    auto visibility = std::make_shared<kc::registry::Visibility>();
+    visibility->recipes = {hidden_id};
+    kc::g_visibility.store(visibility);
+    why.clear();
+    check(kc::nc_registry_apply_visibility(&why) && length(0) == 699 && entry(0, 599) == kept && entry(0, 600) == after_it &&
+              entry(0, 699) == 0,
+          "a recipe past the 512th is hidden: " + why);
+
+    // A mod whose numbers Kiln can't read: the record's numbers over the longer lists. Nothing is written.
+    std::memset(fake::recipe_code, 0xCC, sizeof fake::recipe_code);
+    ws = kc::WorldState{};
+    ws.world = 2, ws.rreg = reinterpret_cast<uintptr_t>(reg);
+    const Sizes record = kc::list_sizes(ws);
+    check(record == Sizes{0x1008, 0x1000, 0x200}, "no numbers in the code: the record's");
+    const std::vector<uint8_t> before = lists;
+    check(kc::first_recipe_of(ws, kBig, &unreadable) == 0 && unreadable, "no template out of a list that does not check out");
+    const uintptr_t big = kc::ws_array(ws.rreg, kBig, record);
+    why.clear();
+    check(kc::ws_add(kc::ws_list(ws.rreg, kBig, big, record), added, &why) == 0 && why == unreadable_text, "add refuses");
+    why.clear();
+    check(!kc::ws_swap(kc::ws_list(ws.rreg, kBig, big, record), after_it, 0, &why) && why == unreadable_text, "swap refuses");
+    why.clear();
+    check(kc::ws_create(ws.rreg, kMore, record, &why) == 0 && why == unreadable_text, "no new workshop's count is written");
+    why.clear();
+    check(!kc::nc_registry_apply_visibility(&why) && why == unreadable_text, "hiding refuses");
+    check(lists == before && ws_bits[0] == 0x1F && ws_keys[5] == 0, "not one byte of the lists or the map changed");
+
+    // The unmodified game: as before 0.2.0-dev.33.31, whatever the lists hold (one list, another workshop's recipe alone in it).
+    recipe_loader(0x1008, 0x1000, 0x200);
+    const uint8_t start[] = {0x40, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x83, 0x79, 0x20, 0x00, 0x48, 0x8B, 0xF9, 0x0F, 0x85};
+    std::memcpy(fake::recipe_code, start, sizeof start);
+    std::fill(lists.begin(), lists.end(), uint8_t{0});
+    const uint64_t foreign = recipe(kTwo);
+    std::memcpy(lists.data(), &foreign, 8);
+    lists[0x1000] = 1;
+    ws_bits[0] = 1;
+    map_header(reg + 0x200, ws_bits, ws_keys, lists.data(), 8, 1);
+    ws = kc::WorldState{};
+    ws.world = 3, ws.rreg = reinterpret_cast<uintptr_t>(reg);
+    const Sizes stock = kc::list_sizes(ws);
+    unreadable = false, why.clear();
+    check(stock.untouched && kc::first_recipe_of(ws, kBig, &unreadable) == foreign && !unreadable,
+          "the unmodified game: a list's first recipe, whosever it is");
+    const uint64_t own = recipe(kBig);
+    check(kc::ws_add(kc::ws_list(ws.rreg, kBig, first_list, stock), own, &why) == 1 && entry(0, 1) == own && lists[0x1000] == 2,
+          "the unmodified game: add is not checked");
+    const uintptr_t made = kc::ws_create(ws.rreg, kMore, stock, &why);
+    check(made == first_list + 5 * 0x1008 && why.empty() && ws_bits[0] == 0x21 && ws_keys[5] == kMore,
+          "the unmodified game: nor is a new workshop's list");
+}
+
+// Kiln's pieces can lie 3.5 GB apart (near_real.h: the real near allocator): the tabs' rows, their subcategory rows and the
+// recipe lists are placed where each reaches the others and the game's lists.
+void craft_tabs_far_apart() {
+    std::printf("== crafting menu: Kiln's pieces 3.5 GB apart\n");
+    fake::RealNear real;
+    const uintptr_t t = fake::kGameData, below = t - fake::kBelow;
+    // below the menu (the nearer piece): room for the two tab rows and nothing more; above it and further down: room
+    if (!real.map(t, 1 << 17) || !real.map_piece(t + fake::kAbove, 1 << 16) || !real.map(below, 1 << 16) ||
+        !real.map_piece(t - 0x78000000, 1 << 16))
+        return;
+    real.piece(below, 2 * 0x38);
+    auto& c = *new (reinterpret_cast<void*>(t)) fake::Craft{};
+    constexpr uint32_t kAlch = 0xc86873f9;
+    c.workshops.point_to(c.ws, 2);
+    c.trees.point_to(c.tree, 2);
+    c.tree[0].point_to(&c.tabs[0], 1);
+    c.tree[1].point_to(&c.tabs[1], 2);
+    c.tabs[0].sets.point_to(&c.sets[0], 1);
+    c.tabs[1].sets.point_to(&c.sets[1], 2);
+    c.tabs[2].sets.point_to(&c.sets[3], 1);
+    for (int i = 0; i < 4; ++i) c.sets[i].entries.point_to(&c.entries[i], 1);
+    const uintptr_t cfg = t;
+    uintptr_t app = reinterpret_cast<uintptr_t>(&cfg);
+    struct Restore {
+        uintptr_t was_ui_app = kc::N.ui_app;
+        bool was_menu = kc::N.menu;
+        ~Restore() {
+            kc::N.ui_app = was_ui_app, kc::N.menu = was_menu;
+            kc::g_cm_adds.clear(), kc::g_cm_trees.clear(), kc::g_cm_recipes.clear(), kc::g_cm_headers.clear(), kc::g_cm_groups.clear();
+        }
+    } restore;
+    kc::N.ui_app = reinterpret_cast<uintptr_t>(&app);
+    kc::N.menu = true;
+    kc::cm_layout();
+    const uint32_t recipe = 42;
+    KilnHandle h = 0;
+    kc::g_near_real = &real;
+    const bool added = kc::cm_set_add(7, kAlch, 0, KilnStr{"Far", 3}, &recipe, 1, &h) == KILN_OK;
+    kc::cm_sync(static_cast<int32_t>(kAlch));
+    kc::g_near_real = nullptr;
+    const auto groups = kc::blob_at(reinterpret_cast<uintptr_t>(&c.tree[1]));
+    const auto sets = kc::blob_at(groups.data + 0x30);
+    uint32_t got = 0, kept = 0;
+    if (sets.count == 3) {
+        const auto mine = kc::blob_at(sets.data + 2 * 0x28ull + 0x20), games = kc::blob_at(sets.data + 0x20);
+        if (mine.count == 1) std::memcpy(&got, reinterpret_cast<const void*>(mine.data), 4);
+        if (games.count == 1) std::memcpy(&kept, reinterpret_cast<const void*>(games.data), 4);
+    }
+    check(added && groups.data != reinterpret_cast<uintptr_t>(&c.tabs[1]) && got == recipe && kept == c.entries[1],
+          "a heading is shown with its recipe, the game's list beside it, though Kiln's pieces lie 3.5 GB apart");
+}
+
+// The stations' trees are built through OwnIo: their rows point at each other too.
+void own_trees_far_apart() {
+    std::printf("== stations' menus: Kiln's pieces 3.5 GB apart\n");
+    fake::RealNear real;
+    const uintptr_t t = fake::kGameData, below = t - fake::kBelow;
+    if (!real.map_piece(t + fake::kAbove, 1 << 16) || !real.map(below, 1 << 16) || !real.map_piece(t - 0x78000000, 1 << 16))
+        return;
+    real.piece(below, 2 * 0x38);
+    kc::g_own_near = {};
+    kc::OwnIo io;
+    kc::g_near_real = &real;
+    const void* rows = io.alloc(t, 2 * 0x38);  // t: the collection
+    const void* lists = io.alloc(t, 64);
+    kc::g_near_real = nullptr;
+    kc::g_own_near = {};
+    check(rows && lists && fake::rel32_holds(reinterpret_cast<uintptr_t>(rows), reinterpret_cast<uintptr_t>(lists)),
+          "a tree's rows reach each other");
+}
+
 }  // namespace
 
 int main() {
@@ -1209,6 +1479,9 @@ int main() {
     menu_order();
     craft_menu_tree();
     craft_tabs();
+    recipe_lists();
+    craft_tabs_far_apart();
+    own_trees_far_apart();
     std::printf(failures ? "menugroup-test: %d FAILED\n" : "menugroup-test: all passed\n", failures);
     return failures ? 1 : 0;
 }

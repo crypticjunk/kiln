@@ -741,8 +741,17 @@ int main() {
         check(kiln::rules::scale_terrain_damage(60.0f, 1000.0f, &clamped) == 60000.0f && !clamped &&
                   kiln::rules::scale_terrain_damage(60.0f, 0.0f, &clamped) == 0.0f && !clamped,
               "scale_terrain_damage preserves normal and zero multipliers");
+        // kiln.rules keeps the largest float as it is: Kiln.Rules sends it for a factor past the float range
+        KilnRulesPlayer big = kDefault, kept = kDefault;
+        big.build_cost = big.build_refund = big.dig_damage = std::numeric_limits<float>::max();
+        Slot slot;
+        store(slot, &big);
+        load(slot, &kept);
+        check(kept.build_cost == std::numeric_limits<float>::max() && kept.dig_damage == std::numeric_limits<float>::max() &&
+                  kept.build_refund == std::numeric_limits<float>::max(),
+              "the store keeps the largest float a factor can be");
+        store(slot, nullptr);
     }
-
     std::printf("rules guards: %d failure(s)\n", failures);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

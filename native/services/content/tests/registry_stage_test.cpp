@@ -758,9 +758,8 @@ void lore_stage(const std::string& dir) {
     const auto a = run("server", "both"), b = run("client", "both");
     check(a == b && a.is_object() && a.at("fields").contains("lore.game_texts"), "client and server compare the same lore inputs: " + a.dump() + b.dump());
     run("server", "server");
-
-    // Plain-string ("*") override clears earlier languages in bootSync values/fields too,
-    // and live lore changes published after GameStart stay in registry.json instead of being wiped by apply_game_texts.
+    // A plain string ("*") takes every earlier language over in bootSync too, and lore texts changed after the start stay
+    // in registry.json (the start's decisions on the other registries' texts would wipe them).
     auto boot_override = [&](const std::string& extra_lang) {
         TreeView view = world();
         view.add("keen::JournalRegistryResource", g(911),
@@ -792,21 +791,23 @@ void lore_stage(const std::string& dir) {
         runner.run({});
         runner.finish({});
         const auto start_report = json::parse(files.report);
-        // Live lore publish updates gameTexts in registry.json (reverted clears it again).
-        if (extra_lang == "de" && live.report && live.result) {
-            Result with_live = *live.result;
-            auto& gt = with_live.game_texts[{"lore", "game:lore_1a2b3c4d"}];
-            gt.texts["description"]["*"] = "Live body";
-            gt.by["description"]["*"] = "live_mod";
-            gt.mods.push_back("live_mod");
-            live.report(std::move(with_live), true);
-            const auto updated = json::parse(files.report);
-            check(updated.contains("gameTexts") && updated["gameTexts"].dump().find("Live body") != std::string::npos,
-                  "live lore changes stay in registry.json: " + updated.value("gameTexts", json()).dump());
-            live.report(Result(*live.result), false);
-            const auto reverted = json::parse(files.report);
-            check(reverted.contains("gameTexts") && reverted["gameTexts"].dump().find("Live body") == std::string::npos,
-                  "reverted live lore changes leave registry.json: " + reverted.value("gameTexts", json()).dump());
+        if (extra_lang == "de") {
+            check(live.report && live.result, "the lore edit hands off a live report");
+            if (live.report && live.result) {
+                Result with_live = *live.result;
+                auto& gt = with_live.game_texts[{"lore", "game:lore_1a2b3c4d"}];
+                gt.texts["description"]["*"] = "Live body";
+                gt.by["description"]["*"] = "live_mod";
+                gt.mods.push_back("live_mod");
+                live.report(std::move(with_live), true);
+                const auto updated = json::parse(files.report);
+                check(updated.contains("gameTexts") && updated["gameTexts"].dump().find("Live body") != std::string::npos,
+                      "live lore changes stay in registry.json: " + updated.value("gameTexts", json()).dump());
+                live.report(Result(*live.result), false);
+                const auto reverted = json::parse(files.report);
+                check(reverted.contains("gameTexts") && reverted["gameTexts"].dump().find("Live body") == std::string::npos,
+                      "reverted live lore changes leave registry.json: " + reverted.value("gameTexts", json()).dump());
+            }
         }
         return start_report.at("bootSync");
     };
