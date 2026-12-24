@@ -3008,6 +3008,8 @@ export interface FoundMod {
   /** (0.2.0-dev.33.12, kiln#317) A found Kiln mod's validated `settingsFor`, read as the Library reads its own copies;
    *  absent when it declares none (or one the Library ignores). The mod list pairs it only when unambiguous. */
   settingsFor?: SettingsFor;
+  /** It changes the game outside Kiln (as LibraryVersion.outside): the name its warning says. A warning only. */
+  outside?: string;
 }
 export interface OwnLoader { engine: string; name: string; kinds: ModKind[]; file: string }
 export interface FoundReport {

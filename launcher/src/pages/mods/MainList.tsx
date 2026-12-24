@@ -16,7 +16,7 @@ import { ShroudlinkNotice } from "../../components/ShroudlinkNotice";
 import { AcknowledgedClashesModal, ForeignClashNotice, useForeignClashes } from "../../components/ForeignClashNotice";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { ArrowUp, Check, MoreHorizontal, Plus, RefreshCw, Search, Settings as SettingsIcon, SlidersHorizontal, X } from "lucide-react";
+import { ArrowUp, Check, MoreHorizontal, Plus, RefreshCw, Search, Settings as SettingsIcon, SlidersHorizontal, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
@@ -1173,8 +1173,11 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
                 </button>
               )}
               {r.outside && (
-                <button type="button" className="k-mod-companion-pill tone-warn" data-testid="mod-outside" title={r.outside.title} onClick={() => openDetails(r.key)}>
-                  {r.outside.text}
+                // only its icon where the row has no room for the words beside the version (base.css)
+                <button type="button" className="k-mod-companion-pill tone-warn k-mod-outside" data-testid="mod-outside" aria-label={r.outside.text}
+                  title={`${r.outside.text}. ${r.outside.title ?? ""}`} onClick={() => openDetails(r.key)}>
+                  <TriangleAlert size={13} aria-hidden />
+                  <span>{r.outside.text}</span>
                 </button>
               )}
               {r.note && <span className={`k-tone-${r.note.tone}`} title={r.note.title}>{r.note.text}</span>}
