@@ -8,6 +8,7 @@
 // multi-threaded workers racing with server observer refreshes.
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -107,7 +108,7 @@ void vanilla_relevance(const FakeTrack& trk, FakeMasks& masks, const int32_t pos
         std::memcpy(masks.bytes, &zero, 2);
         return;
     }
-    const float base_r = (flags & 2u) ? 200.0f : 100.0f;
+    const float base_r = (flags & 4u) ? 200.0f : 100.0f;
     const uint16_t prev = masks.cur_inv();
     apply_custom_range(prev, masks.bytes, 0, pos, obs.bytes, l, base_r);
 }
@@ -120,31 +121,48 @@ struct SimulatedPipeline {
     EntitySnapshot snap;
     bool hooked = false;
     bool faulted = false;
+    bool hook_install_fails = false;
     std::atomic<uint64_t> scalar_hits{0};
     std::atomic<uint64_t> avx2_hits{0};
 
+    bool ensure_hooked() {
+        if (hooked) return !faulted;
+        if (faulted) return false;
+        if (hook_install_fails) {
+            faulted = true;
+            return false;
+        }
+        hooked = true;
+        return true;
+    }
     KilnResult set_template(KilnOwner owner, const uint8_t guid[16], float range_m, bool* warn = nullptr) {
-        if (faulted) return KILN_ERR_UNAVAILABLE;
+        if (range_m > 0.0f && (faulted || !ensure_hooked())) return KILN_ERR_UNAVAILABLE;
         bool need_hook = false;
         const KilnResult rc = rules.set_template(owner, guid, range_m, warn, &need_hook);
-        if (rc == KILN_OK && need_hook && !hooked) hooked = true;
+        if (rc == KILN_OK && !need_hook) snap.clear();
         return rc;
     }
     KilnResult set_registry(const uint8_t guid[16], float range_m, KilnOwner owner, bool* warn = nullptr) {
-        if (faulted) return KILN_ERR_UNAVAILABLE;
+        if (range_m > 0.0f && (faulted || !ensure_hooked())) return KILN_ERR_UNAVAILABLE;
         bool need_hook = false;
         const KilnResult rc = rules.set_registry(guid, range_m, owner, warn, &need_hook);
-        if (rc == KILN_OK && need_hook && !hooked) hooked = true;
+        if (rc == KILN_OK && !need_hook) snap.clear();
         return rc;
     }
     void run_path(bool avx2, const FakeTrack& trk, FakeMasks& masks, const int32_t pos[3], const FakeObservers& obs) {
-        const uint16_t prev_cur = masks.cur_inv();  // Before hook
-        vanilla_relevance(trk, masks, pos, obs, l);  // Original engine function
-        if (!hooked || faulted) return;              // Lazy / fail-closed
-        uint32_t eid = 0;
-        std::memcpy(&eid, trk.bytes, 4);
+        uint16_t prev_cur = 0xffffu;
         float range = 0.0f;
-        if (!snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), eid, &range)) return;
+        bool matched = false;
+        if (hooked && !faulted && snap.active_entities() != 0) {
+            uint32_t eid = 0;
+            std::memcpy(&eid, trk.bytes, 4);
+            if (snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), eid, &range)) {
+                prev_cur = masks.cur_inv();  // Before hook reads RelMasks only on snapshot hit
+                matched = true;
+            }
+        }
+        vanilla_relevance(trk, masks, pos, obs, l);  // Original engine function
+        if (!matched || faulted) return;             // 1 TLS bool check for non-custom entities
         if (apply_custom_range(prev_cur, masks.bytes, trk.bytes[l.track_flags], pos, obs.bytes, l, range)) {
             if (avx2)
                 avx2_hits.fetch_add(1, std::memory_order_relaxed);
@@ -360,7 +378,7 @@ void test_adaptive_factor_hot_point_and_multi_player() {
     world.sync_snapshot(p, obs);
 
     FakeTrack trk;
-    trk.set(2002, 2 /* farCulling */, l);
+    trk.set(2002, 4 /* farCulling bit 2 */, l);
     FakeMasks m;
     m.set(0xffffu, 0x5555u, l);
     int32_t pos[3] = {250, 100, 0};
@@ -475,7 +493,7 @@ void test_layers_unload_hotreload_registry_large_and_readback() {
     obs.set_entry(0, 0, -2000000000, -2000000000, -2000000000, -2000000000, 1.0f, l);
     world.sync_snapshot(p, obs);
     FakeTrack trk;
-    trk.set(77, 2, l);
+    trk.set(77, 4 /* farCulling bit 2 */, l);
     FakeMasks m;
     m.set(0xffffu, 0, l);
     int32_t extreme_pos[3] = {2000000000, 0, 2000000000};
@@ -582,6 +600,203 @@ void test_concurrent_workers_tsan() {
     assert(p.scalar_hits.load() > 0 && p.avx2_hits.load() > 0);
 }
 
+void test_concurrent_writers_and_readers_tsan() {
+    std::printf("-- test_concurrent_writers_and_readers_tsan\n");
+    EntitySnapshot snap;
+    const uintptr_t obs = 0x12340000ull;
+    std::vector<EntityRange> items;
+    for (uint32_t i = 1; i <= 16; ++i) items.push_back(EntityRange{1000u + i, 350.0f});
+    assert(snap.publish(obs, items.data(), items.size()));
+
+    std::atomic<bool> stop{false};
+    // Concurrent writer (simulates on_owner_retiring / trip_fault calling clear() while ObserverList publishes).
+    std::thread cleaner([&] {
+        while (!stop.load(std::memory_order_acquire)) snap.clear();
+    });
+    std::vector<std::thread> readers;
+    for (int t = 0; t < 4; ++t) {
+        readers.emplace_back([&, t] {
+            uint32_t i = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                float r = 0.0f;
+                const uint32_t eid = (i & 3u) == 0 ? (1001u + ((i + static_cast<uint32_t>(t)) & 15u)) : (50000u + i);
+                if (snap.lookup(obs, eid, &r)) assert(r == 350.0f);
+                ++i;
+            }
+        });
+    }
+    for (int step = 0; step < 400; ++step) {
+        snap.publish(obs, items.data(), items.size());
+    }
+    stop.store(true, std::memory_order_release);
+    cleaner.join();
+    for (auto& r : readers) r.join();
+}
+
+void test_player_join_leave_over16_destroyed_and_partial_hook_fail() {
+    std::printf("-- test_player_join_leave_over16_destroyed_and_partial_hook_fail\n");
+    const Layout l = make_layout();
+    SimulatedPipeline p{l};
+    const Guid g = make_guid(12);
+    FakeWorld world(l);
+    const uintptr_t ti = world.add_template(0, g, false, false);
+    world.put_entity(0, 9001, ti);
+    assert(p.set_template(5, g.data(), 300.0f) == KILN_OK);
+
+    // 1. Player join in the middle (inside enter, in deadband, outside leave) and player leave: scalar == AVX2!
+    FakeTrack trk;
+    trk.set(9001, 0, l);
+    int32_t pos[3] = {299, 0, 0};  // in deadband (298..302) for a player at (0, 0)
+    for (bool avx2 : {false, true}) {
+        FakeObservers obs;
+        obs.clear();
+        obs.set_count(1, l);
+        obs.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+        world.sync_snapshot(p, obs);
+
+        // Slot 0 already saw entity (bit 0 = 0); slot 3 has NOT joined yet (bit 3 = 1).
+        FakeMasks m;
+        m.set(static_cast<uint16_t>(0xffffu & ~(1u << 0)), 0x3333u, l);
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & (1u << 0)) == 0 && "slot 0 stays relevant in deadband");
+        assert((m.cur_inv() & (1u << 3)) != 0 && "absent slot 3 stays not relevant");
+
+        // Slot 3 joins in deadband (d=299): must stay NOT relevant (prior bit 3 was 1).
+        obs.set_count(2, l);
+        obs.set_entry(1, 3, 0, 0, 0, 0, 1.0f, l);
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & (1u << 0)) == 0 && "slot 0 stays relevant");
+        assert((m.cur_inv() & (1u << 3)) != 0 && "newly joined slot 3 in deadband stays not relevant");
+
+        // Slot 3 moves to (10, 0) -> d=289 <= 298 -> enters!
+        obs.set_entry(1, 3, 10, 0, 10, 0, 1.0f, l);
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & (1u << 3)) == 0 && "slot 3 enters at 289 m");
+
+        // Slot 0 leaves (engine sets bit 0 = 1 and drops slot 0 from Observers).
+        obs.set_count(1, l);
+        obs.set_entry(0, 3, 10, 0, 10, 0, 1.0f, l);
+        m.set(static_cast<uint16_t>(m.cur_inv() | (1u << 0)), 0x3333u, l);
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & (1u << 0)) != 0 && "departed slot 0 remains not relevant");
+        assert((m.cur_inv() & (1u << 3)) == 0 && "remaining slot 3 stays relevant");
+        assert(m.pred_inv(l) == 0x3333u);
+    }
+
+    // 2. More than 16 observers (raw_count = 20 and 255, plus out-of-range slot = 16, 255): clamped safely, no OOB!
+    {
+        FakeObservers obs_big;
+        obs_big.clear();
+        obs_big.set_count(255, l);  // > kMaxObservers (16)
+        for (uint8_t i = 0; i < 16; ++i) {
+            const uint8_t slot = (i == 15) ? 20 : i;  // slot 20 >= 16 must be ignored safely
+            obs_big.set_entry(i, slot, i * 25, 0, i * 25, 0, 1.0f, l);
+        }
+        world.sync_snapshot(p, obs_big);
+        FakeMasks m_sc, m_av;
+        m_sc.set(0xffffu, 0x1111u, l);
+        m_av.set(0xffffu, 0x1111u, l);
+        int32_t pos_mid[3] = {500, 0, 0};
+        p.run_path(false, trk, m_sc, pos_mid, obs_big);
+        p.run_path(true, trk, m_av, pos_mid, obs_big);
+        assert(m_sc.cur_inv() == m_av.cur_inv() && "scalar and AVX2 must match with >16 observers");
+        assert((m_sc.cur_inv() & (1u << 0)) != 0);   // slot 0 at x=0 -> d=500 -> not relevant
+        assert((m_sc.cur_inv() & (1u << 14)) == 0);  // slot 14 at x=350 -> d=150 <= 298 -> relevant
+        assert((m_sc.cur_inv() & (1u << 15)) != 0);  // slot 15 absent (entry 15 had invalid slot 20)
+    }
+
+    // 3. Entity destroyed while its row is read (null val / mismatched rec_id / removed from map).
+    {
+        world.put_entity(1, 9002, ti);
+        // Corrupt rec_id on slot 1 (simulates stale/recycled record while walking)
+        const uint32_t wrong_id = 7777;
+        std::memcpy(world.recs[1].bytes + l.entity_id, &wrong_id, 4);
+        std::vector<ResolvedTemplate> targets{{ti, 300.0f}};
+        std::vector<EntityRange> matched;
+        assert(collect_entities_for_templates(reinterpret_cast<uintptr_t>(world.storage), l, targets.data(), targets.size(),
+                                              matched));
+        assert(matched.size() == 1 && matched[0].entity_id == 9001);
+        // find_entity_template on stale rec_id returns false cleanly.
+        bool found = false;
+        uintptr_t out_ti = 0;
+        assert(!find_entity_template(reinterpret_cast<uintptr_t>(world.storage), l, 9002, &found, &out_ti));
+        // Remove entity 9001 -> snapshot empties cleanly.
+        world.remove_entity(0);
+        world.remove_entity(1);
+        FakeObservers obs;
+        obs.clear();
+        obs.set_count(1, l);
+        world.sync_snapshot(p, obs);
+        assert(p.snap.active_entities() == 0);
+    }
+
+    // 4. Going quiet when last range is removed, and partial hook install failure preserving prior state.
+    {
+        assert(p.set_template(5, g.data(), 0.0f) == KILN_OK);
+        assert(p.rules.active_count() == 0 && p.snap.active_entities() == 0);
+
+        SimulatedPipeline fail_p{l};
+        fail_p.hook_install_fails = true;
+        // Pre-existing registry 0 override (does not need hooks).
+        assert(fail_p.set_registry(g.data(), 0.0f, 1) == KILN_OK);
+        bool warned = false;
+        assert(fail_p.set_registry(g.data(), 600.0f, 2, &warned) == KILN_ERR_UNAVAILABLE);
+        assert(!fail_p.hooked && fail_p.faulted);
+        assert(!warned && "failed hook install must not emit a large-range warning");
+        KilnWorldRelevanceTemplateInfo info{};
+        info.size = sizeof info;
+        fail_p.rules.get_template(g.data(), &info);
+        assert(info.has_registry == 1 && info.registry_meters == 0.0f &&
+               "failed hook install must preserve existing registry layer");
+        // Clearing (0.0f) still works even after fault.
+        assert(fail_p.set_template(5, g.data(), 0.0f) == KILN_OK);
+    }
+}
+
+void bench_one_creature_16_players() {
+    const Layout l = make_layout();
+    EntitySnapshot snap;
+    FakeObservers obs;
+    obs.clear();
+    obs.set_count(16, l);
+    for (uint8_t i = 0; i < 16; ++i) obs.set_entry(i, i, i * 40, 0, i * 40, 0, 1.0f, l);
+    const EntityRange one{4242u, 350.0f};
+    assert(snap.publish(reinterpret_cast<uintptr_t>(obs.bytes), &one, 1));
+
+    constexpr int kNonCustom = 10000;
+    constexpr int kPasses = 50;
+    uint64_t misses = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int pass = 0; pass < kPasses; ++pass) {
+        for (int i = 1; i <= kNonCustom; ++i) {
+            float r = 0.0f;
+            if (!snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), 100000u + static_cast<uint32_t>(i), &r)) ++misses;
+        }
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    assert(misses == static_cast<uint64_t>(kNonCustom) * kPasses);
+
+    FakeMasks m;
+    m.set(0xffffu, 0, l);
+    int32_t pos[3] = {200, 50, 0};
+    constexpr int kHits = 10000;
+    uint64_t applied = 0;
+    const auto t2 = std::chrono::steady_clock::now();
+    for (int i = 0; i < kHits; ++i) {
+        float r = 0.0f;
+        if (snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), 4242u, &r) &&
+            apply_custom_range(m.cur_inv(), m.bytes, 0, pos, obs.bytes, l, r))
+            ++applied;
+    }
+    const auto t3 = std::chrono::steady_clock::now();
+    assert(applied == kHits);
+
+    const double miss_ns = std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(misses);
+    const double hit_ns = std::chrono::duration<double, std::nano>(t3 - t2).count() / static_cast<double>(applied);
+    std::printf("-- bench (1 creature, 16 players): miss=%.2f ns/entity (10k entities=%.2f us/tick), hit=%.2f ns/creature\n",
+                miss_ns, miss_ns * 10.0, hit_ns);
+}
+
 }  // namespace
 
 int main() {
@@ -590,6 +805,9 @@ int main() {
     test_entity_id_reuse_and_hosted_isolation();
     test_layers_unload_hotreload_registry_large_and_readback();
     test_concurrent_workers_tsan();
+    test_concurrent_writers_and_readers_tsan();
+    test_player_join_leave_over16_destroyed_and_partial_hook_fail();
+    bench_one_creature_16_players();
     std::printf("relevance_range_test: PASS\n");
     return 0;
 }

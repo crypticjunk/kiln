@@ -1511,7 +1511,7 @@ at `+0x04` stride `0x20`: `posX +0x00`, `posY +0x04`, `posZ +0x08`, `hotX +0x0c`
 `sendStateIdx +0x15`, `normalRadius = 100 * factor` at `+0x18`, `farRadius = 200 * factor` at `+0x1c`), then evaluates
 each replicated entity via either `world/RelevanceScalar` or `world/RelevanceAvx2` (both share the Win64 ABI
 `void (EntityTrack* rcx, RelMasks* rdx, const int32_t pos[3] r8, const Thresholds* r9, const Observers* stack0)`).
-Both paths read `EntityTrack.flags` (`+0x0d`: bit 0 `alwaysRelevant`, bit 1 `farCulling`, bit 2 `omitTransform`),
+Both paths read `EntityTrack.flags` (`+0x0d`: bit 0 `alwaysRelevant`, bit 1 `predictEntity`, bit 2 `farCulling`),
 test horizontal distance against each observer's main and hot positions with ±2 m enter/leave hysteresis against the
 previous mask, and write `RelMasks.cur_main_inv` (`+0x00`, inverted per-slot mask: bit `slot == 0` means relevant,
 `1` means not relevant) while computing the 20 m client prediction mask in `RelMasks.pred_inv` (`+0x04`).
@@ -1533,10 +1533,12 @@ previous mask, and write `RelMasks.cur_main_inv` (`+0x00`, inverted per-slot mas
 
 `native/services/world/relevance_range.{cpp,_core.h}` installs hooks lazily on the first non-zero `visibilityRange`
 (`ObserverList` After, `RelevanceScalar` Before/After, `RelevanceAvx2` Before/After; atomic rollback if any subscribe
-fails). In `ObserverList` After (server storage only — a hosted client world is skipped), Kiln refreshes a flat
-`(EntityTrack* -> custom_range_m)` snapshot from the live entity map so entity id reuse is tracked automatically. In
-`RelevanceScalar` / `RelevanceAvx2`, Before saves the pre-call `RelMasks.cur_main_inv` in a thread-local slot (safe
-across worker threads), and After — only for entities present in the snapshot and with `!(track_flags & 1)` —
+fails). In `ObserverList` After (server storage only — a hosted client world is skipped), Kiln refreshes a 4-slot
+lock-free `(entityId -> custom_range_m)` snapshot (8,192-bit atomic Bloom filter + open-addressed table) from the live
+entity map so entity id reuse is tracked automatically. In `RelevanceScalar` / `RelevanceAvx2`, Before checks the
+zero-RMW Bloom filter once per entity and saves the pre-call `RelMasks.cur_main_inv` and matched range in a thread-local
+slot only on hits (non-custom entities return from After in one TLS check); After — only for matched entities with
+`!(track_flags & 1)` —
 recomputes `RelMasks.cur_main_inv` using `r = floor(custom_range_m * (normalRadius / 100.0))`, `enter = max(0, r - 2)`,
 `leave = r + 2`, 128-bit squared distance against both `(posX, posZ)` and `(hotX, hotZ)`, preserving the prior bit in
 the hysteresis deadband and leaving `RelMasks.pred_inv` untouched. Every pattern and offset capture is verified across

@@ -58,10 +58,12 @@ std::atomic<uint64_t> c_avx2_hits{0};
 std::atomic<uint64_t> c_observer_scans{0};
 std::atomic<uint64_t> c_faults{0};
 
-// Thread-local previous RelMasks.cur_main_inv captured in Before and consumed in After on the same worker thread.
+// Thread-local match state captured in Before and consumed in After on the same worker thread.
+// Non-custom entities miss on the lock-free Bloom filter in Before and leave valid = false, so After exits in one TLS check.
 struct PendingRel {
     const void* masks = nullptr;
     uint16_t prev_cur = 0xffffu;
+    float range_meters = 0.0f;
     bool valid = false;
 };
 thread_local PendingRel t_pending;
@@ -118,28 +120,29 @@ void trip_fault(const char* why, unsigned long code) {
     }
 }
 
-// ---- SEH-guarded bodies (no C++ objects with destructors in these frames) -------------------------------------------
+// ---- SEH-guarded bodies (no C++ objects with destructors or mutex locks in these frames) ---------------------------
 
 struct RefreshCtx {
     uintptr_t storage;
-    uintptr_t observers;
+    bool rules_changed;
+    uint32_t tmap_count;
     bool ok;
 };
 
 void refresh_body(void* arg) {
     auto& x = *static_cast<RefreshCtx*>(arg);
+    g_scratch_entities.clear();
     const uintptr_t registry = *reinterpret_cast<const uintptr_t*>(x.storage);
     if (!registry) {
-        g_snap.publish(x.observers, nullptr, 0);
+        x.tmap_count = 0;
         x.ok = true;
         return;
     }
-    const uint64_t rev = g_rules.revision();
     const uint32_t tmap_count = kw_rel::read_raw<uint32_t>(
         reinterpret_cast<const uint8_t*>(registry + static_cast<uintptr_t>(g_lay.reg_templates)), g_lay.map_count);
+    x.tmap_count = tmap_count;
 
-    if (g_cache_world != x.storage || g_cache_rule_rev != rev || g_cache_tmap_count != tmap_count) {
-        g_rules.active_rules(g_scratch_rules, &g_cache_rule_rev);
+    if (g_cache_world != x.storage || x.rules_changed || g_cache_tmap_count != tmap_count) {
         if (g_scratch_rules.empty()) {
             g_cached_targets.clear();
         } else if (!kw_rel::resolve_templates_in_registry(registry, g_lay, g_scratch_rules.data(), g_scratch_rules.size(),
@@ -147,12 +150,9 @@ void refresh_body(void* arg) {
             x.ok = false;
             return;
         }
-        g_cache_world = x.storage;
-        g_cache_tmap_count = tmap_count;
     }
 
     if (g_cached_targets.empty()) {
-        g_snap.publish(x.observers, nullptr, 0);
         x.ok = true;
         return;
     }
@@ -162,17 +162,24 @@ void refresh_body(void* arg) {
         x.ok = false;
         return;
     }
-    g_snap.publish(x.observers, g_scratch_entities.data(), g_scratch_entities.size());
     x.ok = true;
 }
 
-struct ReadMaskCtx {
+struct BeforeReadCtx {
+    const void* track;
     const void* masks;
-    uint16_t value;
+    const void* observers;
+    uint16_t prev_cur;
+    float range_meters;
+    bool matched;
 };
-void read_mask_body(void* arg) {
-    auto& x = *static_cast<ReadMaskCtx*>(arg);
-    std::memcpy(&x.value, x.masks, sizeof x.value);
+void before_read_body(void* arg) {
+    auto& x = *static_cast<BeforeReadCtx*>(arg);
+    uint32_t eid = 0;
+    std::memcpy(&eid, x.track, sizeof eid);
+    if (!g_snap.lookup(reinterpret_cast<uintptr_t>(x.observers), eid, &x.range_meters)) return;
+    std::memcpy(&x.prev_cur, x.masks, sizeof x.prev_cur);
+    x.matched = true;
 }
 
 struct ApplyRelCtx {
@@ -181,18 +188,15 @@ struct ApplyRelCtx {
     const void* pos;
     const void* observers;
     uint16_t prev_cur;
+    float range_meters;
     bool applied;
 };
 void apply_rel_body(void* arg) {
     auto& x = *static_cast<ApplyRelCtx*>(arg);
-    uint32_t eid = 0;
-    std::memcpy(&eid, x.track, sizeof eid);
-    float range_m = 0.0f;
-    if (!g_snap.lookup(reinterpret_cast<uintptr_t>(x.observers), eid, &range_m)) return;
     const uint8_t flags = kw_rel::read_raw<uint8_t>(static_cast<const uint8_t*>(x.track), g_lay.track_flags);
     x.applied = kw_rel::apply_custom_range(x.prev_cur, static_cast<uint8_t*>(x.masks), flags,
                                            static_cast<const int32_t*>(x.pos),
-                                           static_cast<const uint8_t*>(x.observers), g_lay, range_m);
+                                           static_cast<const uint8_t*>(x.observers), g_lay, x.range_meters);
 }
 
 struct ReadEntityCtx {
@@ -229,7 +233,19 @@ void on_observers_after(gf::world::observerList::AfterEvent& ev) {
     }
     const uintptr_t obs = reinterpret_cast<uintptr_t>(ev.block);
     if (!obs) return;
-    RefreshCtx ctx{reinterpret_cast<uintptr_t>(ev.storage), obs, false};
+
+    const uintptr_t storage = reinterpret_cast<uintptr_t>(ev.storage);
+    const uint64_t rev = g_rules.revision();
+    bool rules_changed = false;
+    uint64_t pulled_rev = g_cache_rule_rev;
+    if (g_cache_world != storage || g_cache_rule_rev != rev) {
+        g_rules.active_rules(g_scratch_rules, &pulled_rev);
+        rules_changed = true;
+    }
+    if (g_scratch_entities.capacity() < 64) g_scratch_entities.reserve(64);
+    if (g_cached_targets.capacity() < 16) g_cached_targets.reserve(16);
+
+    RefreshCtx ctx{storage, rules_changed, 0, false};
     unsigned long code = 0;
     if (!seh_call(&refresh_body, &ctx, &code)) {
         trip_fault("ObserverList after-hook faulted", code);
@@ -239,20 +255,27 @@ void on_observers_after(gf::world::observerList::AfterEvent& ev) {
         trip_fault("server template or entity map layout disagreed at runtime", 0);
         return;
     }
+    g_cache_world = storage;
+    g_cache_rule_rev = pulled_rev;
+    g_cache_tmap_count = ctx.tmap_count;
+    g_snap.publish(obs, g_scratch_entities.data(), g_scratch_entities.size());
     c_observer_scans.fetch_add(1, std::memory_order_relaxed);
 }
 
-void relevance_before_common(const void* masks) {
+void relevance_before_common(const void* track, const void* masks, const void* observers) {
     t_pending.valid = false;
-    if (!masks || g_faulted.load(std::memory_order_relaxed) || g_snap.active_entities() == 0) return;
-    ReadMaskCtx ctx{masks, 0xffffu};
+    if (!track || !masks || !observers || g_faulted.load(std::memory_order_relaxed) || g_snap.active_entities() == 0)
+        return;
+    BeforeReadCtx ctx{track, masks, observers, 0xffffu, 0.0f, false};
     unsigned long code = 0;
-    if (!seh_call(&read_mask_body, &ctx, &code)) {
-        trip_fault("relevance before-hook faulted reading RelMasks", code);
+    if (!seh_call(&before_read_body, &ctx, &code)) {
+        trip_fault("relevance before-hook faulted reading EntityTrack or RelMasks", code);
         return;
     }
+    if (!ctx.matched) return;
     t_pending.masks = masks;
-    t_pending.prev_cur = ctx.value;
+    t_pending.prev_cur = ctx.prev_cur;
+    t_pending.range_meters = ctx.range_meters;
     t_pending.valid = true;
 }
 
@@ -261,10 +284,10 @@ void relevance_after_common(bool avx2, bool unwinding, bool cancelled, const voi
     const PendingRel saved = t_pending;
     t_pending.valid = false;
     if (unwinding || cancelled || !saved.valid || saved.masks != masks) return;
-    if (g_faulted.load(std::memory_order_relaxed) || g_snap.active_entities() == 0) return;
+    if (g_faulted.load(std::memory_order_relaxed)) return;
     if (!track || !masks || !pos || !observers) return;
 
-    ApplyRelCtx ctx{track, masks, pos, observers, saved.prev_cur, false};
+    ApplyRelCtx ctx{track, masks, pos, observers, saved.prev_cur, saved.range_meters, false};
     unsigned long code = 0;
     if (!seh_call(&apply_rel_body, &ctx, &code)) {
         trip_fault(avx2 ? "RelevanceAvx2 after-hook faulted" : "RelevanceScalar after-hook faulted", code);
@@ -278,11 +301,15 @@ void relevance_after_common(bool avx2, bool unwinding, bool cancelled, const voi
     }
 }
 
-void on_scalar_before(gf::world::relevanceScalar::BeforeEvent& ev) { relevance_before_common(ev.masks); }
+void on_scalar_before(gf::world::relevanceScalar::BeforeEvent& ev) {
+    relevance_before_common(ev.track, ev.masks, ev.observers);
+}
 void on_scalar_after(gf::world::relevanceScalar::AfterEvent& ev) {
     relevance_after_common(false, ev.unwinding(), ev.cancelled(), ev.track, ev.masks, ev.position, ev.observers);
 }
-void on_avx2_before(gf::world::relevanceAvx2::BeforeEvent& ev) { relevance_before_common(ev.masks); }
+void on_avx2_before(gf::world::relevanceAvx2::BeforeEvent& ev) {
+    relevance_before_common(ev.track, ev.masks, ev.observers);
+}
 void on_avx2_after(gf::world::relevanceAvx2::AfterEvent& ev) {
     relevance_after_common(true, ev.unwinding(), ev.cancelled(), ev.track, ev.masks, ev.position, ev.observers);
 }
@@ -344,16 +371,14 @@ KilnResult KILN_CALL r_set_template(KilnOwner owner, const uint8_t guid[16], flo
     if (!guid || kw_rel::guid_zero(guid) || !std::isfinite(range_meters) || range_meters < 0.0f)
         return KILN_ERR_INVALID_ARGUMENT;
     if (!tick_thread()) return KILN_ERR_WRONG_THREAD;
-    if (!r_available()) return KILN_ERR_UNAVAILABLE;
+    if (range_meters > 0.0f) {
+        if (!r_available() || !ensure_hooked()) return KILN_ERR_UNAVAILABLE;
+    }
 
     bool warn_large = false, need_hook = false;
     const KilnResult rc = g_rules.set_template(owner, guid, range_meters, &warn_large, &need_hook);
     if (rc != KILN_OK) return rc;
     if (warn_large) warn_large_range(owner, range_meters);
-    if (need_hook && !ensure_hooked()) {
-        g_rules.set_template(owner, guid, 0.0f, nullptr, nullptr);
-        return KILN_ERR_UNAVAILABLE;
-    }
     if (!need_hook) g_snap.clear();
     return KILN_OK;
 }
@@ -368,16 +393,14 @@ KilnResult KILN_CALL r_set_registry(const uint8_t guid[16], float range_meters, 
     if (!guid || kw_rel::guid_zero(guid) || std::isnan(range_meters) || std::isinf(range_meters))
         return KILN_ERR_INVALID_ARGUMENT;
     if (!tick_thread()) return KILN_ERR_WRONG_THREAD;
-    if (!r_available() && range_meters > 0.0f) return KILN_ERR_UNAVAILABLE;
+    if (range_meters > 0.0f) {
+        if (!r_available() || !ensure_hooked()) return KILN_ERR_UNAVAILABLE;
+    }
 
     bool warn_large = false, need_hook = false;
     const KilnResult rc = g_rules.set_registry(guid, range_meters, owner, &warn_large, &need_hook);
     if (rc != KILN_OK) return rc;
     if (warn_large) warn_large_range(owner, range_meters);
-    if (need_hook && !ensure_hooked()) {
-        g_rules.set_registry(guid, -1.0f, 0, nullptr, nullptr);
-        return KILN_ERR_UNAVAILABLE;
-    }
     if (!need_hook) g_snap.clear();
     return KILN_OK;
 }

@@ -260,7 +260,7 @@ public:
                     recount_locked();
                 }
             }
-            if (out_need_hook) *out_need_hook = active_count_ > 0;
+            if (out_need_hook) *out_need_hook = active_count_.load(std::memory_order_relaxed) > 0;
             return KILN_OK;
         }
 
@@ -273,7 +273,7 @@ public:
         if (range_meters > kWarnAboveMeters && warned_owners_.insert(owner).second) {
             if (out_warn_large) *out_warn_large = true;
         }
-        if (out_need_hook) *out_need_hook = active_count_ > 0;
+        if (out_need_hook) *out_need_hook = active_count_.load(std::memory_order_relaxed) > 0;
         return KILN_OK;
     }
 
@@ -295,7 +295,7 @@ public:
                 if (it->second.empty()) entries_.erase(it);
                 recount_locked();
             }
-            if (out_need_hook) *out_need_hook = active_count_ > 0;
+            if (out_need_hook) *out_need_hook = active_count_.load(std::memory_order_relaxed) > 0;
             return KILN_OK;
         }
 
@@ -308,7 +308,7 @@ public:
         if (range_meters > kWarnAboveMeters && warned_owners_.insert(owner).second) {
             if (out_warn_large) *out_warn_large = true;
         }
-        if (out_need_hook) *out_need_hook = active_count_ > 0;
+        if (out_need_hook) *out_need_hook = active_count_.load(std::memory_order_relaxed) > 0;
         return KILN_OK;
     }
 
@@ -352,8 +352,8 @@ public:
         std::lock_guard lock(mu_);
         entries_.clear();
         warned_owners_.clear();
-        active_count_ = 0;
-        ++revision_;
+        active_count_.store(0, std::memory_order_release);
+        revision_.fetch_add(1, std::memory_order_release);
     }
 
     void get_template(const uint8_t guid[16], KilnWorldRelevanceTemplateInfo* out) const {
@@ -388,33 +388,27 @@ public:
             const float r = e.effective();
             if (r > 0.0f) out.push_back(ActiveRule{guid, r});
         }
-        if (out_rev) *out_rev = revision_;
+        if (out_rev) *out_rev = revision_.load(std::memory_order_relaxed);
     }
 
-    uint32_t active_count() const {
-        std::lock_guard lock(mu_);
-        return active_count_;
-    }
+    uint32_t active_count() const noexcept { return active_count_.load(std::memory_order_acquire); }
 
-    uint64_t revision() const {
-        std::lock_guard lock(mu_);
-        return revision_;
-    }
+    uint64_t revision() const noexcept { return revision_.load(std::memory_order_acquire); }
 
 private:
     void recount_locked() noexcept {
         uint32_t n = 0;
         for (const auto& [_, e] : entries_)
             if (e.effective() > 0.0f) ++n;
-        active_count_ = n;
-        ++revision_;
+        active_count_.store(n, std::memory_order_release);
+        revision_.fetch_add(1, std::memory_order_release);
     }
 
     mutable std::mutex mu_;
     std::map<Guid, Entry> entries_;
     std::set<KilnOwner> warned_owners_;
-    uint32_t active_count_ = 0;
-    uint64_t revision_ = 0;
+    std::atomic<uint32_t> active_count_{0};
+    std::atomic<uint64_t> revision_{0};
 };
 
 // ---- Lock-free 4-slot reader-counted per-step entity snapshot -------------------------------------------------------
@@ -432,10 +426,13 @@ public:
         float range_meters = 0.0f;
     };
 
-    // Publishes a new snapshot for `observers_ptr`. Thread-safe against concurrent readers.
+    // Publishes a new snapshot for `observers_ptr`. Serializes concurrent writers (ObserverList After, owner
+    // retirement, world stop, fault clear) while keeping worker-thread readers 100% lock-free.
     // Returns false only if all non-current slots are pinned by readers (cannot happen in the drained engine step).
     bool publish(uintptr_t observers_ptr, const EntityRange* items, size_t count) {
-        const uint32_t cur = current_.load(std::memory_order_acquire);
+        std::lock_guard lock(publish_mu_);
+        const uint64_t cur_tag = current_.load(std::memory_order_acquire);
+        const uint32_t cur = static_cast<uint32_t>(cur_tag & 3u);
         uint32_t next = kSnapshotSlots;
         for (uint32_t offset = 1; offset < kSnapshotSlots; ++offset) {
             const uint32_t cand = (cur + offset) % kSnapshotSlots;
@@ -447,9 +444,9 @@ public:
         if (next == kSnapshotSlots) return false;
 
         Slot& s = slots_[next];
-        s.observers_ptr = observers_ptr;
+        s.observers_ptr.store(observers_ptr, std::memory_order_relaxed);
         s.count = static_cast<uint32_t>(count);
-        std::memset(s.bloom, 0, sizeof s.bloom);
+        for (size_t w = 0; w < kBloomWords; ++w) s.bloom[w].store(0, std::memory_order_relaxed);
 
         if (count == 0) {
             s.table.clear();
@@ -463,14 +460,17 @@ public:
                 const uint32_t id = items[i].entity_id;
                 if (!id || !(items[i].range_meters > 0.0f)) continue;
                 const uint32_t h = hash_entity_id(id);
-                s.bloom[(h >> 6) & (kBloomWords - 1)] |= (uint64_t{1} << (h & 63u));
+                const size_t word = (h >> 6) & (kBloomWords - 1);
+                const uint64_t bit = uint64_t{1} << (h & 63u);
+                s.bloom[word].store(s.bloom[word].load(std::memory_order_relaxed) | bit, std::memory_order_relaxed);
                 uint32_t idx = h & s.mask;
                 while (s.table[idx].entity_id != 0 && s.table[idx].entity_id != id) idx = (idx + 1u) & s.mask;
                 s.table[idx] = Bucket{id, items[i].range_meters};
             }
         }
 
-        current_.store(next, std::memory_order_release);
+        const uint64_t next_tag = (((cur_tag >> 2) + 1ull) << 2) | static_cast<uint64_t>(next);
+        current_.store(next_tag, std::memory_order_release);
         active_entities_.store(static_cast<uint32_t>(count), std::memory_order_release);
         return true;
     }
@@ -482,32 +482,40 @@ public:
     // Fast lock-free lookup on worker threads.
     // Returns true and sets *out_range (> 0) iff `observers_ptr` matches the server's active Observers*
     // and `entity_id` is in the snapshot.
+    // The 99.9%+ miss path performs pure atomic loads only (zero atomic RMWs / zero cache-line bouncing).
     bool lookup(uintptr_t observers_ptr, uint32_t entity_id, float* out_range) const noexcept {
         if (!observers_ptr || !entity_id || active_entities_.load(std::memory_order_acquire) == 0) return false;
-        for (int attempt = 0; attempt < 3; ++attempt) {
-            const uint32_t idx = current_.load(std::memory_order_acquire);
+        const uint32_t h = hash_entity_id(entity_id);
+        const size_t word = (h >> 6) & (kBloomWords - 1);
+        const uint64_t bit = uint64_t{1} << (h & 63u);
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            const uint64_t tag = current_.load(std::memory_order_acquire);
+            const uint32_t idx = static_cast<uint32_t>(tag & 3u);
             const Slot& s = slots_[idx];
+            const bool bloom_hit = (s.observers_ptr.load(std::memory_order_relaxed) == observers_ptr) &&
+                                   ((s.bloom[word].load(std::memory_order_relaxed) & bit) != 0);
+            if (!bloom_hit) {
+                if (current_.load(std::memory_order_acquire) != tag) continue;
+                return false;
+            }
             s.readers.fetch_add(1, std::memory_order_acq_rel);
-            if (current_.load(std::memory_order_acquire) != idx) {
+            if (current_.load(std::memory_order_acquire) != tag) {
                 s.readers.fetch_sub(1, std::memory_order_release);
                 continue;
             }
             bool found = false;
             float range = 0.0f;
-            if (s.observers_ptr == observers_ptr && s.count > 0 && !s.table.empty()) {
-                const uint32_t h = hash_entity_id(entity_id);
-                if ((s.bloom[(h >> 6) & (kBloomWords - 1)] & (uint64_t{1} << (h & 63u))) != 0) {
-                    uint32_t pos = h & s.mask;
-                    for (uint32_t probe = 0; probe <= s.mask; ++probe) {
-                        const Bucket& b = s.table[pos];
-                        if (b.entity_id == 0) break;
-                        if (b.entity_id == entity_id) {
-                            found = true;
-                            range = b.range_meters;
-                            break;
-                        }
-                        pos = (pos + 1u) & s.mask;
+            if (s.observers_ptr.load(std::memory_order_relaxed) == observers_ptr && s.count > 0 && !s.table.empty()) {
+                uint32_t pos = h & s.mask;
+                for (uint32_t probe = 0; probe <= s.mask; ++probe) {
+                    const Bucket& b = s.table[pos];
+                    if (b.entity_id == 0) break;
+                    if (b.entity_id == entity_id) {
+                        found = true;
+                        range = b.range_meters;
+                        break;
                     }
+                    pos = (pos + 1u) & s.mask;
                 }
             }
             s.readers.fetch_sub(1, std::memory_order_release);
@@ -520,15 +528,16 @@ public:
 private:
     struct Slot {
         mutable std::atomic<uint32_t> readers{0};
-        uintptr_t observers_ptr = 0;
+        std::atomic<uintptr_t> observers_ptr{0};
         uint32_t count = 0;
         uint32_t mask = 0;
-        uint64_t bloom[kBloomWords]{};
+        std::atomic<uint64_t> bloom[kBloomWords]{};
         std::vector<Bucket> table;
     };
 
+    std::mutex publish_mu_;
     Slot slots_[kSnapshotSlots];
-    std::atomic<uint32_t> current_{0};
+    std::atomic<uint64_t> current_{0};
     std::atomic<uint32_t> active_entities_{0};
 };
 
