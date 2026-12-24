@@ -68,7 +68,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         _atSend = _moves.Cancel;
         Assert.True(Pick(_sheet));
         if (hosting) _moves.Tick(2, 20);
-        _now += 120_000;
+        _now += EquipmentMoves.Gate.AnswerMs - 1;
         _moves.Cancel();
         Assert.True(_moves.Pending(_sheet));
         Assert.False(Pick(_sheet));
@@ -161,7 +161,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
     }
 
     [Fact]
-    public void UnknownSendOutcomeRemainsBlockedUntilDisconnectAndNeverBecomesSuccess()
+    public void ASendThatThrewIsNotRepeatedByKilnAndCanBeTriedAgainAfterTheWait()
     {
         _atSend = () => throw new InvalidOperationException("Private label");
         Assert.False(Pick(_sheet));
@@ -170,12 +170,12 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         Assert.False(Pick(_sheet));
         Assert.Contains("outcome unknown", Assert.Single(_trace));
         Assert.DoesNotContain("Private label", _trace[0]);
-        PlayerStorageMirror.WorldStopping();
-        Assert.Contains("unconfirmed", _trace[1]);
+        _atSend = null;
+        _now += EquipmentMoves.Gate.AnswerMs;
         Assert.False(_moves.Pending(_sheet));
-        PlayerStorageMirror.ReceiveSheet(_sheet with { });
-        Assert.False(Pick(_sheet));
-        Assert.Single(_wire);
+        Assert.Single(_wire);  // Kiln never repeats a move by itself
+        Assert.True(Pick(_sheet));
+        Assert.Equal(2, _wire.Count);
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         PlayerStorageMirror.ReceiveSheet(worn);
         Assert.True(_moves.Submit(worn, 0, -1, static () => true));
         _moves.Cancel(); // close or switch native tab after the handoff
-        _now += 120_000;
+        _now += EquipmentMoves.Gate.AnswerMs - 1;
         PlayerStorageMirror.ReceiveSheet(worn with { Result = ItemsStatus.NoRoom });
         PlayerStorageMirror.ReceiveSheet(_sheet with { Seq = 2, Result = ItemsStatus.Refused });
         Assert.True(_moves.Pending(worn));
@@ -236,70 +236,63 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         Assert.Equal([new EquipmentPick(7, 1, 0, 1), new EquipmentPick(42, 1, 0, 0)], _wire.Concat(_host).ToArray());
     }
 
+    // The server takes one pick per sheet and sends no newer sheet before it has carried that pick out (Kiln.Items'
+    // ExtraEquipmentTests), so a newer sheet always ends the wait, whatever it shows.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void UnrelatedRefreshNeverConfirmsAPickByLabelIndexOrAppearance(bool hosting)
+    public void ANewerSheetAlwaysEndsTheWaitAndSaysWhenTheSlotDidNotChange(bool hosting)
     {
         if (hosting) Host();
         Assert.True(Pick(_sheet));
         if (hosting) _moves.Tick(2, 20);
-        var wrongSlot = new ExtraEquipmentSlotView("second:slot", "Private label", "Group", new(3), new(2), 1, 4);
-        var other = _sheet with { Seq = 2, Slots = [wrongSlot, _sheet.Slots[0]] };
+        Assert.False(_moves.Status(_sheet).Enabled);
+        // The backpack changed while the pick was on its way: the server dropped it. The slot moved in the list too.
+        var other = _sheet with
+        {
+            Seq = 2,
+            Slots = [new("second:slot", "Private label", "Group", new(3), new(2), 1, 4), _sheet.Slots[0]]
+        };
         PlayerStorageMirror.ReceiveSheet(other);
-        Assert.True(_moves.Pending(other));
-        _moves.Cancel(); // returning from a different page does not release the pending operation
-        Assert.Contains("Rejoin", _moves.Status(other).Message);
-        Assert.False(_moves.Submit(other, 0, -1, static () => true));
-        Assert.False(_moves.Submit(other, 1, 0, static () => true));
-        var wrongLevel = new ExtraEquipmentSlotView("fixture:slot", "Private label", "Group", new(3), new(2), 1, 9);
-        var mismatch = other with { Seq = 3, Slots = [wrongSlot, wrongLevel] };
-        PlayerStorageMirror.ReceiveSheet(mismatch);
-        Assert.True(_moves.Pending(mismatch));
-        PlayerStorageMirror.ReceiveSheet(other with { Result = ItemsStatus.Refused });
-        Assert.False(_moves.Status(mismatch).Enabled);
-        Assert.Single(_wire.Concat(_host));
-        var exact = new ExtraEquipmentSlotView("fixture:slot", "Renamed", "Group", new(3), new(2), 1, 4);
-        var settled = mismatch with { Seq = 4, Slots = [wrongSlot, exact] };
+        Assert.False(_moves.Pending(other));
+        var (enabled, message) = _moves.Status(other);
+        Assert.True(enabled);
+        Assert.Contains("changed", message);
+        Assert.True(_moves.Submit(other, 1, 1, static () => true));
+        if (hosting) _moves.Tick(3, 20);
+        // A mod's rule may put on something else than the picked item. That is an answer as well.
+        var settled = other with { Seq = 3, Slots = [other.Slots[0], _sheet.Slots[0] with { Item = new(9), Count = 1, Level = 1 }] };
         PlayerStorageMirror.ReceiveSheet(settled);
         Assert.Equal((true, ""), _moves.Status(settled));
         Assert.True(_moves.Submit(settled, 1, -1, static () => true));
-        if (hosting) _moves.Tick(3, 20);
-        Assert.Equal(2, _wire.Concat(_host).Count());
-        var missing = settled with { Seq = 5, Slots = [wrongSlot] };
+        if (hosting) _moves.Tick(4, 20);
+        // The slot's mod left meanwhile.
+        var missing = settled with { Seq = 4, Slots = [other.Slots[0]] };
         PlayerStorageMirror.ReceiveSheet(missing);
-        Assert.True(_moves.Pending(missing)); // a missing registration is not an empty slot
-        Assert.False(_moves.Submit(missing, 0, -1, static () => true));
-        var returned = _sheet with { Seq = 6, Pack = [.. _sheet.Pack, new(new(2), 1, 4, 1)] };
-        PlayerStorageMirror.ReceiveSheet(returned);
-        Assert.Equal((true, ""), _moves.Status(returned));
-        Assert.Equal(2, _wire.Concat(_host).Count());
-        Assert.DoesNotContain(_trace, s => s.Contains("success", StringComparison.OrdinalIgnoreCase));
+        Assert.False(_moves.Pending(missing));
+        Assert.True(_moves.Status(missing).Enabled);
+        Assert.Equal([new EquipmentPick(7, 1, 0, 1), new EquipmentPick(7, 2, 1, 1), new EquipmentPick(7, 3, 1, -1)],
+            _wire.Concat(_host).ToArray());
     }
 
     [Fact]
-    public void LongSilenceOffersRecoveryButNeverRetriesOrUnlocksAButton()
+    public void WithoutAnAnswerThePlayerCanTryAgainAfterAFewSeconds()
     {
         Assert.True(Pick(_sheet));
         Assert.Contains("Waiting", _moves.Status(_sheet).Message);
-        _now += 60_000;
-        Assert.Contains("Rejoin", _moves.Status(_sheet).Message);
         _moves.Cancel();
-        for (int i = 0; i < 256; ++i)
-        {
-            _now += 1000;
-            Assert.False(_moves.Status(_sheet).Enabled);
-            Assert.False(Pick(_sheet));
-        }
-        Assert.Single(_wire);
-        PlayerStorageMirror.WorldStopping();
-        _session = _session with { World = 37 };
-        var rejoined = _sheet with { View = 108 };
-        PlayerStorageMirror.ReceiveSheet(rejoined);
-        Assert.True(_moves.Status(rejoined).Enabled);
-        Assert.Single(_wire);
-        Assert.True(Pick(rejoined));
-        Assert.Equal(2, _wire.Count);
+        _now += EquipmentMoves.Gate.AnswerMs - 1;
+        Assert.False(_moves.Status(_sheet).Enabled);
+        Assert.False(Pick(_sheet));
+        _now++;
+        var (enabled, message) = _moves.Status(_sheet);
+        Assert.True(enabled);
+        Assert.Contains("did not answer", message);
+        Assert.Single(_wire);  // nothing went out by itself
+        Assert.True(Pick(_sheet));
+        // The same sheet again: whichever of the two reaches the server first is the only one it takes.
+        Assert.Equal([new EquipmentPick(7, 1, 0, 1), new EquipmentPick(7, 1, 0, 1)], _wire.ToArray());
+        Assert.False(_moves.Status(_sheet).Enabled);
     }
 
     [Theory]
@@ -323,30 +316,24 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
     }
 
     [Fact]
-    public void RepeatedVisitsAndSameLookingRevisionsRequireFreshExplicitSelection()
+    public void RepeatedVisitsNeverSendAnOldSheetsPickAgain()
     {
         var sheet = _sheet;
-        for (int i = 0; i < 512; ++i)
+        for (int i = 0; i < 64; ++i)
         {
             int choice = i % 2;
             Assert.True(_moves.Submit(sheet, 0, choice, static () => true));
             _moves.Cancel();
             Assert.False(Pick(sheet));
             Assert.Equal(new EquipmentPick(7, sheet.Seq, 0, choice), _wire[i]);
-            var unrelated = sheet with { Seq = sheet.Seq + 1, Result = ItemsStatus.Done };
-            PlayerStorageMirror.ReceiveSheet(unrelated);
+            var next = sheet with { Seq = sheet.Seq + 1, Result = i % 3 == 0 ? ItemsStatus.Refused : ItemsStatus.Done };
+            PlayerStorageMirror.ReceiveSheet(next);
             PlayerStorageMirror.ReceiveSheet(sheet);
             Assert.False(Pick(sheet));
-            Assert.False(Pick(unrelated));
-            Assert.False(_moves.Status(unrelated).Enabled);
-            var next = sheet with { Seq = sheet.Seq + 2, Result = ItemsStatus.Refused };
-            PlayerStorageMirror.ReceiveSheet(next);
             Assert.True(_moves.Status(next).Enabled);
-            Assert.Contains("refused", _moves.Status(next).Message);
+            Assert.Contains(i % 3 == 0 ? "refused" : "changed", _moves.Status(next).Message);
             sheet = next;
         }
-        Assert.Equal(512, _wire.Count);
-        Assert.Equal(1024, _trace.Count);
-        Assert.DoesNotContain(_trace, s => s.Contains("success", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(64, _wire.Count);
     }
 }

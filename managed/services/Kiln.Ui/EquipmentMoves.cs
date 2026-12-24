@@ -54,7 +54,7 @@ internal static class EquipmentMoves
         // following server step, even when multiple steps run in the same UI frame.
         internal const int MaxStepMs = 120;
         // This delay changes only the explanation. A timer never retires a pick.
-        private const int RecoveryHintMs = 5000;
+        internal const int AnswerMs = 5000;
         private static string Unconfirmed => KilnText.T("equipment_manager.move_unclear_rejoin_and_check");
         private sealed record Request(int Number, EquipmentSheet Sheet, int Slot, int Choice, Session Session, long Started)
         {
@@ -156,7 +156,7 @@ internal static class EquipmentMoves
                 if (!ReferenceEquals(_bound, shown) || shown.Slots.Length == 0)
                     return (false, KilnText.T("equipment_manager.waiting_for_equipment_data"));
                 if (_sent is { } sent)
-                    return (false, _message ?? (now - sent.Started >= RecoveryHintMs
+                    return (false, _message ?? (now - sent.Started >= AnswerMs
                         ? Unconfirmed : KilnText.T("equipment_manager.waiting_for_equipment_update")));
                 if (!StorageAvailable(shown)) return (false, KilnText.T("equipment_manager.storage_unavailable_rejoin_if_needed"));
                 if (!Ready(session, now))

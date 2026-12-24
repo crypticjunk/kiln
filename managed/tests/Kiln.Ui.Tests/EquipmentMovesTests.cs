@@ -56,30 +56,25 @@ public sealed class EquipmentMovesTests : IStorageMirrorLink, IDisposable
     }
 
     [Fact]
-    public void OneExactPickAcrossReopenUntilAuthoritativeRefresh()
+    public void OneExactPickAcrossReopenUntilTheNextSheet()
     {
         Assert.True(Pick());
         _moves.Cancel();
-        _now += 60_000;
+        _now += EquipmentMoves.Gate.AnswerMs - 1;
         Assert.False(Pick());
         Assert.True(_moves.Pending(_shown));
         Assert.False(_moves.Status(_shown).Enabled);
         Assert.Equal(new EquipmentPick(9, 1, 1, 1), Assert.Single(_remote));
         PlayerStorageMirror.ReceiveSheet(Sheet());
         Assert.False(Pick()); // duplicate packet cannot re-arm
-        var refreshed = Sheet(2);
-        PlayerStorageMirror.ReceiveSheet(refreshed);
-        Assert.False(Pick()); // visually identical item, different server revision
-        Assert.True(_moves.Pending(refreshed));
-        Assert.False(_moves.Status(refreshed).Enabled);
-        Assert.False(_moves.Submit(refreshed, 2, -1, () => true)); // different slot, no conflicting move
-        var settled = Sheet(3);
+        var settled = Sheet(2);
         settled.Slots[1] = new("b:ring", "Ring", "B", new(1), new(2), 1, 3);
         PlayerStorageMirror.ReceiveSheet(settled);
         Assert.False(_moves.Pending(settled));
+        Assert.False(Pick()); // the old sheet stays retired
         Assert.Equal((true, ""), _moves.Status(settled)); // no invented success message
         Assert.True(_moves.Submit(settled, 2, -1, () => true));
-        Assert.Equal(new EquipmentPick(9, 3, 2, -1), _remote[1]);
+        Assert.Equal(new EquipmentPick(9, 2, 2, -1), _remote[1]);
     }
 
     [Theory]

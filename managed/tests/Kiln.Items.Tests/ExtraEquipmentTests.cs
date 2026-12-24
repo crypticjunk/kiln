@@ -422,6 +422,37 @@ public sealed class ExtraEquipmentTests : IDisposable
         Assert.Equal(ItemsStatus.Dropped, link.Updates.Last().Result);
     }
 
+    // The client's move gate (Kiln.Ui's EquipmentMoves) counts on both halves: a newer sheet always answers an older pick,
+    // and a pick sent twice for the same sheet moves the item once.
+    [Fact]
+    public void NoNewerSheetGoesOutWhileAPickRunsAndEachSheetTakesOnePick()
+    {
+        Ready();
+        _player.Inventory.Put(_ring);
+        var link = Connect(false);
+        var sheet = Assert.Single(link.Updates);
+        var move = new TaskCompletionSource<MoveResult>();
+        var moved = 0;
+        EquipmentWatch.Move = (from, source, to, count, destination) =>
+        {
+            moved++;
+            return move.Task;
+        };
+        void Request() => _kit.Run(() =>
+            PlayerStorageMirror.HandleEquipment(_player.Entity, new(sheet.View, sheet.Seq, 0, 0)));
+        Request();
+        _player.Inventory.Put(_other);
+        Pass(5100);
+        Assert.Single(link.Updates);
+        Request();
+        Assert.Equal(1, moved);
+        move.SetResult(MoveResult.Fail(ItemsStatus.Refused, MoveKind.Stack, _player.Entity, default, "test"));
+        Pass();
+        Assert.Equal((sheet.Seq + 1, ItemsStatus.Refused), (link.Updates[^1].Seq, link.Updates[^1].Result));
+        Request();
+        Assert.Equal(1, moved);
+    }
+
     [Fact]
     public void ReplacingTheLocalEntityInOnePassKeepsTheNewHostsSheet()
     {
