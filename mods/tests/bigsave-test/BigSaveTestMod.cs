@@ -71,7 +71,7 @@ public sealed class BigSaveTestMod : Mod
         if (File.Exists(PlanFile)) _plan = JsonSerializer.Deserialize<Plan>(File.ReadAllText(PlanFile))!;
         _bag = Items.RegisterPlayerStorage("bag", 8, StorageFilter.Any);
         _cmd = Commands.Register("bs", Run, CommandPermission.Everyone, usage: "ground | altar | edit | read | zones | save | chest | ready | round | count | forever", description: "bigsave-test (lab)");
-        if (File.Exists(Path.Combine(Context.DataDirectory, "save"))) Events.On<WorldLoadedEvent>(_ => _ = Finish("start-save", Save()));
+        if (File.Exists(Path.Combine(Context.DataDirectory, "save"))) Events.On<WorldLoadedEvent>(e => { _ = Finish("start-save", Save()); });
     }
 
     public override void OnUnload() => _cmd?.Dispose();
