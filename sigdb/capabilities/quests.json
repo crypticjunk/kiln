@@ -928,12 +928,12 @@
         {
           "symbol": "quests/QuestReward",
           "mode": "observe",
-          "at": "native/services/quests/knowledge.cpp:3186"
+          "at": "native/services/quests/knowledge.cpp:3191"
         },
         {
           "symbol": "quests/QuestRewardPaid",
           "mode": "steer",
-          "at": "native/services/quests/knowledge.cpp:3183"
+          "at": "native/services/quests/knowledge.cpp:3188"
         }
       ],
       "writes": [
@@ -958,8 +958,8 @@
       "evidence": [
         "sigdb/symbols/server.d/quests.json:533-542",
         "native/services/quests/knowledge.cpp:1034-1123",
-        "native/services/quests/knowledge.cpp:3111-3126",
-        "native/services/quests/knowledge.cpp:3181-3191"
+        "native/services/quests/knowledge.cpp:3116-3131",
+        "native/services/quests/knowledge.cpp:3186-3196"
       ],
       "confidence": "checked",
       "note": "kiln.knowledge's hooks on trigger_quest_rewards' payment helper, installed at load; the entry ids of paid rewards go to kiln.progression for PlayerExperienceGainedEvent.QuestEntryId"
