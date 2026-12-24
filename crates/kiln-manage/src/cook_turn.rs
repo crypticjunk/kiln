@@ -7,8 +7,12 @@
 //! [`past_busy`] tries again until the lock is free.
 
 use crate::cook::{CookJob, ModCook};
-use crate::Result;
-use std::path::Path;
+use crate::{Error, ErrorCode, Result};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// The `detail.kind` of a cook canceled while it waited for another: the window ends the start it belonged to
 /// (launcher/src/shell/cook.ts).
@@ -35,16 +39,105 @@ pub enum For<'a> {
     Asked { start_coming: &'a dyn Fn() -> bool },
 }
 
+/// How often a waiting cook looks whether it was canceled, or whether its turn came.
+const LOOK: Duration = Duration::from_millis(100);
+
+enum Msg {
+    Step(Step),
+    Cooked(Vec<(ModCook, String)>),
+}
+
+/// The cooks of one game in this program.
+#[derive(Default)]
+struct Game {
+    held: bool,
+    /// Starts that wait: a "Cook again" lets them go first.
+    starts: usize,
+    waiting: Vec<Sender<Msg>>,
+    /// What the running cook said last, for whoever comes in between two lines.
+    last: Option<Step>,
+}
+
+static GAMES: LazyLock<Mutex<HashMap<PathBuf, Game>>> = LazyLock::new(Default::default);
+
+fn games() -> MutexGuard<'static, HashMap<PathBuf, Game>> {
+    GAMES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The turn of one game's cook, held until [`Turn::finish`] or dropped.
 pub struct Turn {
+    game: PathBuf,
     before: Vec<(ModCook, String)>,
+    /// The identity each mod was due with, from the steps this cook said.
+    identities: Mutex<HashMap<String, String>>,
+    released: bool,
+}
+
+fn canceled_waiting() -> Error {
+    Error::new(ErrorCode::Canceled, "canceled").with_detail(serde_json::json!({ "kind": WAITING_KIND }))
 }
 
 /// Takes the turn of the cook of the game in `game_dir`: at once when no other runs, else after it. Meanwhile `heard`
 /// gets what the running one says (None: there is a wait, and nothing to show of it yet). `canceled` ends the wait
 /// (`Canceled`, [`WAITING_KIND`]); the cook that runs goes on.
-pub fn take(_game_dir: &Path, _who: For<'_>, _heard: &mut dyn FnMut(Option<&Step>), _canceled: &dyn Fn() -> bool) -> Result<Turn> {
-    Ok(Turn { before: Vec::new() })
+pub fn take(game_dir: &Path, who: For<'_>, heard: &mut dyn FnMut(Option<&Step>), canceled: &dyn Fn() -> bool) -> Result<Turn> {
+    let game = crate::util::lasting_path(game_dir);
+    let start = matches!(who, For::Start);
+    let mut turn = Turn { game: game.clone(), before: Vec::new(), identities: Default::default(), released: true };
+    let (mut counted, mut said) = (false, false);
+    loop {
+        let held_back = match &who {
+            For::Start => false,
+            For::Asked { start_coming } => start_coming(),
+        };
+        let running = {
+            let mut all = games();
+            let g = all.entry(game.clone()).or_default();
+            if !g.held && !held_back && (start || g.starts == 0) {
+                g.held = true;
+                g.starts -= usize::from(counted);
+                turn.released = false;
+                return Ok(turn);
+            }
+            if start && !counted {
+                g.starts += 1;
+                counted = true;
+            }
+            g.held.then(|| {
+                let (tx, rx) = channel();
+                if let Some(s) = &g.last {
+                    let _ = tx.send(Msg::Step(s.clone()));
+                }
+                g.waiting.push(tx);
+                rx
+            })
+        };
+        if !said {
+            heard(None);
+            said = true;
+        }
+        match running {
+            // hear the one that runs until it ends
+            Some(rx) => loop {
+                match rx.recv_timeout(LOOK) {
+                    Ok(Msg::Step(s)) => heard(Some(&s)),
+                    Ok(Msg::Cooked(c)) => turn.joined(&c),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                if canceled() {
+                    break;
+                }
+            },
+            None => std::thread::sleep(LOOK),
+        }
+        if canceled() {
+            if counted && let Some(g) = games().get_mut(&game) {
+                g.starts -= 1;
+            }
+            return Err(canceled_waiting());
+        }
+    }
 }
 
 impl Turn {
@@ -54,37 +147,96 @@ impl Turn {
         &self.before
     }
 
-    /// Adds what a background cook this one joined cooked.
-    pub fn joined(&mut self, _cooked: &[(ModCook, String)]) {}
+    /// Adds what a cook this one waited for, or a background cook it joined, cooked. The later word on a mod counts.
+    pub fn joined(&mut self, cooked: &[(ModCook, String)]) {
+        for (m, identity) in cooked {
+            self.before.retain(|(b, _)| b.id != m.id);
+            self.before.push((m.clone(), identity.clone()));
+        }
+    }
 
     /// Passes what this cook says to whoever waits.
-    pub fn said(&self, _step: Step) {}
+    pub fn said(&self, step: Step) {
+        self.identities.lock().unwrap_or_else(|e| e.into_inner()).insert(step.job.id.clone(), step.job.identity.clone());
+        if let Some(g) = games().get_mut(&self.game) {
+            g.waiting.retain(|tx| tx.send(Msg::Step(step.clone())).is_ok());
+            g.last = Some(step);
+        }
+    }
 
     /// "Cook again" of a mod the cook this one waited for has just cooked: its result, as long as the mod is still the
     /// one that was cooked (`jobs`: the plan now). None: cook it.
-    pub fn just_cooked(&self, _id: &str, _jobs: &[CookJob]) -> Option<ModCook> {
-        None
+    pub fn just_cooked(&self, id: &str, jobs: &[CookJob]) -> Option<ModCook> {
+        let (m, identity) = self.before.iter().find(|(m, _)| m.id == id)?;
+        jobs.iter().any(|j| j.id == id && j.identity == *identity).then(|| m.clone())
     }
 
-    /// The cook is done: whoever waits gets what it cooked, and the turn is free.
-    pub fn finish(self, _mods: &[ModCook]) {}
+    /// The cook is done: whoever waits gets what it cooked (`mods`, the run's result), and the turn is free.
+    pub fn finish(mut self, mods: &[ModCook]) {
+        let cooked: Vec<(ModCook, String)> = {
+            let said = self.identities.lock().unwrap_or_else(|e| e.into_inner());
+            mods.iter()
+                .filter_map(|m| {
+                    let identity = said.get(&m.id).or_else(|| self.before.iter().find(|(b, _)| b.id == m.id).map(|(_, i)| i))?;
+                    Some((m.clone(), identity.clone()))
+                })
+                .collect()
+        };
+        self.release(Some(cooked));
+    }
+
+    fn release(&mut self, cooked: Option<Vec<(ModCook, String)>>) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        let mut all = games();
+        let Some(g) = all.get_mut(&self.game) else { return };
+        if let Some(cooked) = cooked {
+            for tx in &g.waiting {
+                let _ = tx.send(Msg::Cooked(cooked.clone()));
+            }
+        }
+        g.held = false;
+        g.last = None;
+        g.waiting.clear();
+        if g.starts == 0 {
+            all.remove(&self.game);
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.release(None);
+    }
 }
 
 /// Runs `cook` until it no longer finds the game's lock, or what else it needs, held by another program: a cook asked
 /// for is never answered with `busy`. `waiting` is called after each refusal; `canceled` ends it ([`WAITING_KIND`]).
-pub fn past_busy<T>(cook: &mut dyn FnMut() -> Result<T>, _waiting: &mut dyn FnMut(), _canceled: &dyn Fn() -> bool) -> Result<T> {
-    cook()
+pub fn past_busy<T>(cook: &mut dyn FnMut() -> Result<T>, waiting: &mut dyn FnMut(), canceled: &dyn Fn() -> bool) -> Result<T> {
+    let mut waited = false;
+    loop {
+        match cook() {
+            Err(e) if e.code == ErrorCode::Busy => {
+                waiting();
+                waited = true;
+                std::thread::sleep(LOOK);
+                if canceled() {
+                    return Err(canceled_waiting());
+                }
+            }
+            // canceled inside the lock's own wait, after a refusal: a wait that was canceled all the same
+            Err(e) if waited && e.code == ErrorCode::Canceled => return Err(canceled_waiting()),
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cook::CookReason;
-    use crate::ErrorCode;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    use std::time::Duration;
 
     /// Long enough for a thread that may go on to have gone on.
     const SOON: Duration = Duration::from_millis(400);
