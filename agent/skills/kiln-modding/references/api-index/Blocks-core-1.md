@@ -442,6 +442,3 @@ enum: None, VeryLight, Light, Medium, Heavy, Boss `0.2.56`, LongStun `0.2.56`, T
 - `Name { get; } -> string?` — The block's name, when the reference has one.
 
 ## IDeliveryBlock — How a spell, an attack or an ability reaches what it affects: `ProjectileBlock`, `SelfBlock`, `AroundBlock`, `ConeBlock`, `BeamBlock`, `ZoneBlock`, `ChainBlock`...
-
-## IPremade — Premade instances that JSON names by `IPremade.Key`.
-- `Key { get; } -> string` — The name JSON uses for this premade.

@@ -1,19 +1,5 @@
 # Abilities (Kiln.Abilities): part 2 of 3
 
-## GemCraftedEvent `0.2.5` — A forge action happened: a player's own (after the game committed it) or one of `Gems`' calls, `Gems.ReturnSocketedGems` included (Unsocket, no forge).
-- `Action { get; } -> GemCraftAction` — The action.
-- `ByCode { get; } -> bool` — True for a call of `Gems`, false for a player's own forge action.
-- `Carrier { get; } -> ItemInstanceRef` — The item with the socket; none for a loose gem.
-- `Forge { get; } -> EntityId` — The forge; none for `Gems.ReturnSocketedGems`' forgeless return.
-- `Gem { get; } -> ItemInstanceRef` — The gem.
-- `Involves(EntityId entity) -> bool` — Whether the event is about `entity`: the player, the forge, the carrier or the gem.
-- `LevelAfter { get; } -> int` — The gem's level after (Recycle: 0).
-- `LevelBefore { get; } -> int` — The gem's level before.
-- `Paid { get; } -> GemCost` — What the player paid.
-- `Player { get; } -> EntityId` — The player.
-- `Received { get; } -> GemCost` — What the player got (Recycle).
-- `Result { get; } -> GemCraftResult` — What happened.
-
 ## GemCraftingEvent `0.2.5` — A player is about to run a forge action: socket, unsocket, upgrade or recycle a gem at a Shroud Forge.
 - `GemCraftingEvent(EntityId player, EntityId forge, GemCraftAction action, ItemInstanceRef carrier, ItemInstanceRef gem, int gemLevel, GemCost cost, GemCost yield, uint version)` — Makes the event (Kiln posts it; a mod has no reason to).
 - `Action { get; } -> GemCraftAction` — What the player asked for.
