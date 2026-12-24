@@ -2208,6 +2208,19 @@ KilnResult KILN_CALL t_set_prepare_callback(KilnOwner, void(KILN_CALL* cb)(void*
     return KILN_OK;
 }
 
+KilnResult KILN_CALL t_set_unlock_guard(KilnOwner owner, KilnSkillsUnlockGuardFn cb, void* user) {
+    return shadow::t_set_unlock_guard(owner, cb, user);
+}
+KilnResult KILN_CALL t_unlock_refusals(uint64_t after, KilnSkillsUnlockRefusal* out, uint32_t cap, uint32_t* n) {
+    return shadow::t_unlock_refusals(after, out, cap, n);
+}
+KilnResult KILN_CALL t_last_unlock_refusal(char* buf, size_t cap, size_t* out_len) {
+    return shadow::t_last_unlock_refusal(buf, cap, out_len);
+}
+KilnResult KILN_CALL t_unlock_force_scope(int32_t on) {
+    return shadow::t_unlock_force_scope(on);
+}
+
 // A node of the game's tree: its price (SkillNodeById + F::cost, the u16 the unlock handler compares; S 0xbbcd9), its
 // max level and its levelIndex (the byte PointsSpent reads, S 0x922367).
 bool native_cost(uint32_t id, void* tree, shadow::NativeNode* out) {
@@ -2224,6 +2237,7 @@ const KilnSkillsApi kTable = {
     &t_spent, &t_is_unlocked, &t_game_request, &t_shadow_scope, &t_shadow_level, &t_shadow_reset, &t_shadow_linked,
     &t_cost_set, &t_cost_paid, &t_cost_paid_set, &t_cost_discount, &t_cost_client, &t_cost_seq, &t_cost_wait, &t_cost_forget,
     &t_cost_unlock, &t_disconnected_native, &t_bridge_state, &t_base_tree, &t_set_prepare_callback,
+    &t_set_unlock_guard, &t_unlock_refusals, &t_last_unlock_refusal, &t_unlock_force_scope,
 };
 
 // ------------------------------------------------------------------------------------------------ ticks ---------

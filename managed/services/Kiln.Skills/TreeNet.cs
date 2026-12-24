@@ -43,7 +43,8 @@ internal static class TalentNet
             _channel = Network.Channel(ChannelName, "1", required: false, maxMessageBytes: 16 * 1024)
                 .RegisterJson<TalentRequest>(OnRequest, NetDirection.ToServer)
                 .RegisterJson<TalentStateMessage>(OnState, NetDirection.ToClient)
-                .RegisterJson<GameShadowMessage>((m, _) => GameShadow.OnMessage(m), NetDirection.ToClient);
+                .RegisterJson<GameShadowMessage>((m, _) => GameShadow.OnMessage(m), NetDirection.ToClient)
+                .RegisterJson<GameNodeRefusedMessage>((m, _) => GameNodeUnlockingHost.OnRefusedMessage(m), NetDirection.ToClient);
             Network.Disconnected += _ =>
             {
                 // a session's state doesn't outlive it: a stale table reads as unlocked on the next server's screen
@@ -135,6 +136,21 @@ internal static class TalentNet
             return false;
         }
     }
+
+    internal static bool SendRefusal(EntityId player, GameNodeRefusedMessage m)
+    {
+        try
+        {
+            return _channel?.SendTo(player, m) == true;
+        }
+        catch (Exception ex)
+        {
+            SkillsInternals.Warn($"unlock refusal to {player}: {ex.Message}");
+            return false;
+        }
+    }
+
+    internal static bool IsHostEntity(EntityId entity) => !entity.IsNone && HostPlayer() == entity;
 
     // ---- client ----
     private static void OnState(TalentStateMessage m, NetContext ctx)

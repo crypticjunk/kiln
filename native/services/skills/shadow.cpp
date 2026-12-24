@@ -28,10 +28,10 @@ struct ShadowActiveFlags {
 
     std::atomic<uint8_t> bits{0};
 
-    void sync(bool any_shadow_nodes, bool any_cost_rules, bool cost_wait) {
+    void sync(bool any_shadow_nodes, bool any_cost_rules, bool cost_wait, bool server_extra = false, bool client_extra = false) {
         uint8_t mask = 0;
-        if (any_shadow_nodes || any_cost_rules || cost_wait) mask |= kServer;
-        if (any_shadow_nodes || any_cost_rules) mask |= kClient;
+        if (any_shadow_nodes || any_cost_rules || cost_wait || server_extra) mask |= kServer;
+        if (any_shadow_nodes || any_cost_rules || client_extra) mask |= kClient;
         bits.store(mask, std::memory_order_release);
     }
 
@@ -155,6 +155,66 @@ Pub<repair::Graph> g_native_graph;
 Pub<OwnersSnap> g_owners;
 Pub<LevelsSnap> g_levels;
 std::atomic<bool> g_any{false};          // the tree has shadow nodes
+std::atomic<bool> g_guard_on{false};     // kiln#393: pre-unlock guard callback registered
+struct GuardSnap {
+    KilnSkillsUnlockGuardFn cb = nullptr;
+    void* user = nullptr;
+};
+Pub<GuardSnap> g_guard;
+std::mutex g_refusal_mu;
+std::vector<KilnSkillsUnlockRefusal> g_refusals;  // ring of 64
+uint64_t g_refusal_seq = 0;
+thread_local std::string t_last_refusal;
+thread_local int t_force_unlock = 0;
+
+void record_refusal(uint64_t key, uint32_t node, std::string_view reason) {
+    if (reason.empty()) reason = "refused";
+    t_last_refusal.assign(reason.data(), reason.size());
+    KilnSkillsUnlockRefusal r{};
+    r.world = static_cast<uint32_t>(key >> 32);
+    r.entity = static_cast<KilnEntity>(key & 0xffffffffu);
+    r.node = node;
+    size_t n = std::min(reason.size(), sizeof(r.reason) - 1);
+    while (n > 0 && n < reason.size() && (static_cast<unsigned char>(reason[n]) & 0xC0u) == 0x80u) --n;
+    std::memcpy(r.reason, reason.data(), n);
+    r.reason[n] = '\0';
+    std::lock_guard lock(g_refusal_mu);
+    r.seq = ++g_refusal_seq;
+    if (g_refusals.size() < 64) g_refusals.push_back(r);
+    else g_refusals[r.seq % 64] = r;
+}
+
+int32_t call_guard_seh(KilnSkillsUnlockGuardFn cb, uint32_t world, KilnEntity entity, uint32_t node,
+                       uint8_t cur_level, uint8_t max_level, uint16_t cost, uint8_t is_shadow,
+                       char* reason_buf, size_t reason_cap, void* user, bool* faulted) {
+    __try {
+        return cb(world, entity, node, cur_level, max_level, cost, is_shadow, reason_buf, reason_cap, user);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *faulted = true;
+        return 1;
+    }
+}
+
+bool check_unlock_guard(uint64_t key, uint32_t node, uint8_t cur_level, uint8_t max_level, uint16_t cost,
+                        bool is_shadow, std::string* out_reason) {
+    if (!g_guard_on.load(std::memory_order_acquire) || t_force_unlock > 0 || !key || (key >> 32) != KILN_WORLD_SERVER)
+        return true;
+    const GuardSnap* gs = g_guard.get();
+    if (!gs || !gs->cb) return true;
+    char reason_buf[192] = {};
+    bool faulted = false;
+    const int32_t allow = call_guard_seh(gs->cb, static_cast<uint32_t>(key >> 32), static_cast<KilnEntity>(key & 0xffffffffu),
+                                         node, cur_level, max_level, cost, is_shadow ? 1u : 0u, reason_buf, sizeof reason_buf,
+                                         gs->user, &faulted);
+    if (faulted) {
+        logf(KILN_LOG_WARN, "skills: pre-unlock guard callback faulted on node 0x%08x; allowing unlock", node);
+        return true;
+    }
+    if (allow != 0) return true;
+    reason_buf[sizeof(reason_buf) - 1] = '\0';
+    *out_reason = reason_buf[0] ? std::string(reason_buf) : std::string("refused");
+    return false;
+}
 std::atomic<bool> g_bridges_sym{false};  // skills.functions + skills/TreeConnected resolved
 std::atomic<bool> g_conn_faulted{false}; // skills/TreeConnected hook faulted
 std::atomic<bool> g_bridges_on{false};   // skills/TreeConnected hook is installed and active
@@ -394,7 +454,8 @@ void sync_shadow_active_locked() {
     const bool any = g_any.load(std::memory_order_relaxed);
     const bool cost_any = g_cost_any.load(std::memory_order_relaxed);
     const bool cost_wait = g_cost_wait.load(std::memory_order_relaxed);
-    g_shadow_active.sync(any, cost_any, cost_wait);
+    const bool guard_on = g_guard_on.load(std::memory_order_relaxed);
+    g_shadow_active.sync(any, cost_any, cost_wait, guard_on, false);
     bool owners_dirty = false;
     if (was_server && !g_shadow_active.server()) {
         // Active -> idle: drop stale server component addresses immediately and force a fresh scan on re-activation.
@@ -704,6 +765,8 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
     // before the game's setter returns. Its scope changes must not lose this unlock's already-checked discount.
     f.key = owner_of(ev.unlocked);
     f.scoped = t_scope_key != 0;
+    t_last_refusal.clear();
+    const bool is_undo = f.g.on && f.g.key == f.key && f.g.node == ev.nodeId;
 
     if (g_any.load(std::memory_order_relaxed)) {
         const NodesSnap* ns = g_nodes.get();
@@ -716,6 +779,19 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
                 ev.cancel(false);  // a scratch list: a shadow node cannot go into UnlockedSkillNodes
                 return;
             }
+            const uint8_t max = it->second.max;
+            if (ev.unlock && !is_undo && t_force_unlock == 0 && (key >> 32) == KILN_WORLD_SERVER &&
+                g_guard_on.load(std::memory_order_acquire)) {
+                const uint8_t cur_lv = level_of(key, ev.nodeId);
+                if (max == 0 ? cur_lv < 1 : cur_lv < max) {
+                    std::string why;
+                    if (!check_unlock_guard(key, ev.nodeId, cur_lv, max, it->second.cost, true, &why)) {
+                        record_refusal(key, ev.nodeId, why);
+                        ev.cancel(false);
+                        return;
+                    }
+                }
+            }
             // Read native list before taking g_mu (never run SEH under a lock).
             uint32_t list_ids[256];
             uint8_t list_levels[256];
@@ -724,7 +800,6 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
             const repair::Graph* ng = g_native_graph.get();
             const bool have_list = !ev.unlock && ng && !ng->nodes.empty() &&
                                    read_unlocked_list(ev.unlocked, list_ids, list_levels, 256, &list_slots);
-            const uint8_t max = it->second.max;
             bool ok = false;
             std::lock_guard lock(g_mu);
             edit_locked(key, [&](Levels& lv) {
@@ -762,6 +837,21 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
         }
     }
     if (t_node_set.depth < NodeSetStack::kCap) t_node_set.frames[t_node_set.depth++] = f;
+    if (ev.unlock && !is_undo && t_force_unlock == 0 && f.key && (f.key >> 32) == KILN_WORLD_SERVER &&
+        g_guard_on.load(std::memory_order_acquire)) {
+        NativeNode nn{};
+        const bool have_nn = g_native_node && g_native_node(ev.nodeId, ev.tree, &nn);
+        const int raw_cur = list_level(ev.nodeId, static_cast<const uint8_t*>(ev.unlocked));
+        const uint8_t cur_lv = raw_cur > 0 ? static_cast<uint8_t>(raw_cur) : 0;
+        if (!have_nn || (nn.max == 0 ? cur_lv < 1 : cur_lv < nn.max)) {
+            std::string why;
+            if (!check_unlock_guard(f.key, ev.nodeId, cur_lv, have_nn ? nn.max : 0, have_nn ? nn.cost : 0, false, &why)) {
+                record_refusal(f.key, ev.nodeId, why);
+                ev.cancel(false);
+                return;
+            }
+        }
+    }
 }
 
 void on_set_after(gf::skills::nodeSet::AfterEvent& ev) {
@@ -1095,7 +1185,8 @@ void sync_shadow_hooks_locked() {
     const uint32_t lvl = g_level.load(std::memory_order_acquire);
     const bool want_any = g_any.load(std::memory_order_acquire) || g_tree_hold;
     const bool want_cost = g_cost_any.load(std::memory_order_acquire);
-    const bool want_core = lvl >= 1 && (want_any || want_cost);
+    const bool want_guard = g_guard_on.load(std::memory_order_acquire);
+    const bool want_core = lvl >= 1 && (want_any || want_cost || want_guard);
     const bool want_conn = want_core && want_any && g_bridges_sym.load(std::memory_order_acquire) &&
                            !g_conn_faulted.load(std::memory_order_acquire);
     const bool want_ui = lvl >= 2 && want_any;
@@ -1223,7 +1314,14 @@ bool init(const KilnApi* api, KilnOwner owner) {
     }
     {
         std::lock_guard lock(g_mu);
+        g_guard_on.store(false, std::memory_order_release);
+        g_guard.publish(std::make_unique<GuardSnap>());
         sync_shadow_active_locked();
+    }
+    {
+        std::lock_guard lock(g_refusal_mu);
+        g_refusals.clear();
+        g_refusal_seq = 0;
     }
     g_lazy_hooks_ready.store(false, std::memory_order_release);
     g_faulted.store(false, std::memory_order_release);
@@ -1976,6 +2074,54 @@ KilnResult t_is_unlocked(KilnEntity e, uint32_t node, int32_t* unlocked, int32_t
     if (!ru.ok() || !rr.ok()) return KILN_ERR_INTERNAL;
     if (unlocked) *unlocked = ru.value ? 1 : 0;
     if (reachable) *reachable = rr.value ? 1 : 0;
+    return KILN_OK;
+}
+
+KilnResult t_set_unlock_guard(KilnOwner, KilnSkillsUnlockGuardFn cb, void* user) {
+    if (cb && !g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    bool was_server = false;
+    bool was_client = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        auto snap = std::make_unique<GuardSnap>();
+        snap->cb = cb;
+        snap->user = user;
+        g_guard.publish(std::move(snap));
+        g_guard_on.store(cb != nullptr, std::memory_order_release);
+        sync_shadow_active_locked();
+    }
+    sync_shadow_hooks();
+    if (cb && !g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    refresh_activated_worlds(was_server, was_client);
+    return KILN_OK;
+}
+
+KilnResult t_unlock_refusals(uint64_t after_seq, KilnSkillsUnlockRefusal* out, uint32_t cap, uint32_t* n) {
+    std::lock_guard lock(g_refusal_mu);
+    std::vector<KilnSkillsUnlockRefusal> v;
+    for (const auto& r : g_refusals)
+        if (r.seq > after_seq) v.push_back(r);
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.seq < b.seq; });
+    if (n) *n = static_cast<uint32_t>(v.size());
+    for (uint32_t i = 0; i < v.size() && i < cap && out; ++i) out[i] = v[i];
+    return out && v.size() > cap ? KILN_ERR_BUFFER_TOO_SMALL : KILN_OK;
+}
+
+KilnResult t_last_unlock_refusal(char* buf, size_t cap, size_t* out_len) {
+    if (out_len) *out_len = t_last_refusal.size();
+    if (!buf) return KILN_OK;
+    if (cap == 0) return KILN_ERR_BUFFER_TOO_SMALL;
+    const size_t n = std::min(cap - 1, t_last_refusal.size());
+    std::memcpy(buf, t_last_refusal.data(), n);
+    buf[n] = '\0';
+    return cap > t_last_refusal.size() ? KILN_OK : KILN_ERR_BUFFER_TOO_SMALL;
+}
+
+KilnResult t_unlock_force_scope(int32_t on) {
+    if (on) ++t_force_unlock;
+    else if (t_force_unlock > 0) --t_force_unlock;
     return KILN_OK;
 }
 

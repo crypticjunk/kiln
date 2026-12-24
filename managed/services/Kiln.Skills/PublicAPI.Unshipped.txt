@@ -1,4 +1,26 @@
 #nullable enable
+Kiln.GameNodeRefusedMessage
+Kiln.GameNodeRefusedMessage.<Clone>$() -> Kiln.GameNodeRefusedMessage!
+Kiln.GameNodeRefusedMessage.Deconstruct(out uint Node, out string! Reason) -> void
+Kiln.GameNodeRefusedMessage.Equals(Kiln.GameNodeRefusedMessage? other) -> bool
+Kiln.GameNodeRefusedMessage.GameNodeRefusedMessage(uint Node, string! Reason) -> void
+Kiln.GameNodeRefusedMessage.Node.get -> uint
+Kiln.GameNodeRefusedMessage.Node.init -> void
+Kiln.GameNodeRefusedMessage.Reason.get -> string!
+Kiln.GameNodeRefusedMessage.Reason.init -> void
+Kiln.GameNodeUnlockingEvent
+Kiln.GameNodeUnlockingEvent.Cost.get -> int
+Kiln.GameNodeUnlockingEvent.CurrentLevel.get -> int
+Kiln.GameNodeUnlockingEvent.DisplayName.get -> string!
+Kiln.GameNodeUnlockingEvent.DisplayNameSource.get -> Kiln.DisplayNameSource
+Kiln.GameNodeUnlockingEvent.IsShadow.get -> bool
+Kiln.GameNodeUnlockingEvent.MaxLevel.get -> int
+Kiln.GameNodeUnlockingEvent.NextLevel.get -> int
+Kiln.GameNodeUnlockingEvent.NodeId.get -> uint
+Kiln.GameNodeUnlockingEvent.Player.get -> Kiln.EntityId
+Kiln.GameNodeUnlockingEvent.Pool.get -> string?
+Kiln.GameNodeUnlockingEvent.Reason.get -> string!
+Kiln.GameNodeUnlockingEvent.Reason.set -> void
 Kiln.SkillTreeCanvasRefusal.ModUnloaded = 6 -> Kiln.SkillTreeCanvasRefusal
 Kiln.GameTreeLabelEdit
 Kiln.GameTreeLabelEdit.Class.get -> string?
@@ -90,11 +112,17 @@ Kiln.GameTreeSnapshot.Links.get -> System.Collections.Generic.IReadOnlyList<Kiln
 Kiln.GameTreeSnapshot.Nodes.get -> System.Collections.Generic.IReadOnlyList<Kiln.GameTreeNodeSnapshot!>!
 Kiln.GameTreeSnapshot.Roots.get -> System.Collections.Generic.IReadOnlyList<uint>!
 ~override Kiln.GameTreeLinkSnapshot.Equals(object obj) -> bool
+override Kiln.GameNodeRefusedMessage.Equals(object? obj) -> bool
+override Kiln.GameNodeRefusedMessage.GetHashCode() -> int
+override Kiln.GameNodeRefusedMessage.ToString() -> string!
+override Kiln.GameNodeUnlockingEvent.ToString() -> string!
 override Kiln.GameTreeLinkSnapshot.GetHashCode() -> int
 ~override Kiln.GameTreeLinkSnapshot.ToString() -> string
 override Kiln.GameTreeNodeSnapshot.Equals(object? obj) -> bool
 override Kiln.GameTreeNodeSnapshot.GetHashCode() -> int
 override Kiln.GameTreeNodeSnapshot.ToString() -> string!
+static Kiln.GameNodeRefusedMessage.operator !=(Kiln.GameNodeRefusedMessage? left, Kiln.GameNodeRefusedMessage? right) -> bool
+static Kiln.GameNodeRefusedMessage.operator ==(Kiln.GameNodeRefusedMessage? left, Kiln.GameNodeRefusedMessage? right) -> bool
 static Kiln.GameTree.For(Kiln.GameTreeContext! context) -> Kiln.GameTreeLayout!
 static Kiln.GameTree.ReadBase() -> Kiln.GameTreeSnapshot!
 static Kiln.GameTree.SetLabels(params Kiln.GameTreeLabelEdit![]! labels) -> int

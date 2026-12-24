@@ -80,6 +80,12 @@ uint64_t t_cost_seq();
 // the discount noted for the scoped NodeSet that follows, as the game's Reachable notes it (kiln_skills.h cost_unlock).
 KilnResult t_cost_unlock(uint32_t world, KilnEntity e, uint32_t node, void* tree, int32_t note, uint32_t* paid);
 
+// Pre-unlock guard & refusal ring (kiln#393): cancelable GameNodeUnlockingEvent and refusal reasons for players.
+KilnResult t_set_unlock_guard(KilnOwner owner, KilnSkillsUnlockGuardFn cb, void* user);
+KilnResult t_unlock_refusals(uint64_t after_seq, KilnSkillsUnlockRefusal* out, uint32_t cap, uint32_t* n);
+KilnResult t_last_unlock_refusal(char* buf, size_t cap, size_t* out_len);
+KilnResult t_unlock_force_scope(int32_t on);
+
 // table
 KilnResult t_nodes(uint32_t* out, uint32_t cap, uint32_t* n);
 KilnResult t_get(uint32_t world, KilnEntity e, KilnSkillsShadowEntry* out, uint32_t cap, uint32_t* n);

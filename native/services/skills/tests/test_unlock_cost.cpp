@@ -1908,6 +1908,105 @@ void kiln395_a_no_of_the_join_check_takes_out_only_what_is_not_linked() {
     CHECK(p.join_check() && p.repaired().empty());
     CHECK(is(kNear, p.ui, TREE) && is(kLeaf, p.ui, TREE));  // the rest stays
 }
+
+// kiln#393 (a): cancelable pre-unlock guard before game-tree and shadow nodes unlock, with refusal ring + force scope.
+void kiln393_pre_unlock_guard_allows_cancels_and_respects_force() {
+    set_tree({}, {});
+    t_cost_wait(0);
+    t_cost_forget(KILN_WORLD_SERVER, kPlayer);
+    t_cost_forget(KILN_WORLD_SERVER, kOther);
+    init(&api, 1);
+    set_native_cost(&native_node);
+    // starts idle: no shadow nodes, no cost rules, no guard
+    CHECK(gf_subs.empty() && !g_shadow_active.server());
+
+    struct GuardState {
+        int calls = 0;
+        uint32_t deny_node = 0;
+        uint8_t last_cur = 255, last_max = 255, last_shadow = 255;
+        uint16_t last_cost = 0;
+        const char* reason = "need mastery";
+    } gs;
+    auto cb = [](uint32_t world, KilnEntity entity, uint32_t node, uint8_t cur, uint8_t max_lv, uint16_t cost,
+                 uint8_t is_shadow, char* reason_buf, size_t cap, void* user) -> int32_t {
+        auto* s = static_cast<GuardState*>(user);
+        ++s->calls;
+        s->last_cur = cur;
+        s->last_max = max_lv;
+        s->last_cost = cost;
+        s->last_shadow = is_shadow;
+        if (world == KILN_WORLD_SERVER && entity == kPlayer && node == s->deny_node) {
+            if (reason_buf && cap) std::snprintf(reason_buf, cap, "%s", s->reason);
+            return 0;
+        }
+        return 1;
+    };
+
+    // arming the guard arms the hooks even with 0 shadow nodes and 0 cost rules
+    CHECK(t_set_unlock_guard(1, cb, &gs) == KILN_OK);
+    CHECK(!gf_subs.empty() && g_shadow_active.server());
+
+    Player p;
+    fresh(p, kPlayer);
+
+    // native node vetoed: NodeSet returns false, refusal recorded in ring and thread-local buffer
+    gs.deny_node = A;
+    CHECK(!hk_set(A, p.list, true, TREE));
+    CHECK(gs.calls == 1 && gs.last_cur == 0 && gs.last_max == 0 && gs.last_cost == 2 && gs.last_shadow == 0);
+    p.rebuild();
+    CHECK(!game_is(A, p.ui, TREE));
+    char last_buf[192] = {};
+    size_t last_len = 0;
+    CHECK(t_last_unlock_refusal(last_buf, sizeof last_buf, &last_len) == KILN_OK && std::string(last_buf) == "need mastery");
+    KilnSkillsUnlockRefusal refs[8] = {};
+    uint32_t rcount = 0;
+    CHECK(t_unlock_refusals(0, refs, 8, &rcount) == KILN_OK && rcount == 1);
+    CHECK(refs[0].entity == kPlayer && refs[0].node == A && std::string(refs[0].reason) == "need mastery");
+    const uint64_t seq1 = refs[0].seq;
+
+    // native node allowed: unlocks normally and advances level
+    CHECK(hk_set(B, p.list, true, TREE));
+    CHECK(gs.calls == 2 && gs.last_cur == 0 && gs.last_max == 3 && gs.last_cost == 3 && gs.last_shadow == 0);
+    CHECK(hk_set(B, p.list, true, TREE));
+    CHECK(gs.calls == 3 && gs.last_cur == 1);
+
+    // forced unlock skips the guard even for a denied node
+    CHECK(t_unlock_force_scope(1) == KILN_OK);
+    CHECK(hk_set(A, p.list, true, TREE));
+    CHECK(t_unlock_force_scope(0) == KILN_OK);
+    CHECK(gs.calls == 3);  // guard did not run
+    p.rebuild();
+    CHECK(game_is(A, p.ui, TREE));
+
+    // scratch list (unmapped component, key == 0) never invokes the guard
+    Player scratch;
+    CHECK(hk_set(B, scratch.list, true, TREE));
+    CHECK(gs.calls == 3);
+
+    // shadow node vetoed and allowed
+    constexpr uint32_t S = 0x55550001u;
+    set_tree({ShadowNode{S, 4, 2, 256, {{A, true}}, {}, false}}, {});
+    gs.deny_node = S;
+    gs.reason = "shadow blocked";
+    CHECK(!hk_set(S, p.list, true, TREE));
+    CHECK(gs.calls == 4 && gs.last_cur == 0 && gs.last_max == 2 && gs.last_cost == 4 && gs.last_shadow == 1);
+    CHECK(level_of(key_of(KILN_WORLD_SERVER, kPlayer), S) == 0);
+    CHECK(t_unlock_refusals(seq1, refs, 8, &rcount) == KILN_OK && rcount == 1);
+    CHECK(refs[0].node == S && std::string(refs[0].reason) == "shadow blocked");
+
+    gs.deny_node = 0;
+    CHECK(hk_set(S, p.list, true, TREE));
+    CHECK(gs.calls == 5 && level_of(key_of(KILN_WORLD_SERVER, kPlayer), S) == 1);
+
+    // unlearn skips the guard
+    CHECK(hk_set(S, p.list, false, TREE));
+    CHECK(gs.calls == 5 && level_of(key_of(KILN_WORLD_SERVER, kPlayer), S) == 0);
+
+    // clearing shadow tree and guard disarms hooks cleanly
+    set_tree({}, {});
+    CHECK(t_set_unlock_guard(1, nullptr, nullptr) == KILN_OK);
+    CHECK(gf_subs.empty() && !g_shadow_active.server());
+}
 }  // namespace
 }  // namespace kiln::skills::shadow
 
@@ -1940,6 +2039,7 @@ int main() {
     kiln395_an_unseen_node_never_disconnects_a_tree();
     kiln395_a_known_bridge_still_holds_and_the_other_answers_stand();
     kiln395_a_no_of_the_join_check_takes_out_only_what_is_not_linked();
+    kiln393_pre_unlock_guard_allows_cancels_and_respects_force();
     std::printf("test_unlock_cost: %d PASS, %d FAIL\n", pass, fail);
     return fail ? 1 : 0;
 }

@@ -93,6 +93,24 @@ internal static unsafe class SkillsNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct UnlockRefusal
+    {
+        public ulong Seq;
+        public uint World, Entity, Node;
+        public fixed byte Reason[192];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Table10Guard
+    {
+        public Table10 Base10;
+        public delegate* unmanaged[Cdecl]<ulong, delegate* unmanaged[Cdecl]<uint, uint, uint, byte, byte, ushort, byte, byte*, nuint, void*, int>, void*, int> SetUnlockGuard;
+        public delegate* unmanaged[Cdecl]<ulong, UnlockRefusal*, uint, uint*, int> UnlockRefusals;
+        public delegate* unmanaged[Cdecl]<byte*, nuint, nuint*, int> LastUnlockRefusal;
+        public delegate* unmanaged[Cdecl]<int, int> UnlockForceScope;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct ShadowEntry
     {
         public uint Node;

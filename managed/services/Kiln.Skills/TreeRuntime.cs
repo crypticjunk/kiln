@@ -289,6 +289,7 @@ public static partial class Skills
                 SkillsInternals.Warn($"game tree gate: {ex.Message}");
             }
             TalentNet.Start();
+            GameNodeUnlockingHost.Start();
             TalentCommands.Start();
             try
             {

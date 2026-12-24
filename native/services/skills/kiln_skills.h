@@ -151,6 +151,23 @@ typedef struct KilnSkillsPaid {
     uint16_t reserved;
 } KilnSkillsPaid;
 
+/* One refused game-tree unlock (from GameNodeUnlockingEvent or insufficient named pool points; kiln#393). */
+typedef struct KilnSkillsUnlockRefusal {
+    uint64_t seq;
+    uint32_t world;
+    KilnEntity entity;
+    uint32_t node;
+    char reason[192];
+} KilnSkillsUnlockRefusal;
+
+/* Pre-unlock guard callback (kiln#393): runs inside NodeSet(unlock=true) before a game-tree or shadow node unlocks
+ * (never on unlearn, respec, login migration, unlearn-undo, or forced unlocks). Returns 1 to allow, 0 to cancel
+ * (writing UTF-8 reason into reason_buf when reason_cap > 0). Any thread (game job thread or tick thread); must not
+ * throw. */
+typedef int32_t(KILN_CALL* KilnSkillsUnlockGuardFn)(uint32_t world, KilnEntity entity, uint32_t node,
+                                                    uint8_t current_level, uint8_t max_level, uint16_t cost,
+                                                    uint8_t is_shadow, char* reason_buf, size_t reason_cap, void* user);
+
 typedef struct KilnSkillsApi {
     KilnServiceHeader header; /* { sizeof(KilnSkillsApi), KILN_SKILLS_VERSION } */
     KilnResult(KILN_CALL* status)(KilnSkillsStatus* out);
@@ -312,6 +329,19 @@ typedef struct KilnSkillsApi {
      * released so mods can inspect base_tree and set positions/labels in every start mode. Pass cb = NULL to clear.
      * Appended (1.0, kiln#389): check header.size before use. */
     KilnResult(KILN_CALL* set_prepare_callback)(KilnOwner owner, void(KILN_CALL* cb)(void* user), void* user);
+    /* Pre-unlock guard for GameNodeUnlockingEvent (1.0, kiln#393). Pass cb = NULL to disarm. Arms the shadow/cost hooks
+     * while active so native and shadow nodes are both guarded. Any thread. Appended: check header.size before use. */
+    KilnResult(KILN_CALL* set_unlock_guard)(KilnOwner owner, KilnSkillsUnlockGuardFn cb, void* user);
+    /* Drains refused game-tree unlocks with seq > after_seq (ring of 64), for showing refusal reasons to players.
+     * Any thread. Appended (1.0, kiln#393): check header.size before use. */
+    KilnResult(KILN_CALL* unlock_refusals)(uint64_t after_seq, KilnSkillsUnlockRefusal* out, uint32_t capacity,
+                                           uint32_t* out_count);
+    /* Thread-local refusal reason from the most recent cancelled unlock on this thread (for kiln.progression Unlock to
+     * surface the mod's cancellation reason). Any thread. Appended (1.0, kiln#393): check header.size before use. */
+    KilnResult(KILN_CALL* last_unlock_refusal)(char* buffer, size_t cap, size_t* out_len);
+    /* Thread-local force scope: while > 0, NodeSet(unlock=true) skips the pre-unlock guard and pool affordability check
+     * (used by Progression.Unlock(..., force: true) and unlearn-undo). Any thread. Appended (1.0, kiln#393). */
+    KilnResult(KILN_CALL* unlock_force_scope)(int32_t on);
 } KilnSkillsApi;
 
 #ifdef __cplusplus
