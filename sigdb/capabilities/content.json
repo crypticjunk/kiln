@@ -1586,7 +1586,7 @@
             "keen::ecs::TemplateResource.farCulling",
             "keen::ecs::TemplateResource.omitTransformReplication"
           ],
-          "at": "native/services/content/template_flags.h:203-233"
+          "at": "native/services/content/template_flags.h:216-267"
         }
       ],
       "api": [

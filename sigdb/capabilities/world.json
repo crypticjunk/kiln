@@ -1948,8 +1948,8 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_world_relevance.h:1-30",
-        "native/services/world/relevance_range.cpp:445-454",
-        "native/services/world/relevance_range.cpp:528-531"
+        "native/services/world/relevance_range.cpp:468-477",
+        "native/services/world/relevance_range.cpp:551-554"
       ],
       "confidence": "checked",
       "note": "Server-only per-template visibility range service table published by kiln-world.dll; nothing is hooked until a mod sets a non-zero range. See docs/re/world.md 'Per-template visibility range'."
@@ -1988,17 +1988,17 @@
         {
           "symbol": "world/ObserverList",
           "mode": "observe",
-          "at": "native/services/world/relevance_range.cpp:298"
+          "at": "native/services/world/relevance_range.cpp:325"
         },
         {
           "symbol": "world/RelevanceScalar",
           "mode": "steer",
-          "at": "native/services/world/relevance_range.cpp:299-300"
+          "at": "native/services/world/relevance_range.cpp:326-327"
         },
         {
           "symbol": "world/RelevanceAvx2",
           "mode": "steer",
-          "at": "native/services/world/relevance_range.cpp:301-302"
+          "at": "native/services/world/relevance_range.cpp:328-329"
         }
       ],
       "writes": [
@@ -2039,8 +2039,8 @@
       ],
       "evidence": [
         "sigdb/symbols/server.d/world-relevance.json:1-76",
-        "native/services/world/relevance_range.cpp:298-302",
-        "native/services/world/relevance_range.cpp:458-506",
+        "native/services/world/relevance_range.cpp:325-329",
+        "native/services/world/relevance_range.cpp:481-529",
         "native/services/world/relevance_range_core.h:157-216",
         "managed/services/Kiln.World/RelevanceRange.cs:66-140",
         "managed/services/Kiln.World/WorldRows.cs:40-44"
