@@ -77,6 +77,13 @@ KilnResult KILN_CALL local_read(uint64_t, uint8_t*, uint32_t, KilnKnowledgeLocal
 KilnResult KILN_CALL local_unwatch(uint64_t) { return KILN_ERR_UNAVAILABLE; }
 void local_journal_owner_gone(KilnOwner) {}
 void local_journal_main() {}
+// nor the client's per-NPC dialogue snapshot (local_npc_dialogue.cpp, 1.0, kiln#435)
+KilnResult KILN_CALL local_npc_dialogue_summary(KilnNpcDialogueSummary*, KilnEntity*, uint32_t, uint32_t*) {
+    return KILN_ERR_UNAVAILABLE;
+}
+KilnResult KILN_CALL local_npc_dialogue_read(KilnEntity, KilnNpcDialogueOption*, uint32_t, uint32_t*, uint32_t,
+                                             KilnNpcDialogueInfo*) { return KILN_ERR_UNAVAILABLE; }
+void local_npc_dialogue_main() {}
 bool npc_unlock_pages_server(uint64_t[2], uint32_t*, uint16_t*, uint32_t*) { return false; }
 void roster_main() {}
 void roster_ready() {}
