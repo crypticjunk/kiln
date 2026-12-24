@@ -186,17 +186,10 @@ pub fn deploy(a: DeployArgs, json: bool) -> Result<i32> {
 
 pub fn pack(a: PackArgs, json: bool) -> Result<i32> {
     let p = Project::find(a.project.as_deref())?;
-    let left = left_out_blocks(&p.dir);
+    // before the build, what is wrong with the files as they are; after it, also a file the build did not make
+    let left = left_out_blocks(&p.dir, false);
     if !left.is_empty() {
-        if json {
-            out::print_json(&json!({"ok": false, "zip": null, "package": null, "diagnostics": left}));
-        } else {
-            for d in &left {
-                eprintln!("{}:{}:{}: {} {}: {}", d.file, d.line, d.col, d.severity.as_str(), d.code, d.message);
-            }
-            eprintln!("kiln pack: not packed: the game would go on without these blocks (kiln lint says it too)");
-        }
-        return Ok(1);
+        return Ok(not_packed(&left, json));
     }
     if p.kind == Kind::Native {
         return pack_native(&p, a.config.as_deref(), a.output.as_deref(), json);
@@ -223,6 +216,15 @@ pub fn pack(a: PackArgs, json: bool) -> Result<i32> {
         if f.is_file() {
             package = Value::String(f.display().to_string());
         }
+        let left = left_out_blocks(&p.dir, true);
+        if !left.is_empty() {
+            for made in [&zip, &package] {
+                if let Some(made) = made.as_str() {
+                    std::fs::remove_file(made)?;
+                }
+            }
+            return Ok(not_packed(&left, json));
+        }
     }
     if json {
         out::print_json(&json!({"ok": ok, "zip": zip, "package": package}));
@@ -232,12 +234,28 @@ pub fn pack(a: PackArgs, json: bool) -> Result<i32> {
     Ok(if ok { 0 } else { 1 })
 }
 
-/// What `kiln lint` says the game would go on without, of the errors it has: a block reference that is refused (KL314) and what
-/// an animation or body block's cook lacks (KL327). `kiln pack` does not ship those.
-fn left_out_blocks(dir: &Path) -> Vec<kiln_manage::lint::Diagnostic> {
+/// What `kiln lint` says the game would go on without: a block reference that is refused (KL314, where it is an error) and what
+/// an animation or body block's cook lacks (KL327; a missing file is only a warning until `built`). `kiln pack` does not ship those.
+fn left_out_blocks(dir: &Path, built: bool) -> Vec<kiln_manage::lint::Diagnostic> {
     use kiln_manage::lint::{LintOptions, Severity, lint_paths};
-    let report = lint_paths(&[dir.to_path_buf()], &LintOptions::default());
-    report.diagnostics.into_iter().filter(|d| d.severity == Severity::Error && matches!(d.code.as_str(), "KL314" | "KL327")).collect()
+    let report = lint_paths(&[dir.to_path_buf()], &LintOptions { no_catalog: true, ..Default::default() });
+    report.diagnostics.into_iter().filter(|d| match d.code.as_str() {
+        "KL314" => d.severity == Severity::Error,
+        "KL327" => built || d.severity == Severity::Error,
+        _ => false,
+    }).collect()
+}
+
+fn not_packed(left: &[kiln_manage::lint::Diagnostic], json: bool) -> i32 {
+    if json {
+        out::print_json(&json!({"ok": false, "zip": null, "package": null, "diagnostics": left}));
+    } else {
+        for d in left {
+            eprintln!("{}:{}:{}: {} {}: {}", d.file, d.line, d.col, d.severity.as_str(), d.code, d.message);
+        }
+        eprintln!("kiln pack: not packed: the game would go on without these blocks (kiln lint says it too)");
+    }
+    1
 }
 
 // ---- native (CMake) ----
@@ -277,6 +295,10 @@ fn native_build(p: &Project, config: Option<&str>, server: Option<&Path>, extra:
 fn pack_native(p: &Project, config: Option<&str>, output: Option<&Path>, json: bool) -> Result<i32> {
     if !native_build(p, config, None, &[], json)? {
         return Ok(1);
+    }
+    let left = left_out_blocks(&p.dir, true);
+    if !left.is_empty() {
+        return Ok(not_packed(&left, json));
     }
     let m = p.native_manifest()?;
     let id = m["id"].as_str().unwrap_or("native-mod").to_string();

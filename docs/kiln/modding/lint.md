@@ -721,7 +721,7 @@ kiln.mod.json:6:29: warning KL326: shaders/build/swirl.spv has a hook that reads
 Fix: `"dependencies": { "kiln": ">=0.2.0-dev.33.28" }`, or take the new values out of the hook and build the module again.
 
 ### KL327 block-cook
-Error. An animation or body block of a `blocks/*.json` names something its cook needs and the mod does not have: a `clips` or `model` file that is not there, or a clip the glTF has no animation by the name of (a state's, a layer's, a blend's). `kiln cook` in your project fails on it. A player's game cooks everything else and goes on without that block and what needs it, and its kiln.log says why. `kiln pack` does not pack such a mod.
+Error for a clip the glTF has no animation by the name of (a state's, a layer's, a blend's); a warning for a `clips` or `model` file that is not there, since your build may make it. An animation or body block of a `blocks/*.json` names something its cook needs and the mod does not have. A player's game cooks everything else and goes on without that block and what needs it, and its kiln.log says why. `kiln pack` does not pack such a mod: it asks before the build, and again after it for a file the build did not make.
 ```text
 blocks/fox.json:4:72: error KL327: animation fox-moves: models/fox.gltf has no animation "Wlak", so it cannot be cooked and the game goes on without the block; did you mean "Walk"?
 ```

@@ -2516,8 +2516,8 @@ fn quests(out: &mut Out, m: &LMod) {
 /// Names inside a mod's blocks/*.json: a block field takes a block inline or by name. A name with ':' is another mod's and is not checked; blocks the
 /// mod's code defines count when the name appears in its code, so these are warnings. The rest is what Kiln.Blocks refuses at load, said earlier.
 /// KL327: what an animation or body block of one file asks of the cook that is not there. The cook fails on it, and a player's game
-/// goes on without the block (tools/animcook/anicook/blocks.py): a clips or model file the mod does not have, and a clip the
-/// glTF has no animation by the name of. A block written in code is not seen.
+/// goes on without the block (tools/animcook/anicook/blocks.py): a clips or model file the mod does not have (a warning), and a
+/// clip the glTF has no animation by the name of. A block written in code is not seen.
 fn block_cook(out: &mut Out, m: &LMod, f: &LFile) {
     let Some(r) = &f.root else { return };
     if super::isolated() {
@@ -2534,7 +2534,8 @@ fn block_cook(out: &mut Out, m: &LMod, f: &LFile) {
         let Some(name) = file.as_str() else { return false };
         let gone = !m.root.join(name).is_file();
         if gone {
-            out.push(Diagnostic::new(&f.display, codes::BLOCK_COOK, file.span, &format!("{who}: {name} is not a file of the mod: nothing of it is cooked, and the game goes on without the block")));
+            // a warning: a build may make the file (`kiln pack` asks again after it)
+            out.push(Diagnostic::new(&f.display, codes::BLOCK_COOK, file.span, &format!("{who}: {name} is not a file of the mod: unless the build makes it, nothing of it is cooked, and the game goes on without the block")).severity(Severity::Warning));
         }
         gone
     };
