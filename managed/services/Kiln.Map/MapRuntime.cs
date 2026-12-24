@@ -310,7 +310,41 @@ internal static class MapRuntime
                 Tab: (uint)MapMenuTab.Character, Frame: > 0, Generation: > 0 } s ||
             (s.Flags & MapNative.StateInGame) != 0)
             return default;
+        // The opener depends on reflected names which may load after service startup.
+        // Only a confirmed Character observation can change the presentation fallback.
+        // An open popup is temporary. A missing popup service prevents guarded
+        // manager admission altogether and needs the original panel instead.
+        EquipmentPanel.ManagerSupport = s.Has(MapNative.OpOpenMenu) &&
+            (!EquipmentManager.InstalledHere || UiNative.ReadPopups() != null);
         return (s.Generation, s.Frame);
+    }
+
+    // The opening HUD is not the selected tab. The map key may report
+    // ScreenStandalone even though the tabbed menu is also drawing.
+    internal static EquipmentOverlayHost.Menu OverlayMenu() => OverlayMenuFrom(MapNative.ReadState(out _));
+
+    internal static EquipmentOverlayHost.Menu OverlayMenuFrom(MapStateData? state)
+    {
+        if (state is not { Menu: true, Closing: false, KilnClosing: false,
+                Pending: 0, Frame: > 0, Generation: > 0, Session: > 0 and <= uint.MaxValue } s ||
+            (s.Flags & MapNative.StateInGame) != 0 || !s.Has(MapNative.OpOpenMenu) ||
+            MapControl.Open != 0 || MapPopup.IsOpen || !Queue.IsEmpty)
+            return default;
+        var tab = (MapMenuTab)s.Tab switch
+        {
+            MapMenuTab.Character => HudScreen.Character,
+            MapMenuTab.Inventory => HudScreen.Backpack,
+            MapMenuTab.Map => HudScreen.Map,
+            MapMenuTab.Journal => HudScreen.Journal,
+            MapMenuTab.Crafting => HudScreen.PlayerCrafting,
+            MapMenuTab.Skills => HudScreen.SkillTree,
+            MapMenuTab.Social => HudScreen.Social,
+            _ => HudScreen.Invalid
+        };
+        if (tab == HudScreen.Invalid || (s.Open
+                ? tab != HudScreen.Map || s.Screen is not (MapNative.ScreenStandalone or MapNative.ScreenMenuTab)
+                : s.Screen != MapNative.ScreenNone)) return default;
+        return new(tab, s.Frame, (uint)s.Session, s.Generation);
     }
 
     internal static void ResetForTests()
@@ -337,5 +371,6 @@ internal static class MapStartup
         MapCaps.Rows.Ensure();
         MapRuntime.EnsureStarted();
         EquipmentPanel.CharacterTab = MapRuntime.CharacterMenu;
+        MenuRoutes.Start();
     }
 }

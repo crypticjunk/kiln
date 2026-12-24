@@ -28,7 +28,7 @@ namespace Kiln;
 /// Kiln.Audio will start another pulse.</summary>
 internal sealed record LookSettings(string Look, string Theme, float Background, float Opacity, float Scale, string Language = KilnText.Auto,
     float TextScale = 1f, bool Sounds = true, bool ReducedMotion = false, string Glyphs = "auto", bool KilnMenusAndNotices = true,
-    bool Rumble = false, float RumbleStrength = 1f, int RumbleQuietMs = 300)
+    bool Rumble = false, float RumbleStrength = 1f, int RumbleQuietMs = 300, bool EquipmentManager = false)
 {
     public static readonly LookSettings Default = new("game", "", 0.55f, 1f, 1f);
     public static readonly string[] Looks = ["game", "translucent", "kiln", "theme"];
@@ -218,7 +218,7 @@ internal static unsafe class PlayerLook
             return new LookSettings(look, Str("theme", "").Trim(), Num("background", d.Background), Num("opacity", d.Opacity), Num("scale", d.Scale),
                 Str("language", KilnText.Auto), Num("text_scale", d.TextScale), Bool("sounds", d.Sounds), Bool("reduced_motion", d.ReducedMotion),
                 Str("glyphs", d.Glyphs), Bool("kilnMenusAndNotices", d.KilnMenusAndNotices), Bool("rumble", d.Rumble),
-                Num("rumble_strength", d.RumbleStrength), Int("rumble_quiet_ms", d.RumbleQuietMs)).Clamped();
+                Num("rumble_strength", d.RumbleStrength), Int("rumble_quiet_ms", d.RumbleQuietMs), Bool("equipment_manager", false)).Clamped();
         }
         catch (JsonException e)
         {
@@ -404,6 +404,7 @@ internal static unsafe class PlayerLook
         var extra = new (string Key, string Json, bool IsDefault)[]
         {
             ("text_scale", Num(s.TextScale), s.TextScale == d.TextScale), ("sounds", s.Sounds ? "true" : "false", s.Sounds == d.Sounds),
+            ("equipment_manager", s.EquipmentManager ? "true" : "false", !s.EquipmentManager),
             ("reduced_motion", s.ReducedMotion ? "true" : "false", s.ReducedMotion == d.ReducedMotion),
             ("glyphs", ShroudForgePackages.Quote(s.Glyphs), s.Glyphs == d.Glyphs),
             ("kilnMenusAndNotices", s.KilnMenusAndNotices ? "true" : "false", s.KilnMenusAndNotices == d.KilnMenusAndNotices),

@@ -779,7 +779,7 @@ public sealed class SourceTests : IDisposable
         finally { HostAccess.Current = previous; }
         var kiln = SettingsOwners.Source("kiln")!.Owner();
         var keys = kiln.Fields.Select(f => f.Key).ToArray();
-        Assert.Equal(["look.look", "look.opacity", "look.size", "look.text_scale", "look.sounds", "look.reduced_motion", "look.glyphs", "look.rumble",
+        Assert.Equal(["look.look", "look.opacity", "look.size", "look.text_scale", "look.equipment_manager", "look.sounds", "look.reduced_motion", "look.glyphs", "look.rumble",
             "look.language", "menu.kiln_shown", "overlay.memory_check", "menus-client/mainMenuFooter"], keys);
         var footer = kiln.Fields[^1];
         Assert.Equal(("Main menu footer", "Menus"), (footer.Label, footer.Section));
@@ -790,6 +790,8 @@ public sealed class SourceTests : IDisposable
         Assert.Equal(SettingsMarker.None, kiln.Marker);
 
         var src = SettingsOwners.Source("kiln")!;
+        Assert.True(src.Set("look.equipment_manager", true));
+        Assert.True(PlayerLook.Current.EquipmentManager);
         Assert.True(src.Set("look.sounds", false));
         Assert.True(src.Set("look.text_scale", 120.0));
         Assert.True(src.Set("look.glyphs", "playstation"));

@@ -62,13 +62,19 @@ internal static class EquipmentPanel
         }
     }
 
+    // Map updates this capability alongside a confirmed Character observation.
+    // Neither a missing shortcut nor a transient missing sheet changes the mode.
+    internal static volatile bool ManagerSupport = true;
+    internal static bool Classic => !EquipmentOverlayHost.Installed && (!EquipmentManager.InstalledHere ||
+        (!EquipmentManager.Capturing && !ManagerSupport));
     internal static Visit? Current => Volatile.Read(ref _current);
     private static EquipmentSheet? ValidSheet(Visit visit) =>
-        PlayerStorageMirror.Sheet is { Slots.Length: > 0 } s && s.View == visit.View ? s : null;
+        Classic && PlayerStorageMirror.Sheet is { Slots.Length: > 0 } s && s.View == visit.View ? s : null;
     internal static uint Demand => Current is { } v && ValidSheet(v) != null ? 1u : 0u;
     internal static uint Capture => Current is { Focused: true } v && ValidSheet(v) != null ? 1u : 0u;
-    private static bool SharedMenu(GameScreen screen) =>
-        screen.State == GameUiState.Play && !screen.PopupOpen && screen.Crafting == null &&
+    private static bool SharedMenu(GameScreen screen) => MenuHud(screen) && screen.Crafting == null;
+    internal static bool MenuHud(GameScreen screen) =>
+        screen.State == GameUiState.Play && !screen.PopupOpen &&
         screen.Hud is HudScreen.InGameMenu or HudScreen.Map or HudScreen.Journal or HudScreen.Character
             or HudScreen.PlayerCrafting or HudScreen.Backpack or HudScreen.SkillTree or HudScreen.Social;
 
@@ -88,6 +94,8 @@ internal static class EquipmentPanel
 
     internal static void SheetChanged()
     {
+        if (EquipmentManager.InstalledHere) EquipmentMoves.SheetChanged();
+        EquipmentOverlayHost.SheetChanged();
         var visit = Current;
         if (visit != null && ValidSheet(visit) == null) Close(visit);
     }
@@ -107,15 +115,21 @@ internal static class EquipmentPanel
     }
 
     private static unsafe void OnTick(GameScreen screen) =>
-        Tick(screen, SharedMenu(screen) && PlayerStorageMirror.Sheet is { Slots.Length: > 0 } &&
+        Tick(screen, MenuHud(screen) && PlayerStorageMirror.Sheet is { Slots.Length: > 0 } &&
             UiWidgets.Available && UiNative.T3 != null && !Ui.MenuOpen);
 
     internal static void Tick(GameScreen screen, bool available = true)
     {
         var visit = Current;
+        if (EquipmentOverlayHost.Installed)
+        {
+            Close(visit);
+            EquipmentOverlayHost.Tick(screen, available);
+            return;
+        }
         var sheet = PlayerStorageMirror.Sheet;
         var generation = available && sheet is { Slots.Length: > 0 } ? TickMenu(screen) : 0;
-        if (generation == 0 || sheet == null)
+        if (generation == 0 || sheet == null || !Classic)
         {
             Close(visit);
             return;
@@ -138,7 +152,7 @@ internal static class EquipmentPanel
             return MenuCheck.Closed;
         }
         var menu = ReadMenu();
-        if (menu.Generation != visit.Generation || menu.Frame == 0)
+        if (!Classic || menu.Generation != visit.Generation || menu.Frame == 0)
         {
             Close(visit);
             return MenuCheck.Closed;
@@ -197,7 +211,7 @@ internal static class EquipmentPanel
                 }
             }
         }
-        if (menu.Generation != visit.Generation || menu.Frame == 0)
+        if (!Classic || menu.Generation != visit.Generation || menu.Frame == 0)
         {
             Close(visit);
             return MenuCheck.Closed;
@@ -220,13 +234,21 @@ internal static class EquipmentPanel
 
     internal static bool TryPick(Visit visit, EquipmentSheet shown, int slot, int choice, GameScreen screen, bool available) =>
         Check(visit, screen, available, out var live) == MenuCheck.Confirmed &&
-        ReferenceEquals(live, shown) && visit.Armed &&
+        ReferenceEquals(live, shown) && visit.Armed && !EquipmentMoves.Pending(shown) &&
         PlayerStorageMirror.PickEquipment(shown, slot, choice);
 
-    internal static bool TryPickLive(Visit visit, EquipmentSheet shown, int slot, int choice, bool available) =>
-        CheckLive(visit, available, out var live) == MenuCheck.Confirmed &&
-        ReferenceEquals(live, shown) && visit.Armed &&
-        PlayerStorageMirror.PickEquipment(shown, slot, choice);
+    internal static bool TryPickLive(Visit visit, EquipmentSheet shown, int slot, int choice, bool available)
+    {
+        if (!EquipmentManager.InstalledHere)
+            return CheckLive(visit, available, out var original) == MenuCheck.Confirmed &&
+                ReferenceEquals(original, shown) && visit.Armed &&
+                PlayerStorageMirror.PickEquipment(shown, slot, choice);
+        bool Valid() => CheckLive(visit, available && !Ui.MenuOpen, out var live) == MenuCheck.Confirmed &&
+            ReferenceEquals(live, shown) && visit.Armed && !EquipmentManager.Capturing;
+        if (!Valid() || EquipmentMoves.Pending(shown)) return false;
+        return EquipmentMoves.Submit(shown, slot, choice,
+            () => EquipmentManager.CharacterReady && Valid());
+    }
 
     private static bool Available(UiDraw ui) => !ui.MenuOpen && !Ui.MenuOpen && UiWidgets.Available && ui.HasLayout;
 
@@ -308,7 +330,7 @@ internal static class EquipmentPanel
     internal static void Draw(UiDraw ui)
     {
         Drawn = null;
-        if (Current is not { } visit) return;
+        if (EquipmentManager.Capturing || Current is not { } visit) return;
         if (!(ui.Width >= 1 && ui.Height >= 1)) return;  // a minimised window: no place to work out, the visit goes on
         var check = CheckLive(visit, Available(ui), out var sheet);
         if (check == MenuCheck.Closed || sheet == null) return;
@@ -358,6 +380,16 @@ internal static class EquipmentPanel
     private static void Contents(UiDraw ui, Visit visit, EquipmentSheet sheet, float height, bool pad, bool confirmed)
     {
         var active = visit.Armed && confirmed;
+        if (EquipmentManager.InstalledHere)
+        {
+            active &= !EquipmentMoves.Pending(sheet);
+            var status = EquipmentMoves.Status(sheet);
+            if (!status.Enabled || !EquipmentManager.CharacterReady)
+            {
+                active = false;
+                if (status.Message.Length > 0) ui.TextWrapped(status.Message);
+            }
+        }
         var pack = visit.DragKind(sheet, true);
         var slot = visit.DragKind(sheet, false);
         if (visit.Selected != null && !Array.Exists(sheet.Slots, s => s.FullId == visit.Selected))
