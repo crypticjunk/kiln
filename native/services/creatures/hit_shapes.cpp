@@ -309,8 +309,24 @@ bool runtime_available() {
     KilnWorldProgramInfo info{};
     info.size = sizeof info;
     if (g_world->program_info(g_prog, &info) != KILN_OK || info.state != KILN_PROGRAM_ACTIVE) return false;
-    return g_sig.resolved && gf::creatures::exportJoints::is_resolved() &&
-           g_slot_cur_tf >= 0 && g_slot_last_tf >= 0 && g_slot_toggle >= 0;
+    if (!g_sig.resolved || !gf::creatures::exportJoints::is_resolved()) return false;
+    // Query kiln.world directly (any-thread safe) so world-slot layouts resolved after tick 1 are seen immediately.
+    return g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("CurrentTransform")) >= 0 &&
+           g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("LastTransform")) >= 0 &&
+           g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("ServerToggleState")) >= 0;
+}
+
+void sync_world_state(uintptr_t w) {
+    if (w == g_last_world) return;
+    g_last_world = w;
+    g_slot_cur_tf = g_slot_last_tf = g_slot_toggle = g_slot_faction = -1;
+    g_reg.clear();
+    g_tracked_count.store(0, std::memory_order_release);
+    {
+        std::unique_lock lock(g_pose_mu);
+        g_pose_map.clear();
+    }
+    if (w) refresh_program_slots();
 }
 
 }  // namespace
@@ -376,18 +392,9 @@ void hit_shapes_init(const void* world_api) {
 
 void hit_shapes_pre() {
     const uintptr_t w = world();
-    if (w != g_last_world) {
-        g_last_world = w;
-        g_reg.clear();
-        g_tracked_count.store(0, std::memory_order_release);
-        {
-            std::unique_lock lock(g_pose_mu);
-            g_pose_map.clear();
-        }
-        if (w) refresh_program_slots();
-    }
+    sync_world_state(w);
     if (!w || g_tracked_count.load(std::memory_order_relaxed) == 0) return;
-    if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0) refresh_program_slots();
+    if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0 || g_slot_faction < 0) refresh_program_slots();
 
     // Prune despawned, template-recycled, or dead parent creatures (DespawnLink removes children on death).
     g_reg.for_each_mut([&](hs::TrackedCreature& c) -> bool {
@@ -447,9 +454,9 @@ KilnResult KILN_CALL hit_shapes_bind_api(KilnOwner owner, KilnEntity parent, con
     if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;
     const uintptr_t w = world();
     if (!w) return KILN_ERR_UNAVAILABLE;
+    sync_world_state(w);
     if (!parent || !parts || count == 0) return KILN_ERR_INVALID_ARGUMENT;
-    if (!g_prog_registered || !g_world || !g_sig.resolved || !gf::creatures::exportJoints::is_resolved())
-        return KILN_ERR_UNAVAILABLE;
+    if (!runtime_available()) return KILN_ERR_UNAVAILABLE;
     uintptr_t ti = 0;
     if (!seh_record_template(w, parent, &ti) || !ti) return KILN_ERR_NOT_FOUND;
     refresh_program_slots();
