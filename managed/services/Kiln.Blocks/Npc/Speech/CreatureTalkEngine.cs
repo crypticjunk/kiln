@@ -69,11 +69,13 @@ internal static partial class NpcSpeechEngine
     internal static void ClassifyEntityIfOnTickThread(EntityId entity)
     {
         if (entity.IsNone) return;
-        bool onTick;
-        try { onTick = Npcs.CapabilitiesHook is not null || Game.IsTickThread; }
+        EntitySpeechCapabilities caps;
+        try
+        {
+            if (Npcs.CapabilitiesHook is null && (!Game.IsTickThread || !World.Available)) return;
+            caps = Npcs.SpeechCapabilitiesOf(entity);
+        }
         catch (Exception) { return; }
-        if (!onTick) return;
-        var caps = Npcs.SpeechCapabilitiesOf(entity);
         lock (Gate)
         {
             if (caps.HasFlag(EntitySpeechCapabilities.CreatureBubble)) KnownCreatures.Add(entity.Value);
@@ -136,7 +138,13 @@ internal static partial class NpcSpeechEngine
             if (!hasTopics && !hasMenuLine) continue;
 
             var entity = new EntityId(id);
-            var caps = Npcs.SpeechCapabilitiesOf(entity);
+            EntitySpeechCapabilities caps;
+            try
+            {
+                if (Npcs.CapabilitiesHook is null && !World.Available) continue;
+                caps = Npcs.SpeechCapabilitiesOf(entity);
+            }
+            catch (Exception) { continue; }
             lock (Gate)
             {
                 if (caps.HasFlag(EntitySpeechCapabilities.CreatureBubble)) KnownCreatures.Add(id);

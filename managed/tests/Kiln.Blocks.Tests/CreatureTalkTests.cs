@@ -205,8 +205,9 @@ public sealed unsafe class CreatureTalkTests : IDisposable
     public void Local_creature_talk_flow_handles_menu_line_pick_reply_close_and_farewell()
     {
         var picked = new List<(EntityId Player, string TopicId)>();
-        Npcs.MenuLine(CalmMerchant).Pick = SpeechPick.InOrder;
-        Npcs.MenuLine(CalmMerchant).Replace("Welcome, traveler.", "Back again?");
+        var menuLine = Npcs.MenuLine(CalmMerchant);
+        menuLine.Pick = SpeechPick.InOrder;
+        menuLine.Replace("Welcome, traveler.", "Back again?");
         Npcs.Farewells(CalmMerchant).Replace("Safe travels.");
         Npcs.Topics(CalmMerchant).Set(
             new NpcTopic("ask", "What do you sell?")
