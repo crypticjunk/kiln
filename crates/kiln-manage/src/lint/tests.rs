@@ -520,14 +520,44 @@ fn registry_clients_knows_every_shipped_registry() {
         if matches!(doc["kind"].as_str(), Some("instance" | "assets" | "function")) {
             continue;
         }
-        // nor about one without fields (lore: texts alone)
-        if doc["fields"].as_object().is_some_and(|f| f.is_empty()) {
-            continue;
-        }
         assert!(known.contains(name), "schema/registry/{name}.json is not in lint/registry.rs's field table: {known:?}");
         seen += 1;
     }
     assert!(seen >= 17, "{seen} registry schemas in {}", dir.display());
+}
+
+#[test]
+fn registry_clients_knows_game_texts_packs() {
+    use serde_json::json;
+    let edit = |registry: &str, select: &str, text: &str| {
+        let mut e = json!({"registry": registry, "select": select, "gameTexts": true});
+        e[text] = json!("New");
+        e
+    };
+    let cases = [
+        ("lore", "none", edit("lore", "game:lore_1a2b3c4d", "name"), Some("kiln")),
+        ("lore-said", "kiln", edit("lore", "game:lore_1a2b3c4d", "description"), None),
+        ("items", "none", edit("items", "game:plank", "name"), Some("kiln")),
+        ("no-text", "none", json!({"registry": "lore", "select": "game:lore_1a2b3c4d", "gameTexts": true}), None),
+    ];
+    for (case, clients, change, want) in cases {
+        let dir = std::env::temp_dir().join(format!("kiln-lint-game-texts-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("content")).unwrap();
+        let manifest = json!({"id":"text-pack","name":"Text Pack","version":"1.0.0","apiVersion":"0.2","side":"server","clients":clients,"license":"MIT"});
+        std::fs::write(dir.join("kiln.mod.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("content/notes.json"), json!({"format":1,"registry":{"alter":[change]}}).to_string()).unwrap();
+        let r = lint_paths(std::slice::from_ref(&dir), &LintOptions { no_catalog: true, ..Default::default() });
+        let advice: Vec<_> = r.diagnostics.iter().filter(|d| d.code == "KL213").collect();
+        match want {
+            Some(value) => {
+                assert_eq!(advice.len(), 1, "{case}: {:?}", r.diagnostics);
+                assert!(advice[0].message.contains(&format!("\"clients\": \"{value}\"")), "{case}: {advice:?}");
+            }
+            None => assert!(advice.is_empty(), "{case}: {advice:?}"),
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]

@@ -6432,7 +6432,11 @@ void registry_live_publish() {
                 const ApplyOutcome cleanup = apply_changes(0, false, false, false);
                 if (!cleanup.error.empty()) LOGW("registry (live): owner cleanup: %s", cleanup.error.c_str());
             }
-            else compose_changes();
+            else {
+                compose_changes();
+                sync_live_lore_texts();
+                queue_change_report();
+            }
         }
         // A new client must not see even one snapshot of a process owner retired before this tick.
         if (g_fog_refresh && g.applied) fog_written();
