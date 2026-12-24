@@ -1256,15 +1256,33 @@ fn server_store<'a>(backup_dir: &Path, server_id: &'a str) -> Store<'a> {
 
 /// One backup, restore or (0.2.0-dev.32.37) world reset of a server's save at a time (server::reset takes it too).
 pub fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
-    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".lock"), std::time::Duration::ZERO, &|| false,
+    server_lock_within(backup_dir, server_id, std::time::Duration::ZERO)
+}
+
+/// How long a start waits for [`server_lock`]: a backup has it for a moment ([`server_backup_lock`]), and a start that is
+/// refused is not tried again by systemd.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn server_lock_within(backup_dir: &Path, server_id: &str, wait: std::time::Duration) -> Result<crate::state::HeldLock> {
+    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".lock"), wait, &|| false,
         "a backup or restore of this server's save is already in progress; wait for it to finish")
 }
 
-/// Shared lock held while reading a server's save and `kiln/data` for a tarball backup (including on a running server).
-/// Blocks restores, world resets, and settling a cut restore without blocking a crashed server from starting again.
-pub fn server_world_read_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
-    crate::state::lock_file_shared(&server_store_dir(backup_dir, server_id).join(".world.lock"), std::time::Duration::ZERO, &|| false,
-        "a restore or reset of this server's save is already in progress; wait for it to finish")
+/// What a tarball backup holds while it reads a server's save and `kiln/data`, stopped or running: the shared
+/// `.world.lock`, so no restore, world reset or settling of a cut restore moves the world meanwhile. [`server_lock`] only
+/// for a moment before (a restore by an older Kiln holds no other): a start takes it, and a server that crashed is to come
+/// back while its backup is still being written. [`ErrorCode::Busy`]: one of those is at work. None: no lock can be made
+/// there (a share without locks, files of another user), and the backup is made as before there were any.
+pub fn server_backup_lock(backup_dir: &Path, server_id: &str) -> Result<Option<crate::state::HeldLock>> {
+    let unless_busy = |lock: Result<crate::state::HeldLock>| match lock {
+        Ok(l) => Ok(Some(l)),
+        Err(e) if e.code == ErrorCode::Busy => Err(e),
+        Err(_) => Ok(None),
+    };
+    let _moment = unless_busy(server_lock(backup_dir, server_id))?;
+    unless_busy(crate::state::lock_file_shared(&server_store_dir(backup_dir, server_id).join(".world.lock"),
+        std::time::Duration::ZERO, &|| false,
+        "a restore or reset of this server's save is already in progress; wait for it to finish"))
 }
 
 /// Exclusive lock held while a restore, world reset, or cut-restore recovery moves or replaces a server's world files.
@@ -1334,7 +1352,7 @@ pub fn backup_server_before_start(backup_dir: &Path, server_id: &str, saves: &[S
     if !saves.iter().any(|d| files_of(d).map_or(true, |f| !f.is_empty())) {
         return Ok(None);
     }
-    let _lock = server_lock(backup_dir, server_id)?;
+    let _lock = server_lock_within(backup_dir, server_id, START_WAIT)?;
     let store = server_store(backup_dir, server_id);
     if let Some((folder, m)) = unchanged_since_last(&store, saves) {
         return Ok(Some(ServerStartBackup { backup: m.backup, folder, made: false, prune_error: None }));
@@ -1354,7 +1372,7 @@ pub fn note_server_start_with_mods(backup_dir: &Path, server_id: &str) -> Result
     if !dir.is_dir() {
         return Ok(());
     }
-    let _lock = server_lock(backup_dir, server_id)?;
+    let _lock = server_lock_within(backup_dir, server_id, START_WAIT)?;
     write_json(&dir.join(SERVER_STARTS), &ServerStarts { last_with_mods: Some(rfc3339(SystemTime::now())) })
 }
 

@@ -1536,7 +1536,7 @@ fn settle_restore_checked_rechecks_stopped_under_lock_and_respects_new_build_loc
     assert_eq!(s.everything(), today);
 }
 
-/// Tarball creation holds `server_lock`, restores hold `new_build_lock`, and both restore and world reset refuse while
+/// Tarball creation asks for `server_lock`, restores hold `new_build_lock`, and both restore and world reset refuse while
 /// Kiln.Saves has an active staged restore marker (`kiln/backups/restore.active.json`).
 #[test]
 fn server_backup_restore_and_reset_respect_locks_and_native_active_marker() {
@@ -1545,7 +1545,7 @@ fn server_backup_restore_and_reset_respect_locks_and_native_active_marker() {
     s.play_on();
     let before = s.everything();
 
-    // create() holds server_lock
+    // create() asks for server_lock
     let held = crate::saves::server_lock(&s.backups(), "local").unwrap();
     let e = create(&s.instance, &mut crate::task::NoProgress).unwrap_err();
     assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
@@ -1839,12 +1839,13 @@ fn running_backup_blocks_concurrent_restore_and_reset_without_blocking_server_st
     assert_eq!(s.get(SAVE), b"world of today");
 }
 
-/// Cuts a restore of `name` at the first step after which `at_last` holds; the ones before are taken back again.
-fn cut_when(s: &Server, name: &str, at_last: impl Fn() -> bool) {
-    assert!((1..60).any(|at| cut(at, || s.restore(name).0.unwrap()) && (at_last() || {
+/// Cuts a restore of `name` at the first step after which `at_last` holds, and says which that is; the ones before are
+/// taken back again.
+fn cut_when(s: &Server, name: &str, at_last: impl Fn() -> bool) -> u32 {
+    (1..60).find(|at| cut(*at, || s.restore(name).0.unwrap()) && (at_last() || {
         s.start().unwrap();
         false
-    })), "no cut leaves the server so");
+    })).expect("no cut leaves the server so")
 }
 
 /// The folder of what the restore that was cut short had put aside.
@@ -2034,12 +2035,19 @@ fn a_backup_copy_in_use_is_never_left_half_deleted() {
 /// step is one world's save beside the other's records, and the old world is whole: in its place, or on the Backups list.
 #[test]
 fn a_second_cut_never_mixes_two_worlds() {
+    let arrived = |s: &Server| std::fs::read(s.dir.join(ADMIN)).is_ok_and(|b| b == b"admin settings of the backup");
+    let first = {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        cut_when(&s, &name, || arrived(&s))
+    };
     for cross_disk in [false, true] {
         for at in 1.. {
             let s = Server::new();
             let name = s.backup();
             s.play_on();
-            cut_when(&s, &name, || std::fs::read(s.dir.join(ADMIN)).is_ok_and(|b| b == b"admin settings of the backup"));
+            assert!(cut(first, || s.restore(&name).0.unwrap()) && arrived(&s));
             CROSS_DISK.set(cross_disk);
             if !cut(at, || { s.start().unwrap(); }) {
                 assert!(at > 6, "{at}");
@@ -2058,4 +2066,42 @@ fn a_second_cut_never_mixes_two_worlds() {
                 || s.kept().iter().any(|k| whole(&k.join(SAVE), &k.join("kiln-data/worlds/3ad85aea/7/world.json"))), "{step}: {said}");
         }
     }
+}
+
+/// A backup of a stopped server runs while the server comes back (a crash, and systemd starts it again 15 seconds later):
+/// the start is not refused, for nobody would try it again. A restore and a reset are.
+#[test]
+fn a_backup_of_a_stopped_server_keeps_nobody_from_starting_it() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let said = std::rc::Rc::new(RefCell::new(None));
+    let (told, instance, dir, backups) = (said.clone(), s.instance.clone(), s.dir.clone(), s.backups());
+    AFTER_TAR.set(Some(Box::new(move || {
+        let (instance, name, dir, backups) = (instance.clone(), name.clone(), dir.clone(), backups.clone());
+        // (on a thread of its own the backup of the reset does not end up here)
+        *told.borrow_mut() = Some(std::thread::spawn(move || (
+            restore(&instance, &name, &mut crate::task::NoProgress),
+            crate::server::reset::reset_world(&instance, &mut crate::task::NoProgress).map(|_| ()),
+            before_start(&dir, &dir.join("savegame"), &backups, mods_off_id(&instance)),
+        )).join().unwrap());
+    })));
+    create(&s.instance, &mut crate::task::NoProgress).unwrap();
+    AFTER_TAR.set(None);
+    let (restored, reset, started) = said.borrow_mut().take().unwrap();
+    assert_eq!(restored.unwrap_err().code, ErrorCode::Busy);
+    assert_eq!(reset.unwrap_err().code, ErrorCode::Busy);
+    started.unwrap();
+    assert_eq!(s.get(SAVE), b"world of today");
+}
+
+/// A backup folder where no lock file can be made (a share without locks, files of another user) gets its backup, as
+/// before there were locks.
+#[test]
+fn a_backup_folder_without_locks_still_gets_the_backup() {
+    let s = Server::new();
+    std::fs::create_dir_all(s.backups()).unwrap();
+    std::fs::write(crate::saves::server_store_dir(&s.backups(), "local"), b"a file where the locks go").unwrap();
+    let name = s.backup();
+    assert!(listing(&s, &name).iter().any(|l| l.ends_with(SAVE)));
 }
