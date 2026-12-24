@@ -186,6 +186,18 @@ pub fn deploy(a: DeployArgs, json: bool) -> Result<i32> {
 
 pub fn pack(a: PackArgs, json: bool) -> Result<i32> {
     let p = Project::find(a.project.as_deref())?;
+    let left = left_out_blocks(&p.dir);
+    if !left.is_empty() {
+        if json {
+            out::print_json(&json!({"ok": false, "zip": null, "package": null, "diagnostics": left}));
+        } else {
+            for d in &left {
+                eprintln!("{}:{}:{}: {} {}: {}", d.file, d.line, d.col, d.severity.as_str(), d.code, d.message);
+            }
+            eprintln!("kiln pack: not packed: the game would go on without these blocks (kiln lint says it too)");
+        }
+        return Ok(1);
+    }
     if p.kind == Kind::Native {
         return pack_native(&p, a.config.as_deref(), a.output.as_deref(), json);
     }
@@ -218,6 +230,14 @@ pub fn pack(a: PackArgs, json: bool) -> Result<i32> {
         println!("{p}");
     }
     Ok(if ok { 0 } else { 1 })
+}
+
+/// What `kiln lint` says the game would go on without, of the errors it has: a block reference that is refused (KL314) and what
+/// an animation or body block's cook lacks (KL327). `kiln pack` does not ship those.
+fn left_out_blocks(dir: &Path) -> Vec<kiln_manage::lint::Diagnostic> {
+    use kiln_manage::lint::{LintOptions, Severity, lint_paths};
+    let report = lint_paths(&[dir.to_path_buf()], &LintOptions::default());
+    report.diagnostics.into_iter().filter(|d| d.severity == Severity::Error && matches!(d.code.as_str(), "KL314" | "KL327")).collect()
 }
 
 // ---- native (CMake) ----
