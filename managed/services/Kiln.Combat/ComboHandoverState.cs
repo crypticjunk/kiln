@@ -660,26 +660,7 @@ internal static unsafe class ComboHandoverState
                 var now = after.PlayerFactor(e, k);
                 if (now == before.PlayerFactor(e, k)) continue;
                 var ev = new ComboHandoverChanged(new EntityId(e), TriggerFromIndex(k), now);
-                foreach (var (fn, mod) in handlers)
-                {
-                    if (ModContext.Skips("ComboHandover.Changed", mod)) continue;
-                    using var admission = ModAttribution.Admit(mod);
-                    if (admission.Refused) continue;
-                    var outer = ModAttribution.Capture();
-                    outer.SwitchTo(mod);
-                    try
-                    {
-                        fn(ev);
-                    }
-                    catch (Exception ex)
-                    {
-                        SpeedLog.Warn($"a ComboHandover.Changed handler{(mod is null ? "" : $" of {mod.Info.Id}")} threw: {ex.Message}");
-                    }
-                    finally
-                    {
-                        outer.Restore();
-                    }
-                }
+                foreach (var (fn, mod) in handlers) ActionSpeedState.Call("ComboHandover.Changed", "ComboHandover.Changed", mod, fn, ev);
             }
     }
 
@@ -745,40 +726,23 @@ internal static unsafe class ComboHandoverState
     {
         lock (Gate)
         {
-            if (_leftSub is null)
+            ActionSpeedState.AsKiln(static () =>
             {
-                var outer = ModContext.CurrentMod;
-                using var noModFlow = ModAttribution.WithoutModFlow();
-                ModContext.CurrentMod = null;
                 try
                 {
-                    _leftSub = Events.On<PlayerLeftEvent>(static e => Departed(e.Player.Entity.Value));
+                    _leftSub ??= Events.On<PlayerLeftEvent>(static e => Departed(e.Player.Entity.Value));
                 }
                 catch (Exception)
                 {
                 }
-                finally
-                {
-                    ModContext.CurrentMod = outer;
-                }
-            }
-            if (_tick is null)
-            {
-                var outer = ModContext.CurrentMod;
-                using var noModFlow = ModAttribution.WithoutModFlow();
-                ModContext.CurrentMod = null;
                 try
                 {
-                    _tick = ServiceTick.Add("kiln combo handover", static (in TickInfo t) => CheckSide(t.Step));
+                    _tick ??= ServiceTick.Add("kiln combo handover", static (in TickInfo t) => CheckSide(t.Step));
                 }
                 catch (Exception)
                 {
                 }
-                finally
-                {
-                    ModContext.CurrentMod = outer;
-                }
-            }
+            });
         }
     }
 

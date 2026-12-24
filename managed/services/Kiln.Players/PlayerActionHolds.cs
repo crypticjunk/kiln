@@ -131,7 +131,7 @@ public sealed partial record Player
     public PlayerActionHold HoldActions(PlayerActions actions)
     {
         PlayerActionHoldsNative.CheckActions(actions);
-        var owner = ModContext.CurrentMod?.Owner ?? throw new InvalidOperationException("Action holds require a running mod.");
+        var owner = PlayerActionHoldsNative.RunningOwner();
         return PlayerActionHoldsNative.Acquire(this, actions, owner, PlayerActionHoldInProgress.LetFinish);
     }
 
@@ -153,7 +153,7 @@ public sealed partial record Player
         var inProgress = options?.InProgress ?? PlayerActionHoldInProgress.LetFinish;
         if (!Enum.IsDefined(inProgress))
             throw new ArgumentOutOfRangeException(nameof(options), inProgress, "Choose LetFinish or Cut for InProgress.");
-        var owner = ModContext.CurrentMod?.Owner ?? throw new InvalidOperationException("Action holds require a running mod.");
+        var owner = PlayerActionHoldsNative.RunningOwner();
         return PlayerActionHoldsNative.Acquire(this, actions, owner, inProgress);
     }
 }
@@ -289,19 +289,16 @@ internal static unsafe class PlayerActionHoldsNative
         };
     }
 
+    internal static ulong RunningOwner() =>
+        ModContext.CurrentMod?.Owner ?? throw new InvalidOperationException("Action holds require a running mod.");
+
     // Internal entry point for Kiln's own services (such as Kiln.Blocks' StatusControl.Stun on players).
     internal static PlayerActionHold AcquireForService(string ownerName, Player player, PlayerActions actions,
                                                        PlayerActionHoldInProgress inProgress)
     {
         CheckActions(actions);
-        var owner = ServiceOwners.GetOrAdd(ownerName, static name =>
-        {
-            using var noModFlow = ModAttribution.WithoutModFlow();
-            var previous = ModContext.CurrentMod;
-            ModContext.CurrentMod = null;
-            try { return Backend.Current.OwnerCreate(name); }
-            finally { ModContext.CurrentMod = previous; }
-        });
+        // The core makes an owner from its name alone, so the mod on the thread does not matter here.
+        var owner = ServiceOwners.GetOrAdd(ownerName, static name => Backend.Current.OwnerCreate(name));
         if (owner == 0) throw ServiceCaps.Unavailable(Service, "Could not create a Kiln owner for player action holds.");
         return Acquire(player, actions, owner, inProgress);
     }
