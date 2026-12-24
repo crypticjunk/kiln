@@ -490,9 +490,10 @@ internal static partial class Compiler
     internal static uint ParseWorkshopHex(BlockContext ctx, string value, string field)
     {
         if (value is { Length: >= 3 and <= 10 } && value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
-            uint.TryParse(value.AsSpan(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var id))
+            uint.TryParse(value.AsSpan(2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var id) &&
+            id != 0)
             return id;
-        throw new BlockError(ctx.Block, field, $"\"{value}\": a workshop's 0x id (such as a GameWorkshops constant)");
+        throw new BlockError(ctx.Block, field, $"\"{value}\": a non-zero workshop 0x id (such as a GameWorkshops constant)");
     }
 
     /// <summary>Resolves the game workshop whose crafting menu tabs and icons a <see cref="MenuBlock"/> borrows.</summary>

@@ -1731,7 +1731,7 @@ internal static partial class NpcCompiler
         {
             if (g == Guid.Empty)
                 throw new BlockError(ctx.Block, path, "previewModel GUID cannot be empty");
-            return (previewModel, "none");
+            return (g.ToString("D"), "none");
         }
         if (previewModel.EndsWith(".glb", StringComparison.OrdinalIgnoreCase) || previewModel.EndsWith(".gltf", StringComparison.OrdinalIgnoreCase))
         {

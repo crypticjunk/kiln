@@ -366,7 +366,7 @@ internal static unsafe class KnowledgeNative
 
     /// <summary>npc_workshop_label, or null when kiln.knowledge is missing or older than 1.0.</summary>
     internal static NpcLabelTable* NpcLabel(Table* t) =>
-        GuardGet(t) != null && t->Header.Size >= (uint)sizeof(NpcLabelTable) ? (NpcLabelTable*)t : null;
+        sizeof(NpcLabelTable) == 376 && GuardGet(t) != null && t->Header.Size >= (uint)sizeof(NpcLabelTable) ? (NpcLabelTable*)t : null;
 
     internal const int Ok = 0, InvalidArgument = 1, NotFound = 2, Unavailable = 3, WrongThread = 4, BufferTooSmall = 5,
         Revoked = 6, Internal = 7;

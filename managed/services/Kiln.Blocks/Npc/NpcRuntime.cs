@@ -536,15 +536,14 @@ public sealed class NpcHandle : BlockHandle<NpcBlock>
     public UiText? Profession => Block.Roster?.Profession;
 
     /// <summary>The profession label players see, never null or empty: <see cref="Profession"/> in the current language when set,
-    /// else <see cref="DisplayName"/>. Since 1.0.</summary>
-    public string ProfessionDisplayName =>
-        Profession is { } p && p.ToString() is { } s && !string.IsNullOrWhiteSpace(s) ? s : DisplayName;
+    /// else this villager's name in that language or <see cref="DisplayName"/>. Since 1.0.</summary>
+    public string ProfessionDisplayName => ProfessionDisplayNameIn(null);
 
     /// <summary>The profession label in <paramref name="language"/> (<c>"de-de"</c>; null or <c>""</c> for the game's text language),
     /// never null or empty: <see cref="Profession"/> when set, else this villager's name in that language or <see cref="DisplayName"/>. Since 1.0.</summary>
     public string ProfessionDisplayNameIn(string? language)
     {
-        var lang = string.IsNullOrWhiteSpace(language) ? GameLanguage.Current : language;
+        var lang = string.IsNullOrWhiteSpace(language) ? Game.Language : language;
         if (Profession is { } p && p.For(lang) is { } s && !string.IsNullOrWhiteSpace(s)) return s;
         if (Block.Names is { Count: > 0 } names)
         {

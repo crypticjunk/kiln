@@ -854,7 +854,7 @@ public sealed record AmmoBlock
 /// at a game station. Alone it needs <see cref="Output"/>.</summary>
 public sealed record RecipeBlock : IBlock
 {
-    /// <summary><see cref="Stations.Hand"/>, a <c>GameWorkshops</c> constant, or a <see cref="StationBlock"/> of this mod.</summary>
+    /// <summary><see cref="Stations.Hand"/>, a <c>GameWorkshops</c> constant, a <see cref="StationBlock"/>, or a villager <see cref="NpcBlock"/> (since 1.0).</summary>
     public StationRef Station { get; init; } = Stations.Hand;
     /// <summary>How many one craft gives.</summary>
     public int Makes { get; init; } = 1;

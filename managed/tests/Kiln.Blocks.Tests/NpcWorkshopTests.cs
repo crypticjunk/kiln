@@ -30,6 +30,7 @@ public sealed class NpcWorkshopTests : IDisposable
 
     public void Dispose()
     {
+        GameLanguageSource.ResetForTests();
         Lowered._sinkOverride = null;
         ModContext.CurrentMod = _outer;
         StationMenuStore.TestBackend = null;
@@ -451,5 +452,221 @@ public sealed class NpcWorkshopTests : IDisposable
         var fakeHandle = new BlockHandle<NpcBlock>("bakery", "fake", Guid.NewGuid(), "fake", new NpcBlock { Name = "Fake", Body = Bodies.Fisher });
         Assert.Throws<ArgumentException>(() => StationMenus.DefineForNpc(fakeHandle, def));
         Assert.Throws<ArgumentException>(() => StationMenus.LayersForNpc(fakeHandle));
+    }
+
+    [Fact]
+    public void ProfessionDisplayName_follows_current_game_language_for_both_profession_and_name_fallback()
+    {
+        var mod = Ledger("bakery");
+        var withProf = (NpcHandle)Compiler.Define(mod, "baker", new NpcBlock
+        {
+            Name = "Bram",
+            Body = Bodies.Fisher,
+            Roster = new RosterBlock
+            {
+                OwnWorkshop = true,
+                Profession = Text(("en", "Baker"), ("de", "Bäcker")),
+            },
+        });
+        var withoutProf = (NpcHandle)Compiler.Define(mod, "nameless", new NpcBlock
+        {
+            Name = "Bram",
+            Names = new Dictionary<string, string> { ["de"] = "Bram der Bäcker" },
+            Body = Bodies.Fisher,
+            Roster = new RosterBlock { OwnWorkshop = true },
+        });
+
+        GameLanguageSource.Override = () => "de-de";
+        Assert.Equal("Bäcker", withProf.ProfessionDisplayName);
+        Assert.Equal(withProf.ProfessionDisplayNameIn(null), withProf.ProfessionDisplayName);
+        Assert.Equal("Bram der Bäcker", withoutProf.ProfessionDisplayName);
+        Assert.Equal(withoutProf.ProfessionDisplayNameIn(null), withoutProf.ProfessionDisplayName);
+
+        GameLanguageSource.Override = () => "en-us";
+        Assert.Equal("Baker", withProf.ProfessionDisplayName);
+        Assert.Equal("Bram", withoutProf.ProfessionDisplayName);
+    }
+
+    [Fact]
+    public void Zero_workshop_id_is_refused_and_preview_guid_is_canonicalized_lowercase()
+    {
+        var menuZero = Assert.Throws<BlockError>(() => Compiler.Lower(Ledger("z"), "baker", new NpcBlock
+        {
+            Name = "Bram", Body = Bodies.Fisher,
+            Roster = new RosterBlock { OwnWorkshop = true, Menu = new MenuBlock { Workshop = "0x0" } },
+        }));
+        Assert.Equal("roster.menu.workshop", menuZero.Field);
+
+        var rosterZero = Assert.Throws<BlockError>(() => Compiler.Lower(Ledger("z"), "smith", new NpcBlock
+        {
+            Name = "Orin", Body = Bodies.Fisher,
+            Roster = new RosterBlock { Workshop = "0x00000000" },
+        }));
+        Assert.Equal("roster.workshop", rosterZero.Field);
+
+        var (_, upperGuid, _) = Compiler.Lower(Ledger("z"), "upper", new NpcBlock
+        {
+            Name = "Upper", Body = Bodies.Fisher,
+            Roster = new RosterBlock { PreviewModel = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE" },
+        });
+        Assert.Equal("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            upperGuid.Json["npc"]!["roster"]!["summonItem"]!["refs"]!["equipment.cursorModel"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void Existing_villager_and_recipe_stay_byte_for_byte_identical_without_OwnWorkshop()
+    {
+        var mod = Ledger("existing-mod");
+        var npcBlock = new NpcBlock
+        {
+            Name = "Tobin",
+            Body = Bodies.Fisher,
+            Roster = new RosterBlock { SummonTool = "Tobin's Whistle", Description = "Trades a little." },
+            Vendor = new VendorBlock { Sells = { ["Material_T1_Plant_Fibre"] = Price.Of("Material_T1_Twigs", 2) } },
+        };
+        var (_, low, _) = Compiler.Lower(mod, "tobin", npcBlock);
+        var roster = low.Json["npc"]!["roster"]!.AsObject();
+        Assert.Equal("0xc4acc104", roster["workshop"]!.GetValue<string>());
+        Assert.False(roster.ContainsKey("workshopLabel"));
+        var refs = roster["summonItem"]!["refs"]!.AsObject();
+        Assert.Single(refs);
+        Assert.True(refs.ContainsKey("equipment.placedEntity"));
+        Assert.False(refs.ContainsKey("equipment.cursorModel"));
+        Assert.False(refs.ContainsKey("equipment.cursorSkinnedModel"));
+        Assert.Null(low.Json["workshop"]);
+
+        Compiler.Define(mod, "tobin", npcBlock);
+        var recipe = Assert.Single(_sink.Recipes);
+        Assert.Equal("0xc4acc104", recipe.Station);
+        Assert.Null(recipe.Menu);
+        Assert.Null(recipe.StationItem);
+        Assert.False(recipe.NpcWorkshop);
+        Assert.Null(recipe.WorkshopNameTag);
+        var contentJson = NewContent.ToJson(recipe);
+        Assert.False(contentJson.ContainsKey("npcWorkshop"));
+        Assert.False(contentJson.ContainsKey("workshopNameTag"));
+        Assert.False(contentJson.ContainsKey("menu"));
+        Assert.False(contentJson.ContainsKey("stationItem"));
+    }
+
+    [Fact]
+    public void Beastmaster_Titus_issue_437_crafts_glider_weapon_shield_and_armor_with_stable_ids()
+    {
+        // JustinRo3055's case (kiln#437): Fisher-based Beastmaster Titus with his own workshop, profession,
+        // preview model, and recipes for Batwing Glider, a weapon, a shield, and armor — leaving vanilla Fisher untouched.
+        var mod1 = Ledger("beastmaster-titus");
+        var titus = (NpcHandle)Compiler.Define(mod1, "titus", new NpcBlock
+        {
+            Name = "Beastmaster Titus",
+            Body = Bodies.Fisher,
+            Roster = new RosterBlock
+            {
+                OwnWorkshop = true,
+                Profession = Text(("en", "Beastmaster"), ("de", "Bestienmeister")),
+                SummonTool = "Titus's Horn",
+                Description = "Specialist equipment craftsman.",
+                PreviewModel = "item:NPC_Townsfolk_Male_Villager_01_Blacksmith",
+            },
+        });
+        var glider = Compiler.Define(mod1, "batwing-glider", new ItemBlock
+        {
+            Name = "Batwing Glider",
+            Kind = ItemKind.Tool,
+            Tool = new ToolBlock { Harvests = ToolClass.Glider },
+            Recipe = new RecipeBlock { Station = titus, Needs = { ["Material_T1_Plant_Fibre"] = 4 } },
+        });
+        var blade = Compiler.Define(mod1, "beastfang-blade", new WeaponBlock
+        {
+            Name = "Beastfang Blade",
+            Class = WeaponClass.Sword,
+            Recipe = new RecipeBlock { Station = "titus", Needs = { ["Material_T1_Metal_Scraps"] = 3 } },
+        });
+        var shield = Compiler.Define(mod1, "titus-buckler", new WeaponBlock
+        {
+            Name = "Titus Buckler",
+            Class = WeaponClass.Shield,
+            Recipe = new RecipeBlock { Station = titus, Needs = { ["Material_T1_Wood_Logs"] = 3 } },
+        });
+        var armor = Compiler.Define(mod1, "beastmaster-mantle", new ArmorBlock
+        {
+            Name = "Beastmaster Mantle",
+            Slot = ArmorSlot.Chest,
+            Recipe = new RecipeBlock { Station = titus, Needs = { ["Material_T1_Plant_Fibre"] = 5 } },
+        });
+
+        // Deterministic workshop id: independent fresh compile (e.g. another machine / restart / JSON blocks) matches identically.
+        var jsonNpc = JsonSerializer.Deserialize<NpcBlock>("""
+            {
+              "name": "Beastmaster Titus",
+              "body": "fisher",
+              "roster": {
+                "ownWorkshop": true,
+                "profession": { "en": "Beastmaster", "de": "Bestienmeister" },
+                "summonTool": "Titus's Horn",
+                "description": "Specialist equipment craftsman.",
+                "previewModel": "item:NPC_Townsfolk_Male_Villager_01_Blacksmith"
+              }
+            }
+            """, BlockJsonAccess.Options)!;
+        var titusFromJson = (NpcHandle)Compiler.Define(Ledger("beastmaster-titus"), "titus", jsonNpc);
+        Assert.Equal(titus.WorkshopGuid, titusFromJson.WorkshopGuid);
+        Assert.Equal(titus.WorkshopId, titusFromJson.WorkshopId);
+        Assert.Equal(titus.WorkshopLabelTag, titusFromJson.WorkshopLabelTag);
+        Assert.NotEqual(0xc4acc104u, titus.WorkshopId);  // distinct from vanilla Fisher
+
+        // Every equipment recipe goes to Titus's own workshop, never vanilla Fisher's (0xc4acc104).
+        Assert.Equal(4, _sink.Recipes.Count);
+        Assert.All(_sink.Recipes, r =>
+        {
+            Assert.Equal($"workshop:{titus.WorkshopGuid}", r.Station);
+            Assert.NotEqual("0xc4acc104", r.Station);
+            Assert.Equal("0xc4acc104", r.Menu);
+            Assert.Equal("beastmaster-titus.titus.tool", r.StationItem);
+            Assert.True(r.NpcWorkshop);
+            Assert.Equal(titus.WorkshopLabelTag, r.WorkshopNameTag);
+            Assert.Null(r.Duration);
+        });
+
+        // Upgrading from an older mod version (no OwnWorkshop, crafted at Fisher) to OwnWorkshop and back preserves
+        // item GUIDs and recipe GUIDs (crafted items and unlocks are never lost across versions).
+        _sink.Recipes.Clear();
+        var oldMod = Ledger("beastmaster-titus");
+        var oldGlider = Compiler.Define(oldMod, "batwing-glider", new ItemBlock
+        {
+            Name = "Batwing Glider",
+            Kind = ItemKind.Tool,
+            Tool = new ToolBlock { Harvests = ToolClass.Glider },
+            Recipe = new RecipeBlock { Station = "0xc4acc104", Needs = { ["Material_T1_Plant_Fibre"] = 4 } },
+        });
+        var oldRecipe = Assert.Single(_sink.Recipes);
+        Assert.Equal(glider.Guid, oldGlider.Guid);
+        Assert.Equal(BlockIds.Derive("beastmaster-titus", "recipe", "batwing-glider"), oldRecipe.Guid);
+        Assert.Equal(BlockIds.Derive("beastmaster-titus", "item", "beastfang-blade"), blade.Guid);
+        Assert.Equal(BlockIds.Derive("beastmaster-titus", "item", "titus-buckler"), shield.Guid);
+        Assert.Equal(BlockIds.Derive("beastmaster-titus", "item", "beastmaster-mantle"), armor.Guid);
+    }
+
+    [Fact]
+    public void Late_DefineForNpc_after_mod_unload_answers_refused_and_stores_nothing()
+    {
+        var mod = Ledger("late-npc", owner: 21);
+        var baker = (NpcHandle)Compiler.Define(mod, "baker", new NpcBlock
+        {
+            Name = "Bram", Body = Bodies.Fisher,
+            Roster = new RosterBlock { OwnWorkshop = true, Profession = "Baker" },
+        });
+        var caller = Context("late-caller", 22);
+        var answers = new List<MenuDefinitionResult>();
+        Kiln.TestKit.LateCalls.LateCall(caller,
+            () => answers.Add(StationMenus.DefineForNpc(baker, new StationMenuDefinition { Key = "late-menu", Tabs = [Tab("t", Set("s"))] })),
+            () => (_store.Layers.Count, StationMenuStore.Generation));
+        Assert.Equal(3, answers.Count);
+        Assert.All(answers, a =>
+        {
+            Assert.False(a.Ok);
+            Assert.StartsWith("Refused: ", a.Reason);
+            Assert.Null(a.Registration);
+        });
+        Assert.Empty(_store.Layers);
     }
 }

@@ -151,4 +151,59 @@ public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
         Assert.Null(ghost.WorkshopLabel);
         Assert.Null(ghost.WorkshopLabelIn("en-us"));
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int NpcWorkshopLabelUnavailable(uint i, uint* outLabel)
+    {
+        if (outLabel != null) *outLabel = 0;
+        return KnowledgeNative.Unavailable;
+    }
+
+    [Fact]
+    public void NpcWorkshopLabel_native_table_size_checks_reject_old_368_and_360_tables_and_accept_new_and_larger()
+    {
+        // Exact ABI sizes and offset matching kiln_knowledge.h (368 -> 376, npc_workshop_label at +368).
+        Assert.Equal(360, sizeof(KnowledgeNative.LocalTable));
+        Assert.Equal(368, sizeof(KnowledgeNative.GuardGetTable));
+        Assert.Equal(376, sizeof(KnowledgeNative.NpcLabelTable));
+        Assert.Equal(368, (int)Marshal.OffsetOf<KnowledgeNative.NpcLabelTable>(nameof(KnowledgeNative.NpcLabelTable.NpcWorkshopLabel)));
+        Assert.True(KnowledgeNative.NpcLabel(null) == null);
+
+        // 1. Old 33.x table (360 bytes, LocalTable) and earlier 1.0 table (368 bytes, GuardGetTable): NpcLabel returns null
+        // and Knowledge.Npcs never dereferences past Header.Size (even if memory beyond it held garbage).
+        foreach (var oldSize in new uint[] { (uint)sizeof(KnowledgeNative.LocalTable), (uint)sizeof(KnowledgeNative.GuardGetTable) })
+        {
+            var old = Alloc<KnowledgeNative.NpcLabelTable>();
+            old->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Header = new ServiceHeader { Size = oldSize, Version = 1 };
+            old->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.CatalogCount = &CatalogCount;
+            old->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Npc = &Npc;
+            old->NpcWorkshopLabel = &NpcWorkshopLabel;  // must NOT be called when Header.Size < 376
+            var basePtr = &old->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1;
+            Assert.True(KnowledgeNative.NpcLabel(basePtr) == null);
+            Swap(typeof(KnowledgeNative), "_looked", false);
+            Serve("kiln.knowledge", basePtr, typeof(KnowledgeNative), "_table");
+            var smith = Knowledge.FindNpc("NPC_Workshop_Blacksmith01")!;
+            Assert.Equal(0u, smith.WorkshopLabelTag);
+            Assert.Null(smith.WorkshopLabel);
+        }
+
+        // 2. Future larger table (384 bytes > 376): NpcLabel accepts >= 376 and reads WorkshopLabelTag.
+        var larger = Alloc<KnowledgeNative.NpcLabelTable>();
+        larger->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Header = new ServiceHeader { Size = 384, Version = 1 };
+        larger->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.CatalogCount = &CatalogCount;
+        larger->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Npc = &Npc;
+        larger->NpcWorkshopLabel = &NpcWorkshopLabel;
+        var largerBase = &larger->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1;
+        Assert.True(KnowledgeNative.NpcLabel(largerBase) != null);
+        Swap(typeof(KnowledgeNative), "_looked", false);
+        Serve("kiln.knowledge", largerBase, typeof(KnowledgeNative), "_table");
+        Assert.Equal(BlacksmithLabel, Knowledge.FindNpc("NPC_Workshop_Blacksmith01")!.WorkshopLabelTag);
+
+        // 3. 376-byte table with null function pointer or UNAVAILABLE result degrades safely to 0 / null.
+        larger->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Header = new ServiceHeader { Size = 376, Version = 1 };
+        larger->NpcWorkshopLabel = null;
+        Assert.Equal(0u, Knowledge.FindNpc("NPC_Workshop_Blacksmith01")!.WorkshopLabelTag);
+        larger->NpcWorkshopLabel = &NpcWorkshopLabelUnavailable;
+        Assert.Equal(0u, Knowledge.FindNpc("NPC_Workshop_Blacksmith01")!.WorkshopLabelTag);
+    }
 }
