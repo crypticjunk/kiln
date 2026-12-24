@@ -318,9 +318,10 @@ The engine has thirteen: `Linear` (without the key), `SmoothStep`, `SmootherStep
 
 Since 0.2.0-dev.33.28. A state begins at the first picture of its clip. With `"sync": true` it takes over the place in
 the stride: it begins as far through its clip as the state before it was. **While the two are being faded, neither moves
-on**, so use it with no fade or a very short one (`blendIn` under about 0.1 s; without the key it is 0.2, twelve pictures
-of standing still at 60 a second). For gaits that change while the body keeps running, put them into one state with a
-`blend` and change [its number](#a-creatures-numbers-from-c).
+on**, so use it with no fade or a very short one (`blendIn` under about 0.1 s). Write the `blendIn` yourself: without the
+key a creature's state fades over 0.2 s with `sync` too, twelve pictures of standing still at 60 a second (only a
+[player's pose](../services/playeranim.md#a-pose-that-keeps-the-step) with `sync` has no fade by itself). For gaits that change while the body keeps
+running, put them into one state with a `blend` and change [its number](#a-creatures-numbers-from-c).
 
 ```json
 "trot": { "clip": "trot", "loop": true, "sync": true, "blendIn": 0 }
@@ -401,7 +402,7 @@ a creature glides and tuck while it dives, and in every other state the legs tha
   name them where the layer should play in them.
 - **An entry takes** what a state's clip takes: `clip` or `blend` (blends inside blends too), `speed`, `events`, `loop`
   (without it, as the state of that name) and `sync`. With `sync` its clip begins as far through as the layer's clip before
-  it was. After a state the layer does not name, a replacing layer keeps step with the body while it fades in, as far through
+  it was; what is said of a fade [there](#a-state-that-begins-in-the-stride) goes for the layer's own fade. After a state the layer does not name, a replacing layer keeps step with the body while it fades in, as far through
   its clip as the body is through its own; an adding layer stands at its first picture until it is in, then plays.
 - **It changes over when the body does,** over that state's `blendIn` and `blendCurve`. An entry's own `blendIn` or
   `blendCurve` gives the layer another time or curve into that state: legs that take longer than the body to come forward.
