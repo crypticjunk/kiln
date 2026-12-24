@@ -98,7 +98,7 @@ is not written again after `ready`, `idle` or `failed`. boot.json is unchanged.
 | `early-plugins` | `kiln_plugin_early` and its on_ready of each early plugin (ShroudForge's startup, EML's preparation) | the plugin by its loader's name (the progress window's text replaces it while it shows); early plugins; parts per plugin |
 | `signatures` | sigdb: finding the game's functions | - |
 | `services` | the tick hook, the in-core services, every service DLL's `kiln_plugin_main` | the service; service DLLs; parts `<name>: starting` |
-| `plugins` | every plugin's `kiln_plugin_main`, then every module's `on_ready` (label "Getting Kiln's services and plugins ready"; kiln-vfx builds the mods' materials and VFX here), the exit link | the module (kiln-vfx: the mod and block it builds); modules with on_ready; parts `<name>: getting ready` |
+| `plugins` | every plugin's `kiln_plugin_main`, then every module's `on_ready` (label "Getting Kiln's services and plugins ready"; kiln-vfx builds the mods' materials and VFX here), the exit link | the module (kiln-vfx: how many of the mods' materials are ready, then the mod and effect it builds); modules with on_ready; parts `<name>: getting ready` |
 | `native` | native mods of phase boot, world armed | - |
 | `dotnet` | .NET and Kiln.Host start; chain.ini `[late]` DLLs | `Kiln.Host` |
 | `mods` | from the end of boot (state `loading`; label "Waiting for the game to load the mods") until Kiln.Host has loaded the managed mods (client: the game's first menu frame; server: the world's first step) | the mod; mods |
