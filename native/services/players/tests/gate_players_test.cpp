@@ -2457,6 +2457,8 @@ void test_review3_rules_regressions() {
               "R3-7: handle 0 live entry without simulated flag does not match");
         check(gp::char_matches_player(kLive | kSim, 0u, id, 0u) && gp::char_matches_player(kLive | kSim, 0u, id, 0x40u),
               "R3-7: simulated character matches regardless of player handle");
+        check(!gp::char_matches_player(0u, 0x40u, id, 0x40u),
+              "R3-7: remembered-only record (not LIVE or SIMULATED) does not match");
         check(!gp::char_matches_player(kLive | kSim, 0x40u, zero, 0x40u),
               "R3-7: all-zero character id never matches");
     }
