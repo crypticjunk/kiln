@@ -630,6 +630,7 @@ void on_write_after(gf::saves::save2WriteWorld::AfterEvent& ev) {
             g_st.state = KILN_SAVES_STATE_RUNNING;
         } else {
             ++g_st.failed;
+            g_snapshot_stage.retry(save_seq);  // the retry's snapshot is staged again (snapshot_stage.h)
         }
         n_auto = reason == KILN_SAVE_REASON_AUTOSAVE ? g_autosaves_logged : 0;
     }
