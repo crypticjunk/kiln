@@ -392,6 +392,29 @@ fn a_kiln_update_on_a_host_whose_listings_show_minutes_is_written() {
     assert_eq!(f.read("kiln/kiln-core.dll").unwrap(), b"core two");
 }
 
+/// The look for what a broken upload left is an extra of an update: a host that stops answering there doesn't stop it,
+/// and the next plan looks again. A repair is asked for exactly that look, and says when it can't be made.
+#[test]
+fn a_kiln_update_goes_on_when_the_host_stops_answering_the_look_for_damage() {
+    let (f, t, layout, dirs, _) = kiln_host(false);
+    let core = vec![7; 40_000];
+    let (c, d) = (bundle(&dirs, t.path(), "c", &core), bundle(&dirs, t.path(), "d", &core));
+    let plan = |v: &str| super::kiln::plan_at(&dirs, "gtx", layout.clone(), &mut session(&f), v, &mut NoProgress);
+    let p = plan(&c).unwrap();
+    super::kiln::apply_at(&dirs, "gtx", &spec(), layout.clone(), &mut session(&f), &p.id, &mut NoProgress).unwrap();
+    let mut q = super::quirks::Quirks::load(&layout);
+    q.whole = false;
+    q.save(&layout).unwrap();
+    f.fail(Fail { op: "head", path: "kiln-core.dll".into(), times: 1000, code: ErrorCode::Network, after: None, skip: 0 });
+    let p = plan(&d).unwrap();
+    assert!(!format!("{:?}", p.changes).contains("kiln-core"), "{:?}", p.changes);
+    assert!(!super::quirks::Quirks::load(&layout).whole);
+    assert_eq!(plan(&c).unwrap_err().code, ErrorCode::Network);
+    f.0.lock().unwrap().fails.clear();
+    plan(&d).unwrap();
+    assert!(super::quirks::Quirks::load(&layout).whole);
+}
+
 #[test]
 fn steps_the_journal_names_but_that_never_ran_are_put_back_without_locking_the_server_out() {
     let (f, _t, layout) = host_with_v1();
@@ -934,15 +957,24 @@ fn without_library_copies(shroudforge: bool, stacks_at: &str) {
     let (newer, folder) = import("stacks", "1.12.0", true);
     let d = super::ops::plan_drop_at(&dirs, "r1", layout.clone(), &mut session(&f), &[folder], &mut NoProgress).unwrap();
     assert_eq!(d.items.iter().map(|i| i.action).collect::<Vec<_>>(), [crate::server::add::AddAction::Update]);
-    // another mod goes in, the update too; the one without a Library copy goes off, on and away
+    // another mod goes in; the ones without a Library copy go off and on; the update goes in too
     let (other, _) = import("other", "1.0.0", false);
     go(super::ops::Request::Add { entries: vec![other] });
+    for folder in ["owl", "stacks"] {
+        for enabled in [false, true] {
+            let s = go(super::ops::Request::Enable { folder: folder.into(), enabled, options: Default::default() });
+            assert!(s.mods.iter().any(|m| m.folder == folder && m.enabled == enabled), "{folder} {enabled}: {:?}", s.mods);
+        }
+    }
+    assert!(f.read(&format!("{stacks_at}/mod.json")).is_some());
     let s = go(super::ops::Request::Add { entries: vec![newer.clone()] });
     assert!(s.mods.iter().any(|m| m.id == "stacks" && m.source.as_ref() == Some(&newer)), "{:?}", s.mods);
     assert_eq!(f.read(&format!("{stacks_at}/src/mod.lua")).as_deref(), Some(&b"return {} -- 1.12.0"[..]));
-    for enabled in [false, true] {
-        go(super::ops::Request::Enable { folder: "owl".into(), enabled, options: Default::default() });
+    // and away, the update's Library copy gone as well
+    crate::library::remove(&dirs, &newer, true).unwrap();
+    for folder in ["owl", "stacks"] {
+        go(super::ops::Request::Remove { folder: folder.into() });
     }
-    go(super::ops::Request::Remove { folder: "owl".into() });
     assert!(f.read("kiln/mods/owl/M.dll").is_none() && f.read("kiln/mods/other/M.dll").is_some());
+    assert!(!f.tree().iter().any(|p| p.contains("stacks/")), "{:?}", f.tree());
 }
