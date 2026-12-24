@@ -54,6 +54,13 @@ test.describe("desktop", () => {
     const row = rowByKey(page, "greeneye/unlock-map-markers");
     await expect(row).toBeVisible(); // the profile is read
     await expect(row.locator("button.k-mod-switch")).toBeDisabled();
+    // it says what it waits for, and Remove waits too: it would take out one half and leave the other
+    await expect(row.locator("button.k-mod-switch")).toHaveAttribute("title", "Reading your mods.");
+    await row.click({ button: "right" });
+    const remove = page.getByRole("menuitem", { name: "Remove", exact: true });
+    await expect(remove).toBeDisabled();
+    await expect(remove).toHaveAttribute("title", "Reading your mods.");
+    await page.keyboard.press("Escape");
     await giveLibrary(page);
     await expect(row.getByTestId("paired-companion-badge")).toHaveText("+ Kiln settings");
     await row.locator("button.k-mod-switch").click();
