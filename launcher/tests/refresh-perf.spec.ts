@@ -128,9 +128,11 @@ test.describe("Hearth Dusk's motion envelope", () => {
     await playReady(page);
     const app = page.locator(".k-app");
     await expect.poll(async () => (await running(page, true)).length).toBeGreaterThan(0);
-    await page.clock.fastForward(59_000);
+    // the clock runs on while the page loads: the minute counts from this move
+    await page.mouse.move(100, 100);
+    await page.clock.fastForward(55_000);
     await expect(app).not.toHaveAttribute("data-window-idle", /.*/);
-    await page.clock.fastForward(2_000);
+    await page.clock.fastForward(6_000);
     await expect(app).toHaveAttribute("data-window-idle", /.*/);
     await expect.poll(async () => (await running(page, true)).join("\n")).toBe("");
     await page.mouse.move(200, 200);
