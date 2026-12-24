@@ -1591,6 +1591,49 @@ public sealed class CarriedDeliveryTests : IDisposable
     }
 
     [Fact]
+    public void AModThatWasNotAskedAboutLateProgressIsNotPassedByWhileItReloads()
+    {
+        FirstVisit();
+        try
+        {
+            var w = Enter(_rootB, "world-b", load: null);
+            var b = Join(w);
+            var session = Session(b);
+            ((StorageOfferWindow)session.GetType().GetField("StorageWindow", AnyHidden)!.GetValue(session)!).Poll(CharacterSync.Clock(), vanilla: true);
+            var link = new TestLink(b);
+            CarriedSync.Visit v;
+            using (Veto("progress is this server's"))
+            {
+                ProgressOffer(session);  // too late to be taken, so no mod is asked
+                v = TimeOut(b, link);
+                Step((b, link));
+            }
+            // The mod is reloaded: for a moment nobody listens.
+            AskedLate(b, link);
+            Assert.Equal((CarriedVerdict.Missing, false), (v.Verdict, v.Participates));
+            Assert.Equal(-1, Travels(w.At(b, 3)));
+            Assert.Contains("was not asked", v.Reason);
+            Assert.DoesNotContain(link.Of<CarriedHello>(), h => h.Late);  // nothing to ask for any more
+            Save(b, 1);
+            Assert.Null(RecordHere().Last);
+
+            // and nothing of that visit stands in the way at the next join
+            Sessions.Clear();
+            w.BeginLeave(b);
+            Step();
+            w.Crash(b);
+            var again = Join(w);
+            Step((again, new TestLink(again)));
+            Assert.Equal(CarriedVerdict.Accept, CarriedSync.VisitOf(again)!.Verdict);
+            Assert.Equal(7, Travels(w.At(again, 3)));
+        }
+        finally
+        {
+            Sessions.Clear();
+        }
+    }
+
+    [Fact]
     public void ALateHelloGoesOverTheConnectionThePlayerHasNowAndAnOlderKilnIsNotAsked()
     {
         FirstVisit();

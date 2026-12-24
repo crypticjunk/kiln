@@ -233,6 +233,9 @@ internal static class CarriedSync
         /// still asked, and an answer decides it anew (<see cref="AskLate"/>).</summary>
         public bool Decided, Older, TimedOut, Participates;
 
+        /// <summary>A mod that may refuse this visit's import was not asked and will not be: nothing is taken in it.</summary>
+        public bool Unasked;
+
         /// <summary>Decided while kiln.items had read no join of the character, and with no copy from the player: a brand-new
         /// character's join comes only with its first world save (<see cref="LateJoin"/>).</summary>
         public bool AwaitsJoin;
@@ -526,6 +529,18 @@ internal static class CarriedSync
     private static void AskLate(Visit v)
     {
         if (!v.Imports || v.Older) return;
+        if (v.Unasked) return;
+        if (CharacterSync.ProgressUnasked(v.Entity, v.Key))
+        {
+            // For the whole visit: that mod may be reloaded in it, and nobody would ask it then either. Not a verdict: no
+            // snapshot is made here that would keep the copy out at the next join (CarriedStore.Undecided).
+            v.Unasked = true;
+            v.Offer = null;
+            v.Reason = "the player's progress came too late to be taken, and a mod that may refuse the visit's import was not asked: " +
+                       "the player's copy stays as it is, and the next visit decides";
+            SavesRuntime.Log(LogLevel.Info, $"carried: {v}: {v.Reason}");
+            return;
+        }
         if (!v.OfferCame)
         {
             if (_steps < v.NextHello && v.LocalRead is null) return;

@@ -789,6 +789,8 @@ replaces it at the next visit.
      mod that keeps its own copy of one reads it again at `CarriedItemsImportedEvent`.
    - When something here has changed them, both sides are kept: the copy as a kept offer here, and the player's own.
    - This world's own snapshot, or no copy at all, lets the visit take part from then on.
+   - When the player's progress came late too and a mod has a `CharacterImportingEvent` handler, nothing is taken in this
+     visit, since that mod was not asked. The next join decides.
 
    Until then a save makes no new snapshot of a character whose values are still the last snapshot's (or that carries
    nothing here): the player's copy would not descend from it. So a visit that never answered leaves nothing behind that

@@ -262,6 +262,11 @@ internal static class CharacterSync
         return peer is { State: NetPeerState.Ready } && !peer.HasChannel(ChannelName) ? Progress.Open : Progress.Waiting;
     }
 
+    /// <summary>The progress offer came late and is not taken, and a mod that may refuse the visit's import was not asked: no
+    /// answer comes in this visit any more.</summary>
+    internal static bool ProgressUnasked(EntityId player, CharacterKey character) =>
+        ProgressGate(player, character, out _) == Progress.Waiting && Sessions[player.Value].KeptRevision is not null;
+
     /// <summary>The player's own copy of their character may still be on its way (ItemCosts.Give waits for it).</summary>
     internal static bool Awaited(EntityId player)
     {
