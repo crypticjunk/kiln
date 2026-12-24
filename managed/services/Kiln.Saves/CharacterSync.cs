@@ -253,6 +253,7 @@ internal static class CharacterSync
             if (key.IsAccountOnly) continue;  // no character id on this build: nothing can travel
             _settings = CharacterSettings.Load();
             Returned(key);
+            SavesRuntime.Store.Storage.NewVisit(key);
             s = Sessions[p.Entity.Value] = new Session(key, p.Entity, p.Name)
             { ProgressAllowed = _settings.ImportProgress, StorageTrusted = _settings.Storage?.TrustClient ?? false };
             if (ServerCharacters.Enabled)

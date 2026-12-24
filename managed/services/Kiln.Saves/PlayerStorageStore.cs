@@ -283,6 +283,13 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         }
     }
 
+    /// <summary>The character came back: nothing of the visit before is sent any more, not even before this one's join.</summary>
+    internal void NewVisit(CharacterKey character)
+    {
+        _committed.Remove(character);
+        _landed.Remove(character);
+    }
+
     /// <summary>What the player is told when their own copy stays as they brought it.</summary>
     internal const string ApartNotice = "The extra storage you brought is not loaded here: this server has its own for you. Yours is kept as it was. " +
         "To use yours here, first put what you need from this one into your backpack, then play in a world of your own for a bit and join again.";
@@ -315,8 +322,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (character.IsNone || character.IsAccountOnly) return null;
         // The world's records are not read yet. A null answer would end this session's restore for good.
         if (owner.LoadDeferred) throw new StorageRestoreDeferredException("the world's mod data is not read yet; player storage restore deferred");
-        _landed.Remove(character);
-        _committed.Remove(character); // A travelling offer must never be overwritten by this world's old carried update.
+        NewVisit(character); // A travelling offer must never be overwritten by this world's old carried update.
         if (ServerCharacters.Enabled)
         {
             clientJson = null;
