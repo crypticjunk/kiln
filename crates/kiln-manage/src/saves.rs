@@ -325,7 +325,7 @@ fn discover_save_dirs(install: &GameInstall, roots: &[SteamRoot], guarded: bool)
             return false;
         }
         match std::fs::symlink_metadata(path) {
-            Ok(md) if md.is_dir() && !crate::quick::import_is_link(&md) => true,
+            Ok(md) if md.is_dir() => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             _ => { *incomplete = true; false }
         }
@@ -504,7 +504,7 @@ fn walk(dir: &Path, prefix: &str, recursive: bool, guarded: bool, out: &mut Vec<
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let md = std::fs::symlink_metadata(e.path())?;
-        if guarded && (crate::quick::import_is_link(&md) || e.file_name().to_str().is_none()
+        if guarded && (md.file_type().is_symlink() || e.file_name().to_str().is_none()
             || (voxel_envelope::is_world_ksd(&name) && !md.is_file()))
         {
             return Err(Error::new(ErrorCode::Refused, "A save entry could not be copied safely. Check your worlds and try again."));
@@ -671,7 +671,7 @@ pub(super) fn remove_stale_partials(root: &Path) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.len() > ".partial".len() + 1 && name.starts_with('.') && name.ends_with(".partial") {
             let p = e.path();
-            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir() && !crate::quick::import_is_link(&m)) {
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
                 let _ = crate::util::make_tree_writable(&p);
                 let _ = std::fs::remove_dir_all(&p);
             }
@@ -947,14 +947,16 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated.
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
+/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
+/// drive holds is restored as any other.)
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
         p.push(c);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if crate::quick::import_is_link(&m) => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
+            Ok(m) if m.file_type().is_symlink() => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -1083,7 +1085,7 @@ pub(super) fn collect_world_files(
             }
             let path = entry.path();
             let md = std::fs::symlink_metadata(&path)?;
-            if crate::quick::import_is_link(&md) {
+            if md.file_type().is_symlink() {
                 if reject_symlinks {
                     return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked world file: {}", path.display())));
                 }
@@ -1189,7 +1191,7 @@ pub(super) fn verify_transient_pairs(copied: &[(String, String, PathBuf, u64, St
                         continue;
                     }
                     let p = entry.path();
-                    if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
+                    if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
                         return Err(Error::new(
                             ErrorCode::HashMismatch,
                             format!("{} appeared while copying the transient journal pair", p.display()),
@@ -1308,7 +1310,7 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<R
         if e.dir.contains('/') { return Err(Error::new(ErrorCode::Schema, "bad backup folder label")); }
         let src = restore_path(&dir, &format!("{}/{}", e.dir, e.rel))?;
         let src_md = std::fs::symlink_metadata(&src)?;
-        if !src_md.is_file() || crate::quick::import_is_link(&src_md) {
+        if !src_md.is_file() {
             return Err(Error::new(ErrorCode::Refused, format!("backup {backup_id}: {}/{} is not a regular file", e.dir, e.rel)));
         }
         let target = if let (Some(rel), Some(game)) = (kiln_restore_folder(&e.dir), store.kiln_root) {
@@ -1469,7 +1471,7 @@ fn cleanup_restore_temps(dir: &Path) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with(".kiln-restore-") && name.ends_with(".kiln-tmp") && !name.ends_with(".original.kiln-tmp") {
             let p = e.path();
-            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
                 #[cfg(windows)]
                 let _ = crate::util::make_writable(&p);
                 let _ = std::fs::remove_file(&p);
@@ -1535,7 +1537,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             let staged = parent.join(format!(".kiln-restore-{tag}-{i}.kiln-tmp"));
             let original = if item.keep_aside {
                 match std::fs::symlink_metadata(&item.target) {
-                    Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                    Ok(m) if m.is_file() => {
                         choose_aside_path(&item.target, &aside_stamp, &mut reserved_asides)?
                     }
                     Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
@@ -1544,7 +1546,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
                 }
             } else {
                 match std::fs::symlink_metadata(&item.target) {
-                    Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                    Ok(m) if m.is_file() => {
                         parent.join(format!(".kiln-restore-{tag}-{i}.original.kiln-tmp"))
                     }
                     Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
@@ -1581,7 +1583,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
         // Pre-validate every live world file scheduled to be set aside (absent from the backup).
         for target in asides {
             match std::fs::symlink_metadata(target) {
-                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                Ok(m) if m.is_file() => {
                     let aside = choose_aside_path(target, &aside_stamp, &mut reserved_asides)?;
                     aside_ops.push(AsideFile { target: target.clone(), aside, moved: false });
                 }
@@ -1629,7 +1631,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             #[cfg(test)]
             tests::check_fault(tests::RestoreStep::EntryMoveOrig(entry_step))?;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                Ok(m) if m.is_file() => {
                     preserve_original(&f.target, &f.original)?;
                     f.moved = true;
                     #[cfg(windows)]

@@ -762,7 +762,7 @@ fn read_manifest_from(dir: &Path) -> Result<ArchiveManifest> {
 /// SHA-256 match the manifest, and whose overall `manifest_sha256` digest matches.
 fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
     let dir_md = std::fs::symlink_metadata(dir)?;
-    if !dir_md.file_type().is_dir() || crate::quick::import_is_link(&dir_md) {
+    if !dir_md.file_type().is_dir() {
         return Err(Error::new(ErrorCode::Refused, format!("archive root is not a real folder: {}", dir.display())));
     }
     let m = read_manifest_from(dir)?;
@@ -804,7 +804,7 @@ fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
         }
         let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
         let md = std::fs::symlink_metadata(&p)?;
-        if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
+        if !md.file_type().is_file() {
             return Err(Error::new(ErrorCode::Refused, format!("archive entry is not a regular file: {}", e.rel)));
         }
         let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -894,7 +894,7 @@ fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
             }
             let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
             let md = std::fs::symlink_metadata(&p)?;
-            if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
+            if !md.file_type().is_file() {
                 return Err(Error::new(ErrorCode::Refused, format!("archive world file is not a regular file: {}", e.rel)));
             }
             let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -980,7 +980,7 @@ pub fn archive_slot_in(
     }
     crate::game::check_install_id(&install.id)?;
     let req_path = Path::new(path);
-    if std::fs::symlink_metadata(req_path).is_ok_and(|m| crate::quick::import_is_link(&m)) {
+    if std::fs::symlink_metadata(req_path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save path: {}", req_path.display())));
     }
     let _lock = backup_lock(dirs, install)?;
@@ -1001,11 +1001,11 @@ pub fn archive_slot_in(
         .ok_or_else(|| Error::not_found(format!("no archivable world or character save at {path}")))?;
 
     // Reject symlinks anywhere along the target save directory or its slot files.
-    if crate::quick::import_is_link(&std::fs::symlink_metadata(&group.dir.path)?) {
+    if std::fs::symlink_metadata(&group.dir.path)?.file_type().is_symlink() {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save folder: {}", group.dir.path.display())));
     }
-    for (_, _, abs, _, _) in &group.files {
-        crate::engine_mods::refuse_symlink_path(&group.dir.path, abs)?;
+    for (rel, _, _, _, _) in &group.files {
+        restore_path(&group.dir.path, rel)?;
     }
 
     let entity_guid = read_sv2c_guid(&group.files[0].2);
@@ -1531,7 +1531,7 @@ pub fn restore_archive_in(
     // Verify EVERY archived file before touching any live file.
     let m = verify_archive_dir(&dir)?;
     let target_dir = resolve_target_dir(saves, &m.archive)?;
-    if crate::quick::import_is_link(&std::fs::symlink_metadata(&target_dir.path)?) {
+    if std::fs::symlink_metadata(&target_dir.path)?.file_type().is_symlink() {
         return Err(Error::new(
             ErrorCode::Refused,
             format!("refusing symlinked target save folder: {}", target_dir.path.display()),

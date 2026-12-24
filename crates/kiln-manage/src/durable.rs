@@ -80,7 +80,7 @@ pub(crate) fn flush_tree(root: &Path) -> Result<()> {
         for e in std::fs::read_dir(&d).map_err(io_at(&d, "reading"))? {
             let e = e?;
             let meta = std::fs::symlink_metadata(e.path())?;
-            if meta.is_dir() && !crate::quick::import_is_link(&meta) { stack.push(e.path()); }
+            if meta.is_dir() { stack.push(e.path()); }
         }
         dirs.push(d);
     }

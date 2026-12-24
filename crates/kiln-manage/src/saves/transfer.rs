@@ -538,15 +538,10 @@ fn active_profile_meta(dirs: &DataDirs, install: &GameInstall) -> Option<Transfe
     })
 }
 
+/// `is_symlink` is true for Windows' junctions too; other reparse points (OneDrive cloud files, deduplicated drives)
+/// are regular files or folders and must not be mistaken for links.
 fn is_symlink_or_reparse(md: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        md.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let reparse = false;
-    md.file_type().is_symlink() || reparse
+    md.file_type().is_symlink()
 }
 
 fn refuse_save_dir_ancestors(save_dir: &Path) -> Result<()> {
@@ -1870,7 +1865,6 @@ fn build_import_plan(
                 .ok_or_else(|| Error::new(ErrorCode::Schema, format!("unknown world file label {wf_label:?}")))?;
             display_overwrite = format!("{kiln_rel}/{wf_name}");
             let target = restore_path(&install.path, &display_overwrite)?;
-            crate::engine_mods::refuse_symlink_path(&install.path, &target)?;
             keep_aside = true;
             target
         } else if let Some(kiln_rel) = kiln_restore_folder(&entry.category) {
@@ -1894,9 +1888,7 @@ fn build_import_plan(
                 _ => {}
             }
             let rel = installed_rel(&entry.category, &entry.rel);
-            let target = restore_path(&install.path, &format!("{kiln_rel}/{rel}"))?;
-            crate::engine_mods::refuse_symlink_path(&install.path, &target)?;
-            target
+            restore_path(&install.path, &format!("{kiln_rel}/{rel}"))?
         } else if entry.category == "save" {
             let basename = entry.rel.rsplit('/').next().unwrap_or(&entry.rel);
             if let Some(ident) = classify_save_file(basename)
@@ -1924,9 +1916,7 @@ fn build_import_plan(
             } else {
                 entry.rel.rsplit('/').next().unwrap_or(&entry.rel).to_string()
             };
-            let target = restore_path(&target_dir.path, &target_rel)?;
-            crate::engine_mods::refuse_symlink_path(&target_dir.path, &target)?;
-            target
+            restore_path(&target_dir.path, &target_rel)?
         } else {
             return Err(Error::new(
                 ErrorCode::Schema,
