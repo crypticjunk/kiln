@@ -406,6 +406,28 @@ public static unsafe partial class Combat
         return p.Source.Task;
     }
 
+    /// <summary>(Kiln.Abilities: <c>Harvesting.HitWith</c>) One true-damage hit handed to the game's next hit conclusion as
+    /// it is, without <see cref="Damage"/>'s health check: a resource node has no Health before its first hit (the
+    /// conclusion adds it from the node's Destructible). Damage handlers see it as a game hit. Null when it is queued,
+    /// else why not.</summary>
+    internal static string? RawHit(EntityId target, EntityId attacker, EntityId source, int amount)
+    {
+        var t = CombatNative.T;
+        if (t == null || Status is not { Hits: true }) return "kiln.combat cannot hit on this build or has no server world";
+        Services.RequireTickThread("Harvesting.HitWith");
+        EnsureListener();
+        CombatNative.DamageRequest req = default;
+        req.Size = (uint)sizeof(CombatNative.DamageRequest);
+        req.Target = target.Value;
+        req.Attacker = attacker.Value;
+        req.Source = source.Value;
+        req.Amount = amount;
+        req.Flags = CombatNative.DamageAsGameHit;
+        ulong id = 0;
+        var rc = t->Damage(Services.CallerOwner, &req, &id);
+        return rc == CombatNative.Ok ? null : $"the hit was not sent: {CombatNative.Describe(rc)}";
+    }
+
     /// <summary>State of a hit by its native id (diagnostics; <see cref="Damage(EntityId, int, EntityId, DamageOptions)"/> already reports it).</summary>
     internal static HitResult? Status_(ulong id, EntityId target, int amount)
     {
