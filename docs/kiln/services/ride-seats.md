@@ -52,6 +52,23 @@ the game's water effects from the rider only: the creature splashes as before, a
 takes a player's game with Kiln 0.2.0-dev.33.31 (the server's says who is seated); an older one shows what it did.
 There is no call to turn splashes on or off for an entity.
 
+## Blows
+
+A seated player counts as falling, and the game allows little in the air: one blow with a blade, then none until they stand,
+and a held attack key gives the move for the air instead of the heavy blow. A seat can have its rider strike as on the
+ground:
+
+```csharp
+var seat = new RideSeat(horse, saddle, BoardingRange: 3, InheritScale: true) { GroundBlows = true };
+```
+
+Since 0.2.0-dev.33.31. Off by default, and `RideSnapshot.GroundBlows` reads it back. While a rider of such a seat holds or
+taps the attack key they count as standing for the game's choice of a move and for nothing else: they don't land, take steps
+or leave the seat. A weapon's own skill stays as it is, so a leap stays out. It applies to whatever weapon is in the hand.
+
+The player's own game has to have Kiln 0.2.0-dev.33.31 or later, as it works out their blows ahead of the server. For a
+player with an older one, or none, the seat changes nothing about blows.
+
 ## Who may ride
 
 The host can use the locally loaded mod. A joined player needs a ready Kiln connection with the same

@@ -98,7 +98,9 @@ internal static unsafe partial class RiderViews
                 .Register<RiderLead>(MsgLead, static (m, w) => m.Encode(w), static (ref NetReader r) => RiderLead.Decode(ref r),
                     static (m, _) => Draw(m, Network.Server?.RoundTrip), NetDirection.ToClient)
                 .Register<RiderSeated>(MsgSeated, static (m, w) => m.Encode(w), static (ref NetReader r) => RiderSeated.Decode(ref r),
-                    static (m, _) => SeatedRiders.Heard(m), NetDirection.ToClient);
+                    static (m, _) => { SeatedRiders.Heard(m); RiderBlows.Heard(m); }, NetDirection.ToClient);
+            // This game strikes as on the ground from a seat that asks for it (RiderBlows.cs): a server asks before it does.
+            Network.SetHandshakeProperty(RiderBlows.Property, static () => "1");
         }
         catch (Exception e)
         {
@@ -124,6 +126,11 @@ internal static unsafe partial class RiderViews
     internal static void Tell(RiderSeated seated)
     {
         SeatedListening?.Invoke(seated);
+        try { RiderBlows.Serve(seated); }
+        catch (Exception e)  // as Send: the ride goes on
+        {
+            Backend.Current.Log(0, LogLevel.Debug, $"kiln rides: a rider's blows: {e.Message}");
+        }
         Send(seated.Body, seated);
     }
 

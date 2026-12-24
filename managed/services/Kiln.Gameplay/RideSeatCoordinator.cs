@@ -53,6 +53,9 @@ internal interface IRideBinding
     System.Numerics.Vector3? RiderSize => null;
     bool? RiderStays => true;
 
+    // RideSeat.GroundBlows (0.2.0-dev.33.31).
+    bool GroundBlows => false;
+
     // Players' flight (0.2.0-dev.33.28). The defaults say no, or nothing.
     AttachmentOffset Offset => default;
 
@@ -240,7 +243,8 @@ internal sealed class RideSeatCoordinator(Action<string>? say = null, Action<Rid
         if (seconds > 0) entry.SeatIn -= seconds;
         if (entry.SeatTold && entry.SeatIn > 0) return;
         (entry.SeatTold, entry.SeatIn) = (true, SlotAgain);
-        seated?.Invoke(new(entry.Binding.Candidate.Rider, entry.Binding.Candidate.Body, 0));
+        seated?.Invoke(new(entry.Binding.Candidate.Rider, entry.Binding.Candidate.Body,
+            entry.Binding.GroundBlows ? RiderSeated.GroundBlows : (byte)0));
     }
 
     // Each step of an active ride. A ride whose mod never set a lead ends at the first line.
@@ -840,6 +844,7 @@ internal sealed class RideSeatCoordinator(Action<string>? say = null, Action<Rid
             MoveLeft = Way is { } left ? TimeSpan.FromSeconds(Math.Min(left.Left, TimeSpan.MaxValue.TotalSeconds / 2)) : default,
             Drive = Binding.DriveMode,
             FlightPhase = Binding.Phase,
+            GroundBlows = Binding.GroundBlows,
         };
     }
 }

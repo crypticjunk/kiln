@@ -760,6 +760,7 @@ public static class RideSeats
             : now.Native.WorldSession == _input.Native.WorldSession && now.Connection == _input.Connection &&
               now.Native.JoinedStep == _input.Native.JoinedStep;
         public bool IsFlight => _seat.Flight is not null;
+        public bool GroundBlows => _seat.GroundBlows;
         public AttachmentOffset Offset => _seat.Offset;
         public RideSlot? Slot => _seat.Slot;
         public bool OnRoot => _seat.Target.Kind == AttachmentTarget.Root.Kind;

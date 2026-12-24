@@ -500,6 +500,30 @@ Kiln's stage before the program (`RiderSplash`), for everybody the server says i
 program then writes the height and state of this frame as ever, so nothing is left behind after the ride. **[static]**: the
 branches are read in the code of client 27410447; no splash has been seen or missed in a running game.
 
+## Blows from a seat (0.2.0-dev.33.31) **[dis] [refl]**
+
+`player_control_action_sequence` picks and runs a player's moves, on the server and ahead of it in the player's own game
+(server 27410843: update `0xca800`; client 27410447: `0x2dfe60`). Two things in it go by one bit, `Grounded` (0) of
+`Actor.currentState`, and a seated rider never has it: they count as Falling for the whole ride.
+
+- **One blow in the air.** The server's melee start (`0xb7470`) takes no airborne attack while
+  `PlayerState.airborneMeleeAttacksCount` (u8, +92) isn't 0, and counts one up after starting such an attack for somebody
+  without the bit. The program puts the count back to 0 early in its run for whoever has the bit (server `0xcac2e`, client
+  `0x2e028e`). So a rider's first blow was their last.
+- **Which move.** Each variant of a move carries `SequenceRequirements` (u16), and the choice (`0x164110`) checks them
+  against the same bit: `IsGrounded` (6) needs it, `IsAirborne` (7), `IsAirborne_Falling` (8) and `IsAirborne_Not_Falling`
+  (9) need it gone, as does the check of bit 4 (named `IsAboveTarget`). So a held attack key gave the move for the air in
+  place of the heavy blow.
+
+For a seat with `RideSeat.GroundBlows` Kiln sets the bit in a stage before this one program and takes it off in a stage after
+it (`RiderBlows`), while a key of `MainhandAction` (with `_Tap`, `_Hold`, `_Release`) is down in
+`PlayerInput.fromClient.digitalInput` and none of `SpecialAbility`: a weapon's own skills include some for the ground alone,
+a leap for one. The program writes `Actor`, so no other program reads it in between: nobody lands, steps or loses their
+seat by it. The count needs no write of Kiln's: the program clears it itself.
+
+**[static]** for the reading of the code; the same stages in a mod's hands have struck from a saddle in a running game, with
+the count also cleared by the mod. Kiln's own have not run in one.
+
 ## Signatures
 `sigdb/symbols/server.d/players.json`, unique on server 26430253 and 26404334 and client 26430625:
 

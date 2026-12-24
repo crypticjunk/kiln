@@ -7,10 +7,11 @@ using System.Collections.Concurrent;
 namespace Kiln;
 
 /// <summary>The server to everybody near: <paramref name="Rider"/> sits on <paramref name="Body"/> (<see cref="Over"/> among
-/// <paramref name="Flags"/>: not any more). Again every two seconds; a game that hears nothing for five seconds forgets it.</summary>
+/// <paramref name="Flags"/>: not any more; <see cref="GroundBlows"/>: the seat has them strike as on the ground). Again every
+/// two seconds; a game that hears nothing for five seconds forgets it.</summary>
 internal readonly record struct RiderSeated(EntityId Rider, EntityId Body, byte Flags)
 {
-    internal const byte Over = 1;
+    internal const byte Over = 1, GroundBlows = 2;
 
     internal void Encode(NetWriter w) => w.Entity(Rider).Entity(Body).Byte(Flags);
 
