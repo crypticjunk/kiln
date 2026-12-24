@@ -442,6 +442,10 @@ enum: Shared, Player, Personal
 - `Unlock { get; init; } -> KnowledgeQuery` — The requirement that unlocks the NPC.
 - `Unlocked { get; init; } -> bool?` — Whether the game's NPC registry says the NPC is unlocked; null when it is not known.
 - `Workshop { get; init; } -> uint` — The NPC's workshop id; 0 for none.
+- `WorkshopLabel { get; } -> string?` `1.0.0` — The NPC's profession / workshop label players see (such as `"Blacksmith"` or `"Baker"`), never empty when...
+- `WorkshopLabelIn(string? language) -> string?` `1.0.0` — The profession / workshop label in `language` (`"de-de"`; null or `""` for the game's text language), as...
+- `WorkshopLabelSource { get; } -> DisplayNameSource` `1.0.0` — Where `KnowledgeNpc.WorkshopLabel` comes from; `DisplayNameSource.Derived` when `KnowledgeNpc.WorkshopLabelTag` is 0...
+- `WorkshopLabelTag { get; init; } -> uint` `1.0.0` — The loca tag of the NPC's profession / workshop label (`NpcResource.workshopLabel`); 0 for none (or on an older...
 
 ## KnowledgeObjectFlags — What GameKnowledgeResource says about an id.
 enum: None, World, Player, Twin, Analytics, Experience, SkillPoints
@@ -492,6 +496,3 @@ enum: Grant, Revoke, Set
 - `static operator ==(KnowledgeQuery left, KnowledgeQuery right) -> bool`
 - `PlayerOnly { get; init; } -> bool` — Read the player's own object even in shared progression (the game's `isExplicitPlayerKnowledgeQuery`).
 - `Type { get; init; } -> KnowledgeQueryType` — The kind of requirement.
-
-## KnowledgeQueryType — The kind of a requirement (the game's KnowledgeQueryDataType).
-enum: Extern, SimpleBool, SimpleCount, SimpleFlag

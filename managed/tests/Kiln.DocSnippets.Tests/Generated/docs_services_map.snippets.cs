@@ -303,3 +303,27 @@ float[]? relief = MapTerrain.ReadHeights(new MapWorldBounds(4000, 2600, 5200, 38
         }
     }
 }
+
+namespace DocSnippets.docs_services_map_15
+{
+    public sealed partial class Snippet : Mod
+    {
+        public async Task Run()
+        {
+#line 983 "docs/kiln/services/map.md"
+#pragma warning disable KILNX002
+if (!MapCustomPins.Available || !Capabilities.Is("markers.catalog") || !Markers.Icons.IsReady) return;
+var resolved = Markers.Icons.Resolve("icon_chest");
+if (!resolved.Ok || resolved.Icon is not { } chest) return;
+using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec(
+    "herb", "Herb Spot", chest.Icon) { IconPath = "icons/herb.png", DefaultRgba = 0x99d999ffu });
+if (MapCustomPins.FindKind("my-map-mod", "herb") is { } kind && MapCustomPins.ActiveCharacter is not null)
+{
+    var pin = MapCustomPins.Place(kind, new WorldPosition(3670, 820, 1500), "Saffron patch");
+    _ = MapCustomPins.Update(pin.Id, note: "Saffron + Chamomile", showOnCompass: true);
+}
+#pragma warning restore KILNX002
+#line default
+        }
+    }
+}

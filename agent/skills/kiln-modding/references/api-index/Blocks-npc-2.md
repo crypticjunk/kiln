@@ -74,7 +74,15 @@ enum: Target, Self
 ## NpcHandle `0.2.58` — The result of defining a roster NPC block.
 - `AttachmentPoints { get; } -> IReadOnlyDictionary<string, BodyAttachmentPoint>` — The body's verified named points.
 - `DisplayName { get; } -> string` — The NPC's name as players read it, in English (`NpcBlock.Name`).
+- `HasOwnWorkshop { get; } -> bool` `1.0.0` — True when this villager was defined with a crafting workshop of its own (`RosterBlock.OwnWorkshop`).
+- `PreviewModel { get; } -> string?` `1.0.0` — The placement preview model authored in `RosterBlock.PreviewModel`, or null when not set.
+- `Profession { get; } -> UiText?` `1.0.0` — The authored profession / workshop label (`RosterBlock.Profession`), or null when not set.
+- `ProfessionDisplayName { get; } -> string` `1.0.0` — The profession label players see, never null or empty: `NpcHandle.Profession` in the current language when set, else...
+- `ProfessionDisplayNameIn(string? language) -> string` `1.0.0` — The profession label in `language` (`"de-de"`; null or `""` for the game's text language), never null or empty...
 - `VisualBounds { get; } -> BodyVisualBounds?` — The body's authored visual extents, when supplied.
+- `WorkshopGuid { get; } -> Guid?` `1.0.0` — The workshop GUID when `NpcHandle.HasOwnWorkshop` is true; null otherwise.
+- `WorkshopId { get; } -> uint` `1.0.0` — The workshop id this villager runs (FNV-1a of `NpcHandle.WorkshopGuid` when `NpcHandle.HasOwnWorkshop`, else its...
+- `WorkshopLabelTag { get; } -> uint` `1.0.0` — The `LocaTagId` written into `NpcResource.workshopLabel` (and `WorkshopResource.name` when...
 
 ## NpcLineContext `0.2.33` — What a `SpeechPick.By` callback is asked: which of the lines this player sees next.
 - `NpcLineContext(EntityId Npc, EntityId Player, NpcLineKind Kind, int Opens, int Last, int Lines)`
@@ -243,9 +251,14 @@ enum: None, Hint, Attention, MainQuest
 
 ## RosterBlock — A place in the game's roster of NPCs: unlocked, summoned with a tool, given a bed.
 - `Description { get; init; } -> string?` — The roster page's text about it.
+- `Menu { get; init; } -> PartRef<MenuBlock>?` `1.0.0` — The crafting menu for a villager with `RosterBlock.OwnWorkshop`: tabs borrowed from a game workshop...
+- `OwnWorkshop { get; init; } -> bool?` `1.0.0` — Gives this villager a crafting workshop of its own: its own workshop id and menu (listing only its recipes), its...
+- `PreviewModel { get; init; } -> string?` `1.0.0` — The preview model shown under the cursor while placing this villager with its summon tool (`equipment.cursorModel`)...
+- `Profession { get; init; } -> UiText?` `1.0.0` — The villager's profession / workshop label (such as `"Baker"`, or one text per language...
 - `RoamingRange { get; init; } -> double?` — How far it wanders from where it is placed.
 - `SummonTool { get; init; } -> string?` — What the tool that summons it is called under its name ("Tobin's Whistle").
 - `UnlockedBy { get; init; } -> string?` — A knowledge name of the mod's quests that unlocks it; null: always.
+- `Workshop { get; init; } -> string?` `1.0.0` — An existing game workshop's `"0x..."` id (such as a `GameWorkshops` constant) for this villager to share, instead of...
 
 ## RoutineAssignmentChangedEvent `0.2.17` — A villager's routine assignment changed: assigned, replaced, suspended by a manual command, resumed, or removed.
 - `After { get; } -> RoutineSnapshot` — The assignment after it (state `RoutineAssignmentState.Removed` for a removal).

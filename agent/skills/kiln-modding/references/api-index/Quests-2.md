@@ -1,5 +1,8 @@
 # Quests (Kiln.Quests): part 2 of 3
 
+## KnowledgeQueryType — The kind of a requirement (the game's KnowledgeQueryDataType).
+enum: Extern, SimpleBool, SimpleCount, SimpleFlag
+
 ## KnowledgeRequestEvent — A client asked the server for knowledge itself (the player input TriggerKnowledgeAction; the vanilla client does this for some tutorial and UI knowledge).
 - `Held { get; } -> bool` — The veto holds it: the decision of the handlers counts.
 - `Id { get; } -> uint` — The knowledge id the client asked for.
