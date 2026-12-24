@@ -2,7 +2,9 @@
 // gate: binder creatureState (an exact active control lease feeds kiln.world and the checked native velocity stores)
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -113,6 +115,9 @@ struct Flight {
     float attitude[4]{};
     bool pivoted = false;  // and with the point it turns about, else the feet
     float pivot[3]{};
+    bool placed = false;  // `order` is worked out in each Pre from `place`, at `place_mps` at most (0: no limit)
+    KilnVec3 place{};
+    float place_mps = 0;
     FlightTurn ran{};      // what the step before this Pre was given, all zero when Kiln gave it nothing
     bool shaped = false;  // `body` is what it collides with in the air (flight_contact.h)
     KilnFlightBody body{};
@@ -820,6 +825,28 @@ void hold_inside(KilnEntity entity, FlightVector& v) {
     if (!edge.known || !position_of(entity, p)) return;
     v.x = short_of(v.x, p.x, edge.min_x, edge.max_x);
     v.z = short_of(v.z, p.z, edge.min_z, edge.max_z);
+}
+
+// The velocity of an order that names a place: the way there from where the ordered point is now, over the time the
+// engine moves the body in this step. That point is the feet, or the order's pivot. No velocity where nothing is read.
+void aim_at_place(Flight& f, double seconds) {
+    const KilnEntity entity = f.authority.body.entity;
+    KilnVec3 p{};
+    f.order = {};
+    if (!(seconds > 0) || !position_of(entity, p)) return;
+    if (f.pivoted) {
+        float is[4]{0, 0, 0, 1};  // upright where the rotation can't be read
+        attitude_read(entity, is);
+        if (!unit_rotation(is)) return;
+        const FlightVector at = rotated(is, f.pivot);
+        p = {p.x + at.x, p.y + at.y, p.z + at.z};
+    }
+    const double x = f.place.x - p.x, y = f.place.y - p.y, z = f.place.z - p.z;
+    const double away = std::hypot(x, y, z);
+    double per = 1 / seconds;
+    if (f.place_mps > 0 && away * per > f.place_mps) per = f.place_mps / away;
+    if (!(away * per < std::numeric_limits<float>::max())) return;  // a place no velocity reaches
+    f.order = {static_cast<float>(x * per), static_cast<float>(y * per), static_cast<float>(z * per)};
 }
 
 struct LandingTick {
@@ -1704,6 +1731,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
         logf(KILN_LOG_INFO, "flight input program #%u follows creature control broker #%u", info.engine_id, broker_id);
     status(KILN_CAP_REASON_NONE, "");
     const float dt = static_cast<float>(std::min<uint32_t>(tick->clock_delta, 12)) / 60;
+    const double moved_for = std::min(double{dt}, kEdgeStep);  // the engine moves a body no further in one step
     edge = flights.empty() ? Edge{} : world_edge();  // only this thread adds or removes a flight
     {
         std::lock_guard lock(flights_mu);  // the loop calls kiln.queries, kiln.world reads and the broker: none calls back here
@@ -1745,6 +1773,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
                 continue;
             }
             const bool flying = (flags & kFlying) != 0, grounded = (flags & kGrounded) != 0;
+            if (f.velocity_order && f.placed) aim_at_place(f, moved_for);
             // What ends a landing or a fall. A take-off asks for the ground itself.
             const bool down = grounded || (f.newer && !flying && in_water(f.authority.body.entity));
             if (f.phase == FlightPhase::Falling) {
@@ -1836,7 +1865,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
                 // point swings out, the point stays. The collision body turns with the same rotation from the same feet.
                 float is[4]{};
                 if (f.pivoted && attitude_turns()) attitude_read(f.authority.body.entity, is);
-                if (unit_rotation(is)) turn = turn_velocity(is, f.attitude, f.pivot, std::min(double{dt}, kEdgeStep));
+                if (unit_rotation(is)) turn = turn_velocity(is, f.attitude, f.pivot, moved_for);
                 attitude_order(f.authority.body.entity, incarnation, f.attitude);
             }
             // Without an order a landing at a run keeps the way over ground and sinks.
@@ -1847,7 +1876,8 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
                 f.velocity = ordered ? f.order : FlightVector{actual.x, -(kRunSink + f.landing.fall), actual.z};
                 f.coasting = true;
                 const double length = std::hypot(static_cast<double>(f.velocity.x), f.velocity.y, f.velocity.z);
-                if (length > 0)
+                // A body an order holds where it is: the way left is rounding, and the engine shall see it stand.
+                if (length > 0 && !(ordered && f.placed && length * moved_for < 0.001))
                     move = {static_cast<float>(f.velocity.x / length), static_cast<float>(f.velocity.y / length),
                             static_cast<float>(f.velocity.z / length)};
             } else if (steer) {
@@ -1869,7 +1899,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
             Frame frame{f.owner, f.authority, move, has_command || ordered ? f.look : FlightVector{}, given,
                 start, stop, steer, controlled || as_is, as_is};
             frame.turn = {given.x - f.velocity.x, given.y - f.velocity.y, given.z - f.velocity.z};
-            frame.seconds = static_cast<float>(std::min(double{dt}, kEdgeStep));
+            frame.seconds = static_cast<float>(moved_for);
             frames.push_back(frame);
         }
         look_once();
@@ -2067,12 +2097,23 @@ KilnResult flight_submit_velocity(KilnOwner owner, const KilnFlightVelocity* q, 
     no_answer(result);
     // The first builds of 0.2.0-dev.33.28 ended the struct before `pivot`.
     if (!q || !result || q->size < offsetof(KilnFlightVelocity, pivot) ||
-        (q->flags & ~uint32_t{KILN_FLIGHT_VELOCITY_ATTITUDE | KILN_FLIGHT_VELOCITY_PIVOT}) ||
+        (q->flags & ~uint32_t{KILN_FLIGHT_VELOCITY_ATTITUDE | KILN_FLIGHT_VELOCITY_PIVOT | KILN_FLIGHT_VELOCITY_PLACE}) ||
         q->authority.body.reserved) return KILN_ERR_INVALID_ARGUMENT;
+    KilnVec3 place{};
+    float place_mps = 0;
+    const bool placed = q->flags & KILN_FLIGHT_VELOCITY_PLACE;
+    if (placed) {
+        if (q->size < sizeof *q || q->velocity_x != 0 || q->velocity_y != 0 || q->velocity_z != 0) return KILN_ERR_INVALID_ARGUMENT;
+        place = q->place;
+        place_mps = q->max_mps;
+        if (!std::isfinite(place.x) || !std::isfinite(place.y) || !std::isfinite(place.z) || !(place_mps >= 0))
+            return KILN_ERR_INVALID_ARGUMENT;
+    }
     float pivot[3]{};
     const bool pivoted = q->flags & KILN_FLIGHT_VELOCITY_PIVOT;
     if (pivoted) {
-        if (q->size < sizeof *q || !(q->flags & KILN_FLIGHT_VELOCITY_ATTITUDE)) return KILN_ERR_INVALID_ARGUMENT;
+        if (q->size < offsetof(KilnFlightVelocity, place) || !(q->flags & KILN_FLIGHT_VELOCITY_ATTITUDE))
+            return KILN_ERR_INVALID_ARGUMENT;
         std::memcpy(pivot, q->pivot, sizeof pivot);
         for (const float n : pivot)
             if (!(std::abs(n) <= kFarthestPoint)) return KILN_ERR_INVALID_ARGUMENT;  // not finite fails too
@@ -2118,6 +2159,9 @@ KilnResult flight_submit_velocity(KilnOwner owner, const KilnFlightVelocity* q, 
     std::memcpy(f->attitude, attitude, sizeof f->attitude);
     f->pivoted = pivoted;
     std::memcpy(f->pivot, pivot, sizeof f->pivot);
+    f->placed = placed;
+    f->place = place;
+    f->place_mps = place_mps;
     if (pivoted) attitude_want();
     f->command_step = step;
     *result = KILN_FLIGHT_ACCEPTED;

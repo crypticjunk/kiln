@@ -257,6 +257,7 @@ enum {
 enum {
     KILN_FLIGHT_VELOCITY_ATTITUDE = 1u << 0, /* attitude is set, else the body levels out */
     KILN_FLIGHT_VELOCITY_PIVOT = 1u << 1,    /* only with ATTITUDE: pivot is set, else the body turns about its feet */
+    KILN_FLIGHT_VELOCITY_PLACE = 1u << 2,    /* place and max_mps are set and count instead of the velocity */
 };
 enum { KILN_LAND_AT_SITE = 1u << 0 };            /* site is set, else right below */
 
@@ -360,6 +361,15 @@ typedef struct KilnFlightVelocity {
      * step without an attitude the body levels out about its feet. */
     float pivot[3];
     uint32_t reserved;
+    /* A size that ends here is accepted. With KILN_FLIGHT_VELOCITY_PLACE: where the point the order moves is to be once
+     * the step that carries it out has moved the body: the origin between its feet, with a pivot the pivot. In world
+     * metres. Kiln works the velocity out in that step from where the body is then, (place - there) / the step's length
+     * (at most 0.05 s), so nothing of an earlier order is counted twice. velocity_x, y and z must be 0 with it, and
+     * place finite, else KILN_ERR_INVALID_ARGUMENT. What is in the way stops the body as with any velocity. */
+    KilnVec3 place;
+    float max_mps;      /* with PLACE: the greatest speed, a farther place is flown towards at this speed; 0: none. Not
+                         * negative and not NaN, else KILN_ERR_INVALID_ARGUMENT */
+    uint32_t reserved2;
 } KilnFlightVelocity;
 
 typedef struct KilnFlightLanding {
@@ -543,7 +553,8 @@ static_assert(sizeof(KilnFlightAuthority) == 40 && offsetof(KilnFlightProfile, d
 static_assert(sizeof(KilnFlightBody) == 32 && sizeof(KilnFlightContact) == 80 && offsetof(KilnFlightContact, position) == 8 &&
               offsetof(KilnFlightContact, entity) == 32 && offsetof(KilnFlightContact, normal) == 44);
 static_assert(sizeof(KilnFlightTakeOff) == 80 && offsetof(KilnFlightTakeOff, profile) == 16 && offsetof(KilnFlightTakeOff, body) == 48 &&
-              sizeof(KilnFlightVelocity) == 104 && offsetof(KilnFlightVelocity, pivot) == 88 &&
+              sizeof(KilnFlightVelocity) == 136 && offsetof(KilnFlightVelocity, pivot) == 88 &&
+              offsetof(KilnFlightVelocity, place) == 104 && offsetof(KilnFlightVelocity, max_mps) == 128 &&
               offsetof(KilnFlightVelocity, authority) == 8 && offsetof(KilnFlightVelocity, velocity_x) == 48 &&
               offsetof(KilnFlightVelocity, attitude) == 72 && sizeof(KilnFlightLanding) == 40 && offsetof(KilnFlightLanding, site) == 16 &&
               sizeof(KilnLandingCheck) == 48 && offsetof(KilnLandingCheck, step) == 40 && sizeof(KilnFlightReading) == 352 &&

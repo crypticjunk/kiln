@@ -1113,6 +1113,26 @@ struct Harness {
         o.pivot[0] = point.x, o.pivot[1] = point.y, o.pivot[2] = point.z;
         return flight_submit_velocity(kOwner, &o, res);
     }
+    // An order that names a place, at `max` m/s at most (0: none); with an attitude, and then a pivot, when they are given.
+    KilnResult place_order(const KilnFlightAuthority& a, const KilnVec3& place, float max, uint32_t* res,
+                           const Quat* q = nullptr, const FlightVector* point = nullptr,
+                           uint32_t size = sizeof(KilnFlightVelocity), FlightVector v = {}) {
+        KilnFlightVelocity o{};
+        o.size = size;
+        o.flags = KILN_FLIGHT_VELOCITY_PLACE | (q ? KILN_FLIGHT_VELOCITY_ATTITUDE : 0u) | (point ? KILN_FLIGHT_VELOCITY_PIVOT : 0u);
+        o.authority = a;
+        o.velocity_x = v.x, o.velocity_y = v.y, o.velocity_z = v.z;
+        if (q) o.attitude[0] = q->x, o.attitude[1] = q->y, o.attitude[2] = q->z, o.attitude[3] = q->w;
+        if (point) o.pivot[0] = point->x, o.pivot[1] = point->y, o.pivot[2] = point->z;
+        o.place = place;
+        o.max_mps = max;
+        return flight_submit_velocity(kOwner, &o, res);
+    }
+    uint32_t fly_to(const KilnFlightAuthority& a, const KilnVec3& place, float max = 0) {
+        uint32_t res = 99;
+        CHECK(place_order(a, place, max, &res) == KILN_OK);
+        return res;
+    }
     uint32_t tilt(const KilnFlightAuthority& a, const Quat& q, FlightVector v = {5, 0, 0}) {
         uint32_t res = 99;
         CHECK(tilt_order(a, q, &res, v) == KILN_OK);
@@ -4504,7 +4524,7 @@ void test_no_yes_behind_an_error() {
         CHECK(flight_submit_velocity(kOwner, &v, &result) == KILN_ERR_INVALID_ARGUMENT && result == KILN_FLIGHT_NOT_READY);
     }
     v.velocity_x = 0;
-    v.flags = 4;  // a flag of a later Kiln
+    v.flags = 8;  // a flag of a later Kiln
     uint32_t result = KILN_FLIGHT_ACCEPTED;
     CHECK(flight_submit_velocity(kOwner, &v, &result) == KILN_ERR_INVALID_ARGUMENT && result == KILN_FLIGHT_NOT_READY);
     // Too short for the result field: nothing is written past it.
@@ -5948,6 +5968,96 @@ void test_a_held_body_stands() {
     CHECK(off < 0.001 && moved < 0.001);
 }
 
+// An order that names a place: Kiln works the way out in the step that moves the body, from where it is then. It stands
+// however long the steps are.
+void test_a_place_order_holds_a_body() {
+    const KilnVec3 place{0, 30, 0};
+    const uint32_t uneven[4]{1, 3, 6, 2};
+    Held t;
+    double far_ahead = 0;
+    const auto [off, moved] = t.shake(place, uneven, [&] {
+        const auto r = t.h.read(t.a);
+        if (r.command_step) far_ahead = apart(r.ahead, place);  // where this step takes it, by the order before
+        CHECK(t.h.fly_to(t.a, place, 6) == KILN_FLIGHT_ACCEPTED);
+    });
+    std::printf("held body, by its place: %.3f mm off, %.3f mm a step\n", off * 1000, moved * 1000);
+    CHECK(off < 0.001 && moved < 0.001 && far_ahead < 0.001);
+    // The engine sees it stand: the rounding of the last way is no direction.
+    CHECK(t.body->read_input_world_move().x == 0 && t.body->read_input_world_move().y == 0);
+    // An order holds for one step: without a new one the body isn't pulled to the place.
+    t.step(1, [] {});  // the last one acts
+    t.body->position = {1, 30, 0};
+    t.step(1, [] {});
+    CHECK(std::abs(t.body->velocity.x) < 0.01);
+    // A velocity order after it is a velocity again.
+    for (int i = 0; i < 2; ++i) t.step(1, [&] { CHECK(t.h.fly(t.a, {2, 0, 0}) == KILN_FLIGHT_ACCEPTED); });
+    CHECK(t.body->velocity.x == 2 && t.body->velocity.y == 0 && t.body->velocity.z == 0);
+    // A farther place is flown towards at the greatest speed, straight at it.
+    const KilnVec3 far{100, 30, 0};
+    for (int i = 0; i < 2; ++i) t.step(1, [&] { CHECK(t.h.fly_to(t.a, far, 6) == KILN_FLIGHT_ACCEPTED); });
+    const FlightVector v = t.body->velocity;
+    CHECK(std::abs(std::hypot(v.x, v.y, v.z) - 6) < 0.001 && v.x > 5.9f);
+    // Without one it is there after the one step.
+    for (int i = 0; i < 2; ++i) t.step(1, [&] { CHECK(t.h.fly_to(t.a, far) == KILN_FLIGHT_ACCEPTED); });
+    CHECK(apart(t.body->position, far) < 0.001);
+}
+
+// The place of an order with a pivot is the pivot's: it stays there while the body rolls and loops about it.
+void test_a_place_order_holds_the_pivot() {
+    Tilted t;
+    auto& h = t.h;
+    auto& body = *t.body;
+    h.turning.engine = [](FakeEntity& e) { e.orientation = turned(heading_of(e.orientation), 0, 0); };
+    const FlightVector point{-0.5f, 2, -1};
+    const KilnVec3 place{0.5, 31, 0.25};
+    double off = 0;
+    for (int i = 0; i < 60; ++i) {
+        const Quat q = turned(5 * i, 3 * i, 9 * i);
+        uint32_t res = 99;
+        CHECK(h.place_order(t.a, place, 0, &res, &q, &point) == KILN_OK && res == KILN_FLIGHT_ACCEPTED);
+        const uint32_t clocks = 1 + i % 6;
+        h.tick(1, clocks);
+        const FlightVector given = h.invoke_store(true, 3060).velocity;
+        const double dt = std::min(clocks / 60.0, 0.05);
+        body.velocity = given;
+        body.position = {body.position.x + given.x * dt, body.position.y + given.y * dt, body.position.z + given.z * dt};
+        if (!i) continue;
+        const float turn[4]{body.orientation.x, body.orientation.y, body.orientation.z, body.orientation.w};
+        const float from_feet[3]{point.x, point.y, point.z};
+        const FlightVector at = rotated(turn, from_feet);
+        off = std::max(off, apart({body.position.x + at.x, body.position.y + at.y, body.position.z + at.z}, place));
+        CHECK(degrees_between(body.orientation, q) < 0.01);
+    }
+    std::printf("held pivot, rolling and looping: %.3f mm off\n", off * 1000);
+    CHECK(off < 0.001);
+}
+
+void test_a_place_order_is_checked() {
+    Held t;
+    auto& h = t.h;
+    t.step(1, [] {});
+    const KilnVec3 p{1, 30, 1};
+    uint32_t res = 99;
+    constexpr uint32_t before_places = offsetof(KilnFlightVelocity, place);
+    static_assert(before_places == 104);
+    for (const uint32_t size : {before_places, uint32_t{sizeof(KilnFlightVelocity) - 1}})
+        CHECK(h.place_order(t.a, p, 6, &res, nullptr, nullptr, size) == KILN_ERR_INVALID_ARGUMENT);
+    // The velocity has no part in it: one that is set is unclear.
+    for (const FlightVector v : {FlightVector{1, 0, 0}, FlightVector{0, -1, 0}, FlightVector{0, 0, 0.001f}})
+        CHECK(h.place_order(t.a, p, 6, &res, nullptr, nullptr, sizeof(KilnFlightVelocity), v) == KILN_ERR_INVALID_ARGUMENT);
+    for (const KilnVec3& bad : {KilnVec3{NAN, 30, 0}, KilnVec3{0, INFINITY, 0}, KilnVec3{0, 30, -INFINITY}})
+        CHECK(h.place_order(t.a, bad, 6, &res) == KILN_ERR_INVALID_ARGUMENT);
+    for (const float max : {-1.0f, NAN, -INFINITY})
+        CHECK(h.place_order(t.a, p, max, &res) == KILN_ERR_INVALID_ARGUMENT);
+    CHECK(h.place_order(t.a, p, INFINITY, &res) == KILN_OK && res == KILN_FLIGHT_ACCEPTED);
+    // A place no velocity reaches: the body stands.
+    t.step(1, [&] { CHECK(h.fly_to(t.a, {1e300, 30, 0}) == KILN_FLIGHT_ACCEPTED); });
+    t.step(1, [] {});
+    CHECK(t.body->velocity.x == 0 && t.body->velocity.y == 0 && t.body->velocity.z == 0);
+    // A pivot order of the size before places is still taken whole.
+    CHECK(h.pivot_order(t.a, Quat{}, {0, 1, 0}, &res, {}, before_places) == KILN_OK && res == KILN_FLIGHT_ACCEPTED);
+}
+
 // What a reading says before the engine moved the body is where the body is afterwards: under orders and in the mode, in
 // short and long steps, and about a pivot.
 void test_reading_says_where_it_will_be() {
@@ -6129,6 +6239,9 @@ int main() {
     test_reading_says_where_it_will_be();
     test_reading_of_a_body_kiln_does_not_move();
     test_reading_counts_the_swing();
+    test_a_place_order_holds_a_body();
+    test_a_place_order_holds_the_pivot();
+    test_a_place_order_is_checked();
     std::printf("creature_control flight runtime: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
