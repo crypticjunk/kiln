@@ -535,11 +535,18 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// generations, so the sidecars read after the world file always contain the generation of the world file in the
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
+    // one with another prefix too (a host's panel started it): a restore is never taken back under a running server
+    let running = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
+    if running.is_none() {
+        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
+            println!("note: {line}");
+        }
+    }
     let save = save_dir(inst);
     if !save.is_dir() {
         bail!("no savegame folder yet ({})", save.display());
     }
-    if let Some(p) = procs::find_server(&inst.prefix) {
+    if let Some(p) = running {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
@@ -662,6 +669,14 @@ pub fn update(inst: &Instance, a: UpdateArgs) -> Result<()> {
         stop(inst, None)?;
     }
     println!("== backup");
+    // A restore cut short right after moving savegame aside leaves save_dir missing: settle it first so the update
+    // backs up the real world rather than skipping the backup.
+    if procs::find_server(&inst.prefix).is_none() && procs::servers_in_dir(&inst.dir).is_empty() {
+        let _held = crate::lock::hold()?;
+        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
+            println!("note: {line}");
+        }
+    }
     // the one step of an update that may use the launcher's data root (a backup_dir inside it): the lock for that step
     let backup = if save_dir(inst).is_dir() { Some({ let _held = crate::lock::hold()?; backup(inst)? }) } else {
         println!("no savegame yet; nothing to back up");
@@ -932,6 +947,38 @@ pub fn list() -> Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A host's panel starts the server's exe itself, with a prefix of its own, after a launcher's restore was cut short:
+    /// `kilnctl backup` (a cron job) must not exchange the save folder under it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_backup_takes_no_cut_restore_back_under_a_running_server() {
+        let root = std::env::temp_dir().join(format!("kilnctl-backup-running-{}", std::process::id()));
+        let (server, aside) = (root.join("server"), root.join("backups/before-restore-20261224T000000Z"));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, world) in [(&server, "the running server's"), (&aside, "from before the restore")] {
+            std::fs::create_dir_all(dir.join("savegame")).unwrap();
+            std::fs::write(dir.join("savegame/3ad85aea"), world).unwrap();
+        }
+        let marker = serde_json::json!({"backup": "b.tar.gz", "save": "savegame", "aside": aside, "began": 4_000_000_000i64,
+                                        "paths": [{"at": "savegame", "was": true}]});
+        std::fs::write(server.join(".kiln-restore.json"), marker.to_string()).unwrap();
+        let inst = config::parse("backup-running", &root.join("instance.toml"), &format!("dir = {:?}\nbackup_dir = {:?}\nwine = \"system\"\n",
+            server.to_str().unwrap(), root.join("backups").to_str().unwrap()), &root).unwrap();
+        // ends when its input closes
+        let mut running = Command::new("sh").arg0("enshrouded_server.exe").args(["-c", "read x"]).current_dir(&server)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let world = || std::fs::read_to_string(server.join("savegame/3ad85aea")).unwrap();
+        let made = backup(&inst);
+        let while_running = world();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        made.unwrap();
+        assert_eq!(while_running, "the running server's");
+        backup(&inst).unwrap();
+        assert_eq!(world(), "from before the restore");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn sample_bundle_deploy_preserves_opt_outs_when_new_defaults_require_them() {

@@ -130,3 +130,29 @@ async fn a_restore_without_its_safety_backup_replaces_nothing() {
     assert_eq!(std::fs::read(server.join("savegame/world")).unwrap(), b"now", "the save is untouched");
     assert!(calls(&s).iter().all(|l| !l.contains(" stop") && !l.contains(" start")), "a stopped server is left alone: {:?}", calls(&s));
 }
+
+/// Restoring the `before-restore-` folder a cut restore left behind settles it cleanly over the control port
+/// instead of failing NotFound after the pre-restore safety backup settles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_of_what_a_cut_restore_put_aside_succeeds_over_control_port() {
+    let s = setup("restore-cut", "not-found", false);
+    let server = s.dir.join("server");
+    let aside_name = "before-restore-20261224T000000Z";
+    let aside = s.dir.join("backups").join(aside_name);
+    std::fs::write(server.join("enshrouded_server.json"), r#"{"name": "x", "saveDirectory": "./savegame", "logDirectory": "./logs", "queryPort": 15637}"#).unwrap();
+    std::fs::create_dir_all(aside.join("savegame")).unwrap();
+    std::fs::write(aside.join("savegame/3ad85aea"), b"world from before cut").unwrap();
+    let marker = json!({
+        "backup": "old.tar.gz",
+        "save": "savegame",
+        "aside": aside,
+        "began": crate::util::now_unix(),
+        "paths": [{"at": "savegame", "was": true}]
+    });
+    std::fs::write(server.join(".kiln-restore.json"), marker.to_string()).unwrap();
+
+    let res = s.b.backup_restore(aside_name.into(), "ann (control port)".into()).await.unwrap();
+    assert_eq!(res["restored"], aside_name);
+    assert_eq!(std::fs::read(server.join("savegame/3ad85aea")).unwrap(), b"world from before cut");
+    assert!(!server.join(".kiln-restore.json").exists());
+}

@@ -288,6 +288,19 @@ impl Backend for Kilnctl {
                 if was_up {
                     me.stop_now()?;
                 }
+                // A cut restore must be settled before the safety backup: otherwise a missing savegame skips the
+                // safety backup, or restoring the cut restore's `before-restore-` folder fails after create() settles it.
+                let was_listed = crate::server::backup::list(&me.si).is_ok_and(|bs| bs.iter().any(|b| b.name == name));
+                let settled = me.si.local_dir().ok().zip(me.si.backups()).map(|(dir, backups)| {
+                    crate::server::backup::settle_restore(dir, &backups, crate::server::backup::mods_off_id(&me.si))
+                }).transpose().map_err(OpError::from)?.flatten();
+                if settled.is_some() && was_listed && !crate::server::backup::list(&me.si).is_ok_and(|bs| bs.iter().any(|b| b.name == name)) {
+                    if was_up && let Err(mut e) = me.start_now() {
+                        e.message = format!("{name} was restored, but the server did not start again: {}", e.message);
+                        return Err(e);
+                    }
+                    return Ok(json!({"restored": name, "safety": null, "started": was_up}));
+                }
                 // the safety backup of what the restore replaces comes first: without it nothing is replaced (a server
                 // with no save yet has nothing to keep), and a server that ran is started again as it was
                 let has_save = crate::server::run::save_dir(&me.si).is_ok_and(|p| p.is_dir());
