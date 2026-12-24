@@ -1,45 +1,90 @@
 // The wait for a start (shell/play.ts useLaunchMemo) ends when the backend's watcher says the game has gone
 // (kiln://game "stopped", which useBackendEvents hands to noteGameStopped), also when the window never drew that game
 // as running: it closed at once, and the status that came with "started" already found it gone. The window said
-// "Starting", with Play off, for two more minutes.
+// "Starting", with Play off, for two more minutes. The watcher says "started" of each run before its "stopped": a stop
+// that comes after a Play press with no run heard of since the press is an earlier run's, late, and ends nothing.
 import { afterEach, expect, test } from "bun:test";
-import { gameActive, noteGameStopped } from "../src/shell/gameActive";
-import { noteRunRead, rememberLaunch, useLaunchMemo } from "../src/shell/play";
+import { beginGameFireHold, GAME_EXIT_GRACE_MS, gameActive, isGameActive, noteGameRunning, noteGameStopped } from "../src/shell/gameActive";
+import { rememberLaunch, useLaunchMemo } from "../src/shell/play";
 
-const waits = (game: string) => useLaunchMemo.getState().at[game] !== undefined;
+const GAME = "client-steam";
+const waits = (game = GAME) => useLaunchMemo.getState().at[game] !== undefined;
+/** What Play does (play.ts launch, ModpackOffer's Launch): the hold at the press, then Steam took the start. */
+const press = (game = GAME) => {
+  const hold = beginGameFireHold(game);
+  return { taken: () => { rememberLaunch(game, "profile"); hold.release(); } };
+};
+const play = (game = GAME) => press(game).taken();
+/** The watcher saw the game's process ("started"). */
+const started = (game = GAME) => noteGameRunning(game, true, { flush: true });
 
 afterEach(() => {
   useLaunchMemo.setState({ at: {}, mode: {}, since: {}, process: {} });
   gameActive.reset();
 });
 
-test("the backend saw the game go before any read said it runs: the wait is over", () => {
-  rememberLaunch("client-steam", "profile");
-  noteGameStopped("client-steam");
-  expect(waits("client-steam")).toBe(false);
-  expect(useLaunchMemo.getState().mode["client-steam"]).toBeUndefined();
+test("the backend saw the game come and go before any read said it runs: the wait is over", () => {
+  play();
+  started();
+  // the status read for "started" already finds it gone
+  noteGameRunning(GAME, false);
+  expect(waits()).toBe(true);
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
+  expect(useLaunchMemo.getState().mode[GAME]).toBeUndefined();
+});
+
+test("a game heard of before the start's own answer came (started without Steam) ends the wait too", () => {
+  const p = press();
+  started();
+  p.taken();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
 });
 
 test("another game's stop leaves the wait", () => {
-  rememberLaunch("client-steam", "profile");
+  play();
+  started("client-other");
   noteGameStopped("client-other");
-  expect(waits("client-steam")).toBe(true);
+  expect(waits()).toBe(true);
 });
 
-test("a late stop of a run read before this start leaves the wait; this start's own game ends it", async () => {
-  noteRunRead("client-steam");
-  await Bun.sleep(5);
-  rememberLaunch("client-steam", "profile");
-  noteGameStopped("client-steam");
-  expect(waits("client-steam")).toBe(true);
-  noteGameStopped("client-steam");
-  expect(waits("client-steam")).toBe(false);
+test("the late stop of a run from before Play leaves the wait; this start's own game ends it", () => {
+  // started from Steam, closed, Play pressed: the watcher copies the run's saves before it says "stopped"
+  started();
+  noteGameRunning(GAME, false);
+  play();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(true);
+  started();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
+});
+
+test("the launcher's fire stays off after such a late stop, while Steam starts the game (KR-PQ84)", async () => {
+  started();
+  play();
+  noteGameStopped(GAME);
+  await Bun.sleep(GAME_EXIT_GRACE_MS + 100);
+  expect(isGameActive()).toBe(true);
+}, 10_000);
+
+test("a run whose stop never came does not make the next start's own stop count as late", () => {
+  started();
+  useLaunchMemo.setState({ since: { [GAME]: 1 } });
+  noteGameRunning(GAME, false);
+  // the control read it gone; no "stopped" came
+  useLaunchMemo.setState({ at: {}, mode: {}, since: {}, process: {} });
+  play();
+  started();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
 });
 
 test("a run this start's window has read is left to the control, which ends it when it reads the game gone", () => {
-  rememberLaunch("client-steam", "profile");
-  useLaunchMemo.setState({ since: { "client-steam": 1 } });
-  noteRunRead("client-steam");
-  noteGameStopped("client-steam");
-  expect(waits("client-steam")).toBe(true);
+  play();
+  started();
+  useLaunchMemo.setState({ since: { [GAME]: 1 } });
+  noteGameStopped(GAME);
+  expect(waits()).toBe(true);
 });
