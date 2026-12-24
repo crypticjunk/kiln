@@ -6483,7 +6483,9 @@ pub fn status(game_dir: &Path) -> Vec<EngineStatus> {
                 }
                 effects
             });
-            let state_host = (k == ModKind::Greeneye).then(|| state.as_ref().and_then(crate::native_hosts::state_host)).flatten();
+            // the profile says who hosts the next start; the last start's file only when there is no profile to ask
+            let hosted = greeneye_host.is_some()
+                || (view.is_none() && state.as_ref().and_then(crate::native_hosts::state_host).is_some());
             let plugin = if k == ModKind::Greeneye {
                 state
                     .as_ref()
@@ -6496,7 +6498,7 @@ pub fn status(game_dir: &Path) -> Vec<EngineStatus> {
             } else {
                 plugin_of(k).unwrap_or_default().to_string()
             };
-            let prerequisite = (k == ModKind::Greeneye && greeneye_host.is_none() && state_host.is_none())
+            let prerequisite = (k == ModKind::Greeneye && !hosted)
                 .then(|| greeneye_part(game_dir))
                 .flatten();
             Some(EngineStatus {

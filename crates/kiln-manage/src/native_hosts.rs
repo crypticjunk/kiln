@@ -138,8 +138,9 @@ impl Candidate {
     }
 }
 
+/// A DLL of native.json as Windows and Wine find it: whatever the case of its name on this disk.
 fn dll_path(dir: &Path, rel: &str) -> PathBuf {
-    rel.split('/').filter(|s| !s.is_empty()).fold(dir.to_path_buf(), |p, part| p.join(part))
+    rel.split('/').filter(|s| !s.is_empty()).fold(dir.to_path_buf(), |p, part| crate::sf_paths::ci_child(&p, part))
 }
 
 /// What decides for this start besides the mods themselves.
@@ -823,6 +824,29 @@ mod tests {
         let ge_st2 = statuses2.iter().find(|s| s.kind == ModKind::Greeneye).unwrap();
         assert_eq!(ge_st2.plugin, "ge-host");
         assert!(ge_st2.prerequisite.is_none());
+
+        // Host switched off since that start: Kiln's own Greeneye part runs the next one, and it is off.
+        let mut off = pf.clone();
+        off["mods"]["native"][0]["enabled"] = serde_json::json!(false);
+        std::fs::write(game.join("kiln/profile.json"), serde_json::to_vec(&off).unwrap()).unwrap();
+        let statuses3 = crate::engine_mods::status(&game);
+        let ge_st3 = statuses3.iter().find(|s| s.kind == ModKind::Greeneye).unwrap();
+        assert!(ge_st3.prerequisite.is_some(), "the last start's host does not hide that the part is off now");
+    }
+
+    /// Windows and Wine do not mind the case of a DLL's name; a Linux disk does.
+    #[test]
+    fn a_dll_named_in_another_case_still_hosts() {
+        let tmp = crate::library::TempDir::new(&std::env::temp_dir(), "native-host-case").unwrap();
+        let dir = tmp.path().join("ge-host");
+        std::fs::create_dir_all(dir.join("Bin")).unwrap();
+        std::fs::write(dir.join("Bin/Ge-Host.dll"), b"MZ").unwrap();
+        std::fs::write(
+            dir.join("native.json"),
+            r#"{"format":1,"id":"ge-host","version":"1.0.0","dlls":["bin/ge-host.dll"],"hosts":["greeneye"]}"#,
+        )
+        .unwrap();
+        assert!(Candidate::read(&dir, "ge-host").files);
     }
 
     #[test]
