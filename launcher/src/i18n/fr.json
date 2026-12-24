@@ -5601,10 +5601,10 @@
     "outside": {
       "mark": "Modifie le jeu en dehors de Kiln",
       "text": {
-        "one": "{mods} modifie le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'il est activé, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut le casser. Kiln ne s'efface pas devant lui. Vous pouvez continuer à l'utiliser ; si quelque chose se comporte mal, essayez d'abord sans lui. Mieux : demandez à son auteur une version Kiln.",
-        "other": "{mods} modifient le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'ils sont activés, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut les casser. Kiln ne s'efface pas devant eux. Vous pouvez continuer à les utiliser ; si quelque chose se comporte mal, essayez d'abord sans eux. Mieux : demandez à leurs auteurs une version Kiln."
+        "one": "{mods} modifie le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'il est activé, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut le casser. Kiln ne s'efface pas devant lui. Vous pouvez continuer à l'utiliser ; en cas de problème, essayez d'abord sans lui. Mieux encore : demandez à son auteur une version pour Kiln.",
+        "other": "{mods} modifient le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'ils sont activés, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut les casser. Kiln ne s'efface pas devant eux. Vous pouvez continuer à les utiliser ; en cas de problème, essayez d'abord sans eux. Mieux encore : demandez à leurs auteurs une version pour Kiln."
       },
-      "ask": "Comment demander une version Kiln"
+      "ask": "Comment demander une version pour Kiln"
     },
     "serverNav": {
       "groupRun": "Exécution",
@@ -9375,8 +9375,8 @@
           "other": "{mods} modifient le jeu en dehors de Kiln"
         },
         "text": {
-          "one": "{mods} modifie le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'il est activé, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut le casser. Kiln ne s'efface pas devant lui. Vous pouvez continuer à l'utiliser ; si quelque chose se comporte mal, essayez d'abord sans lui. Mieux : demandez à son auteur une version Kiln.",
-          "other": "{mods} modifient le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'ils sont activés, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut les casser. Kiln ne s'efface pas devant eux. Vous pouvez continuer à les utiliser ; si quelque chose se comporte mal, essayez d'abord sans eux. Mieux : demandez à leurs auteurs une version Kiln."
+          "one": "{mods} modifie le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'il est activé, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut le casser. Kiln ne s'efface pas devant lui. Vous pouvez continuer à l'utiliser ; en cas de problème, essayez d'abord sans lui. Mieux encore : demandez à son auteur une version pour Kiln.",
+          "other": "{mods} modifient le jeu directement, à des endroits que Kiln et ses mods utilisent aussi. Tant qu'ils sont activés, certaines fonctions de Kiln ou d'autres mods peuvent cesser de fonctionner, et une mise à jour du jeu peut les casser. Kiln ne s'efface pas devant eux. Vous pouvez continuer à les utiliser ; en cas de problème, essayez d'abord sans eux. Mieux encore : demandez à leurs auteurs une version pour Kiln."
         }
       },
       "mod-cook": {

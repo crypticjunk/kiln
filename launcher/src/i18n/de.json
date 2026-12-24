@@ -5075,8 +5075,8 @@
     "outside": {
       "mark": "Ändert das Spiel außerhalb von Kiln",
       "text": {
-        "one": "{mods} ändert das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an ist, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln weicht ihr nicht aus. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihren Autor um eine Kiln-Version.",
-        "other": "{mods} ändern das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an sind, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln weicht ihnen nicht aus. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihre Autoren um Kiln-Versionen."
+        "one": "{mods} ändert das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an ist, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln tritt für sie nicht zurück. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihren Autor um eine Kiln-Version.",
+        "other": "{mods} ändern das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an sind, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln tritt für sie nicht zurück. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihre Autoren um Kiln-Versionen."
       },
       "ask": "So bittest du um eine Kiln-Version"
     },
@@ -8794,8 +8794,8 @@
           "other": "{mods} ändern das Spiel außerhalb von Kiln"
         },
         "text": {
-          "one": "{mods} ändert das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an ist, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln weicht ihr nicht aus. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihren Autor um eine Kiln-Version.",
-          "other": "{mods} ändern das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an sind, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln weicht ihnen nicht aus. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihre Autoren um Kiln-Versionen."
+          "one": "{mods} ändert das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an ist, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln tritt für sie nicht zurück. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihren Autor um eine Kiln-Version.",
+          "other": "{mods} ändern das Spiel direkt, an Stellen, die auch Kiln und seine Mods nutzen. Solange sie an sind, können manche Funktionen von Kiln oder andere Mods ausfallen, und ein Spielupdate kann sie kaputt machen. Kiln tritt für sie nicht zurück. Du kannst sie weiter nutzen; wenn etwas nicht stimmt, probiere es zuerst ohne sie. Besser: Bitte ihre Autoren um Kiln-Versionen."
         }
       },
       "mod-cook": {

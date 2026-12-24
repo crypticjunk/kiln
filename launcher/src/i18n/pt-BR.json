@@ -5075,8 +5075,8 @@
     "outside": {
       "mark": "Altera o jogo fora do Kiln",
       "text": {
-        "one": "{mods} altera o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiver ativado, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-lo. O Kiln não abre caminho para ele. Você pode continuar usando; se algo der problema, teste primeiro sem ele. Melhor: peça ao autor uma versão para o Kiln.",
-        "other": "{mods} alteram o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiverem ativados, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-los. O Kiln não abre caminho para eles. Você pode continuar usando; se algo der problema, teste primeiro sem eles. Melhor: peça aos autores versões para o Kiln."
+        "one": "{mods} altera o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiver ativado, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-lo. O Kiln não dá passagem para ele. Você pode continuar usando; se algo der problema, teste primeiro sem ele. Melhor ainda: peça ao autor uma versão para o Kiln.",
+        "other": "{mods} alteram o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiverem ativados, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-los. O Kiln não dá passagem para eles. Você pode continuar usando; se algo der problema, teste primeiro sem eles. Melhor ainda: peça aos autores versões para o Kiln."
       },
       "ask": "Como pedir uma versão para o Kiln"
     },
@@ -8794,8 +8794,8 @@
           "other": "{mods} alteram o jogo fora do Kiln"
         },
         "text": {
-          "one": "{mods} altera o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiver ativado, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-lo. O Kiln não abre caminho para ele. Você pode continuar usando; se algo der problema, teste primeiro sem ele. Melhor: peça ao autor uma versão para o Kiln.",
-          "other": "{mods} alteram o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiverem ativados, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-los. O Kiln não abre caminho para eles. Você pode continuar usando; se algo der problema, teste primeiro sem eles. Melhor: peça aos autores versões para o Kiln."
+          "one": "{mods} altera o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiver ativado, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-lo. O Kiln não dá passagem para ele. Você pode continuar usando; se algo der problema, teste primeiro sem ele. Melhor ainda: peça ao autor uma versão para o Kiln.",
+          "other": "{mods} alteram o jogo diretamente, em lugares que o Kiln e os mods dele também usam. Enquanto estiverem ativados, alguns recursos do Kiln ou outros mods podem parar de funcionar, e uma atualização do jogo pode quebrá-los. O Kiln não dá passagem para eles. Você pode continuar usando; se algo der problema, teste primeiro sem eles. Melhor ainda: peça aos autores versões para o Kiln."
         }
       },
       "mod-cook": {
