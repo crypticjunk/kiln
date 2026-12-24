@@ -7,3 +7,4 @@ Kiln.HitResult.Blocked.get -> bool
 Kiln.HitResult.Flags.get -> Kiln.HitFlags
 Kiln.HitResult.Flags.init -> void
 Kiln.HitResult.Parried.get -> bool
+Kiln.EntityHurtEvent.IsRepeat.get -> bool

@@ -289,6 +289,17 @@ public sealed class EntityHurtEvent : PendingHitEvent
         : base(target, attacker, source, amount, healthBefore, healthMax, isPlayer) =>
         Lethal = healthBefore > 0 && amount >= healthBefore;
 
+    /// <summary>This blow was offered for this target before and did not land: a handler canceled it or set its amount to 0,
+    /// or the target is in god mode. The game counts a target as hit only when the hit arrives, so it offers such a blow again,
+    /// step after step, while the blow lasts. False on the first offer, and for a
+    /// <see cref="Combat.Damage(EntityId, int, EntityId, DamageOptions)"/> hit.
+    /// <para>A repeat still applies unless you cancel it too: decide about cancelling every time, and do what should happen once
+    /// for a blow (a sound, a cost, a count) only when this is false.</para>
+    /// <para>One blow is one <see cref="PendingHitEvent.ImpactId"/> on one <see cref="PendingHitEvent.Target"/>. An attack that
+    /// strikes again on a timer from the same impact (a zone spell, a few creature attacks) is one blow here while its strikes
+    /// are refused. Since 0.2.0-dev.33.31.</para></summary>
+    public bool IsRepeat { get; internal init; }
+
     /// <summary>Read-only whole damage points per type, using the engine's post-armour proportions and
     /// largest-remainder rounding (<see cref="DamageAmounts"/>). The total equals <see cref="PendingHitEvent.Amount"/>
     /// after calculation handlers and this event's amount edits; canceled events read 0. Zone ticks included. Unknown

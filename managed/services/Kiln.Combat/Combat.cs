@@ -679,6 +679,7 @@ public static unsafe partial class Combat
             }
             HitBatch++;  // the native listener runs once each Pre, even for an empty batch
             CanceledHits.Clear();
+            ForgetOldBlows();
             if (count > 0 && GemBatchPreDispatch is { } gemPre && GemHasPendingKilnHits?.Invoke() == true)
             {
                 List<GemDamagedCandidate>? candidates = null;
@@ -717,11 +718,13 @@ public static unsafe partial class Combat
         {
             case CombatNative.Hurt when Events.HasSubscribers<EntityHurtEvent>():
             {
-                var ev = Events.Post(new EntityHurtEvent(e));
+                var ev = Events.Post(new EntityHurtEvent(e) { IsRepeat = WasRefused(e.ImpactId, e.Target) });
                 e.Amount = ev.Amount;
                 e.Canceled = ev.Canceled ? (byte)1 : (byte)0;
                 (e.MaterialA, e.MaterialB) = (ev.MaterialA, ev.MaterialB);
                 if (ev.Canceled) CanceledHits.Add(e.Id);
+                // did not land: canceled, nothing left of it, or god mode (which drops it when it is applied)
+                NoteBlow(e.ImpactId, e.Target, ev.Canceled || ev.Amount == 0 || InGodMode(e.Target));
                 GemHurtObserver?.Invoke(ev);
                 break;
             }
