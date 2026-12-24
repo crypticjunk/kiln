@@ -923,7 +923,7 @@ class Room(Base):
                                     f"34 states ({n} states)")
 
     def test_the_games_8_bit_count_of_machines_and_saved_poses(self):
-        """0x94c5f6 (client) and 0x785e76 (server) size the pose stack from an 8-bit count: 256 would wrap to none."""
+        """0x94c5f6 (client) and 0x785e76 (server) count the places for kept poses in 8 bits: 256 would wrap to none."""
         # 8 left: seven nested machines and their outer one (238 states) beat six (204)
         out, rep = self.run_mods(mod(self.fill(480)), raw=padded(self.raw26, counted=247))
         self.assertEqual(len(self.live(rep)), 238)

@@ -376,9 +376,12 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        player graph goes five deep (`SM_Main` > `SM_GroundedLocomotion` > `SM_Ranged_FullBody` > `SM_Attack_Ranged_FullBody` >
        `SM_Attack_Staff_FullBody`). A transition resets its target's subtree (`0x941260`), and a machine just reset takes its
        first true transition without a blend, so a state two levels down plays in the frame its id is set. The graph's limits:
-       a node's index is 16 bits (`0x922170`), and the pose stack is sized from an 8-bit count of the `StateMachine`,
-       `SaveCachedPose` and direct-blending `BlendSpace_1D` nodes (`0x94c5f6`; server `0x785e76`), 64 blocks at most: at 256
-       the count wraps and the stack is too small. The player graph has 81.
+       a node's index is 16 bits (`0x922170`), and the `StateMachine`, `SaveCachedPose` and direct-blending `BlendSpace_1D`
+       nodes are counted in 8 bits (`0x94c5f6`; server `0x785e76`). An instance gets that many places for kept poses (saved
+       poses and interrupted fades), 64 at most (`+0x590`): at 256 the count wraps to none. The player graph has 81. The stack
+       the poses are worked out on is another one: 131,072 bytes whatever the graph (`0x920670`), its end not checked, 26 poses
+       for the player's 102 joints. The player graph itself takes about 13 at its deepest, and a nested machine one more, two when
+       one of its changes takes no time.
      - **Proof** **[rt]** (lab server svn 1287369, a `1_Player` with no client, the hand slot from the server every 2 steps):
        a state like `Attack_Sword_Shield_02` with the hammer's `Attack_Heavy_01` clip: control (the game's graph) moves the hand
        at most 0.22 m, 0.569 m on average from the reference; merged 1.20 m, 0.116 m from the game's own state with that clip

@@ -200,14 +200,16 @@ class MergeOff(Exception):
     """The merge cannot be proven: nothing is served."""
 
 
-# What one graph can hold. The game sizes its pose stack from a count of the state machines, saved poses and blend spaces that allow direct
-# blending, kept in 8 bits (client 0x94c5f6, server 0x785e76: 256 wraps to no room at all), and numbers the nodes in 16 bits (0x922170).
+# What one graph can hold. The game counts the state machines, saved poses and blend spaces that allow direct blending in 8 bits (client
+# 0x94c5f6, server 0x785e76) and gives each instance that many places for kept poses, 64 at most: 256 wraps to none, and no saved pose or
+# interrupted fade could be kept. It numbers the nodes in 16 bits (0x922170). The stack the poses are worked out on is another one, of a fixed
+# size (posestack.py; the depth it leaves: playerstates.BLEND_DEPTH_MOST).
 MAX_COUNTED = 255
 MAX_NODES = 1 << 16
 
 
 def counted_nodes(nodes):
-    """How many of the (wrapped) nodes the game counts for its pose stack."""
+    """How many of the (wrapped) nodes the game counts for its places for kept poses."""
     return len([1 for n in nodes if n["value"]["type"] in ("StateMachine", "SaveCachedPose")
                 or n["value"]["type"] == "BlendSpace_1D" and n["value"].get("allowDirectBlending")])
 

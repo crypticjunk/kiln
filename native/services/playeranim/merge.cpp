@@ -211,7 +211,7 @@ Value& list_of(Value& v) {
     return v;
 }
 const Value& list_of(const Value& v) { return list_of(const_cast<Value&>(v)); }
-// playergraph.counted_nodes: how many of the wrapped nodes the game counts for its pose stack (client 0x94c5f6, server 0x785e76).
+// playergraph.counted_nodes: how many of the wrapped nodes the game counts for its places for kept poses (client 0x94c5f6, server 0x785e76).
 size_t counted_nodes(const std::vector<Value>& wrapped) {
     size_t n = 0;
     for (const Value& w : wrapped) {
