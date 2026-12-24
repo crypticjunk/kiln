@@ -854,7 +854,7 @@
         },
         {
           "name": "kiln.creatures",
-          "members": 73
+          "members": 75
         },
         {
           "name": "kiln.gamedata",
@@ -1505,6 +1505,10 @@
         {
           "name": "queries.cells",
           "members": 2
+        },
+        {
+          "name": "queries.collider_volume",
+          "members": 4
         },
         {
           "name": "queries.crops",
