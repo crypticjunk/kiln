@@ -10,17 +10,18 @@ const INPUT = ["pointermove", "pointerdown", "keydown", "wheel", "focus"] as con
 /** Calls `change(true)` once nothing was touched for IDLE_MS, and `change(false)` at the next input. One timer, set again
  *  only when it fires: a moving pointer costs a timestamp. */
 export function followWindowIdle(change: (idle: boolean) => void, target: EventTarget = window): () => void {
-  let last = Date.now();
+  // (not the wall clock: one that is set back would put the pause off by as much)
+  let last = performance.now();
   let idle = false;
   let timer: ReturnType<typeof setTimeout>;
   const check = () => {
-    const left = last + IDLE_MS - Date.now();
+    const left = last + IDLE_MS - performance.now();
     if (left > 0) { timer = setTimeout(check, left); return; }
     idle = true;
     change(true);
   };
   const input = () => {
-    last = Date.now();
+    last = performance.now();
     if (!idle) return;
     idle = false;
     change(false);

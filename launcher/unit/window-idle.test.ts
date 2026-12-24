@@ -2,16 +2,19 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { followWindowIdle, IDLE_MS } from "../src/shell/windowIdle";
 
-const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout, realNow = Date.now;
+const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout, realNow = performance.now, realDate = Date.now;
 let now = 0, armed: { at: number; fn: () => void; id: number }[] = [], ids = 0, set = 0;
 
 beforeEach(() => {
   now = 0; armed = []; ids = 0; set = 0;
-  Date.now = () => now;
+  performance.now = () => now;
+  // a clock set back or forward (the time server's word, daylight saving on a dual boot) is no input and no minute
+  let wall = 1e12;
+  Date.now = () => (wall -= 3_600_000);
   globalThis.setTimeout = ((fn: () => void, ms: number) => { set++; armed.push({ at: now + ms, fn, id: ++ids }); return ids; }) as unknown as typeof setTimeout;
   globalThis.clearTimeout = ((id: number) => { armed = armed.filter((t) => t.id !== id); }) as unknown as typeof clearTimeout;
 });
-afterEach(() => { Date.now = realNow; globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; });
+afterEach(() => { performance.now = realNow; Date.now = realDate; globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; });
 
 /** Runs the timers up to `to`. */
 function pass(to: number) {
