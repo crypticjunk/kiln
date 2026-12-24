@@ -282,7 +282,20 @@ into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whate
 set at `+0x40`) is asked by the conclusion (`0x1995e3`, `0x199600`, records with `ignoreConsecutive` only), by
 `filterConsecutiveHits` (`0x185ca4` in `0x185ba0`: removes each entry of the program's stream whose entity it says yes
 for), by `isConsecutiveHit` (`0x18bd1b`) and by one path of `applyDamage` that queues no record (`0x18116b`). The set is
-written by the per-hit apply (`0x194428`) and by that path (`0x18123b`).
+written by the per-hit apply (`0x194428`, whatever the amount) and by that path (`0x18123b`). Client 27410447 has the same
+function (`0x126d520`) and the same five places; `impact_simulation` runs in the server world only, so a hosting player's
+client world does not ask. An impact id carries a generation in its top 8 bits, which the instance lookup compares
+(`0x9a5240`): an id used again after its impact ended is another id.
+
+What one applied hit is written down for: the conclusion keeps one record for each (root target or target, impact), the one
+with the largest absolute health change and the first at a tie. It applies it to the record's target and then, while the
+entity's `CombatFlags.propagateHits` is set and it is not the root target, to its `ImpactHierarchy.parentImpactId` (the root
+target when it has no hierarchy), six entities at most (`0x199cf5` to `0x199d85`). Each of them is written into the set. In the
+game's data 61 child parts do not pass hits on, 14 of them pieces of armour with health of their own (masks, hands and feet of
+the cyclops and the heavy skeletons), and in 83 places a part that passes hits on hangs from another one that does.
+
+`clearConsecutiveHits` (`0x184470` to `0x99d070`) takes out each entry that is at least the given time old, counted for each
+entry from when it was applied. So with a hit handler every tick of such a zone comes one step later after the one before.
 
 A program that filters only for itself (no `ignoreConsecutive` on its call), on a target it keeps touching:
 
@@ -299,14 +312,18 @@ No timing luck is needed: it happens whenever the contact lasts into the next st
 invulnerable Vukah four times in four steps). The conclusion does not check record 2 (no flag), and `PendingImpacts`
 covers only flagged records.
 
-kiln.combat answers `alreadyHit` after the game (`on_already_hit_after`): yes when a hit of that impact with that entity
-as its target or root target is held or about to be put back. Not inside the conclusion (which asks about those very
-records), and not for damage on a god-mode target (the game records none). A canceled hit leaves both lists in Pre, so
-its program offers it in the next step as before. A repeat with the flag is still dropped by `PendingImpacts`. Test:
-`native/services/combat/tests/repeat_hold_test.cpp` (red without the answer).
+kiln.combat answers `alreadyHit` after the game (`on_already_hit_after`): yes when a hit of that impact is held or about to be
+put back and the game will write it down for that entity, by the rule above (`counted_entities`, `each_counted`). At every place
+that asks, this is what the game would have said had it applied the hit in its own step. Not inside the conclusion (which asks
+about those very records), not for a hit that a stronger one of the same blow outdoes, not for damage on a god-mode target (the
+game writes none down), and not for another world's `ImpactSystem`. A canceled hit leaves both lists in Pre, so its program
+offers it in the next step as before. A repeat with the flag is still dropped by `PendingImpacts`, which goes by the same rule.
+Without the two fields in the build's types a hit counts for its target and its root target, with one line in `kiln.log`. Test:
+`native/services/combat/tests/repeat_hold_test.cpp` (red without the answer, and without each part of the rule).
 
 Limits: a hit dropped at apply for another reason than god mode (shelter, villager guard, pet rule) is offered every
-other step, not every step. A program that filters and also clears its hit set at every step would hit every other step
+other step, not every step. No program of the game reads `GetConsecutiveHitCount` (`0x189730`), which counts a held hit only
+once it is applied. A program that filters and also clears its hit set at every step would hit every other step
 while a handler listens; the game has none (its shortest reset is 50 ms, on a program without a filter; those with one
 wait 200 ms or more).
 
