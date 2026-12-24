@@ -67,7 +67,7 @@ constexpr double kEdgeMargin = 1, kEdgeStep = 0.05;
 constexpr double kNoWay = 0.0005;  // kiln-game-value: kept: a float in the movement step's own code, no symbol names it
 // A body an order holds at a place stands from this way on, and moves again from that speed on. The game starts its clip
 // anew at each change, so the second is more than a target makes that creeps in steps of uneven length.
-constexpr double kHeldWay = 0.001, kHeldSpeed = 0.2;
+constexpr double kHeldWay = 0.001, kHeldSpeed = 0.2;  // kiln-game-value: not a game value: Kiln's own bounds for standing at a place
 constexpr float kFarthestPoint = 16;  // kiln-game-value: not a game value: Kiln's bound for a point of a body, as for a flight's own body
 constexpr uint32_t kStopSequence = 20;  // Flying.stopFlyingSequence, 16 bytes (types_guard.h)
 constexpr uint32_t kRidingSwitches = KILN_WORLD_RIDING_CARRY | KILN_WORLD_RIDING_FLIGHT;
