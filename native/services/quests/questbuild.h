@@ -210,6 +210,10 @@ bool rebuild_item_knowledge(const uint8_t* res, size_t len, const std::vector<ui
                             std::string* err);
 
 // ---- JournalRegistryResource ---------------------------------------------------------------------------------------
+// The room of the game's journal screen (client 27410447, read statically; docs/re/quests.md 1.2a). The resources hold more;
+// past each number the screen leaves the rest out: the first 8 pages of a collection (steps of a quest), 32 tutorial and
+// 384 lore collections (the game's included), 20 lore categories (the game's included).
+constexpr uint32_t kShownEntries = 8, kShownTutorials = 32, kShownLore = 384, kShownLoreCategories = 20;
 struct JournalStepDef {
     uint32_t entry_id = 0, name = 0, text = 0, marker = 0;
     Query visible, done;
@@ -235,7 +239,11 @@ struct JournalCollectionDef {
     uint32_t priority = 50;    // sorted descending in the journal (higher appears first, client 27410447 0xb0f8f0)
     uint8_t is_tutorial = 1;   // 1 = Tutorials tab, 0 = Lore tab
     std::vector<JournalStepDef> entries;
+    std::string label;         // "mod:guide", for the build's warnings; not written
+    bool others_category = false;  // lore_category is another mod's: that mod's build may come after this one
 };
+// The tutorial and lore collections a journal resource has (false: they do not read).
+bool journal_collection_counts(const uint8_t* res, size_t len, uint32_t* tutorials, uint32_t* lore);
 bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQuestDef>& quests, Bytes* out, std::string* err);
 bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQuestDef>& quests,
                      const std::vector<JournalCollectionDef>& collections, Bytes* out, std::string* err);
@@ -243,7 +251,7 @@ bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQu
 // ---- FbUiBundle.loreCategories (client only; docs/re/quests.md) ----------------------------------------------------
 // Resolved separately from Layout above because dedicated servers ship an empty 1-byte keen::FbUiBundle with no fields
 // and no resource. On a client, custom lore categories must appear in FbUiBundle.loreCategories so the Lore Categories
-// grid buckets their collections under a tile (client 27410447 0xd77a00, dynamically grows past 20 at 0x86e180).
+// grid buckets their collections under a tile (client 27410447 0xd77a00: room for 20, the rest are logged and left out).
 struct UiBundleLayout {
     bool ok = false;
     std::string why;
@@ -270,6 +278,8 @@ struct UiLoreCategoryDef {
 // When nothing is added, leaves `out` empty and sets *added = 0.
 bool rebuild_ui_bundle(const uint8_t* res, size_t len, const std::vector<UiLoreCategoryDef>& cats, Bytes* out, size_t* added,
                        std::string* err);
+// The category tags of a client's FbUiBundle, in the order of the Lore tab's tiles (false: they do not read).
+bool ui_lore_category_tags(const uint8_t* res, size_t len, std::vector<uint32_t>* tags);
 
 // ---- NpcCollection -------------------------------------------------------------------------------------------------
 // The game keeps the roster's unlock states in one u64, a bit per entry, and both its evaluator and its query take an

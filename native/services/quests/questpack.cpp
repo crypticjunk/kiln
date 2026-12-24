@@ -492,6 +492,10 @@ void compile_quest(Ctx& c, const std::string& qid, const ojson& q) {
         d.steps.push_back(std::move(st));
         ms.push_back(std::move(ml));
     }
+    if (d.steps.size() > kShownEntries)
+        c.out.warnings.push_back(c.mod->id + ": " + where + ": the game's journal holds " + std::to_string(kShownEntries) +
+                                 " steps of a quest, this one has " + std::to_string(d.steps.size()) +
+                                 ": the journal screen stops there, so its steps and the quests listed after it are missing");
     c.quests.push_back(std::move(d));
     c.m_quests.push_back({{"id", qid}, {"fullId", c.mod->id + ":" + qid}, {"scope", scope}, {"entryId", hex32(c.id("know", "q." + qid))},
                           {"started", hex32(started)}, {"active", hex32(active)}, {"done", hex32(done)}, {"steps", std::move(ms)}});
@@ -542,6 +546,12 @@ bool resolve_guide_knowledge(Ctx& c, const std::string& spec, const std::string&
     return true;
 }
 
+// A guide's, page's and category's local id (Kiln.Quests/Guides.cs CheckId): no '.', which joins them in names, so no two
+// guides of a mod can write the same entry or knowledge id.
+bool local_id(const std::string& s) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char ch) { return std::isalnum(ch) || ch == '_' || ch == '-'; });
+}
+
 uint32_t register_guide_category(Ctx& c, const ojson& cat, const std::string& where) {
     if (cat.is_null()) return 0;
     if (cat.is_string()) {
@@ -561,8 +571,8 @@ uint32_t register_guide_category(Ctx& c, const ojson& cat, const std::string& wh
         return 0;
     }
     const std::string cid = str(cat, "id");
-    if (cid.empty() || cid.find(':') != std::string::npos) {
-        c.err(where + ": category.id must be a non-empty local id without ':'");
+    if (!local_id(cid)) {
+        c.err(where + ": category.id is letters, digits, '_' and '-'");
         return 0;
     }
     const auto title_it = cat.find("title");
@@ -612,8 +622,8 @@ uint32_t register_guide_category(Ctx& c, const ojson& cat, const std::string& wh
 
 void compile_guide(Ctx& c, const std::string& gid, const ojson& g) {
     const std::string where = "guide " + gid;
-    if (gid.empty() || gid.find(':') != std::string::npos) {
-        c.err(where + ": guide id must be a non-empty local id without ':'");
+    if (!local_id(gid)) {
+        c.err(where + ": a guide id is letters, digits, '_' and '-'");
         return;
     }
     const std::string kind = str(g, "kind", "tutorial");
@@ -686,8 +696,8 @@ void compile_guide(Ctx& c, const std::string& gid, const ojson& g) {
             continue;
         }
         const std::string pid = str(p, "id");
-        if (pid.empty() || pid.find(':') != std::string::npos) {
-            c.err(pw + ": \"id\" must be a non-empty local id without ':'");
+        if (!local_id(pid)) {
+            c.err(pw + ": \"id\" is letters, digits, '_' and '-'");
             continue;
         }
         if (!seen_pages.insert(pid).second) {
@@ -736,6 +746,19 @@ void compile_guide(Ctx& c, const std::string& gid, const ojson& g) {
         col.entries.push_back(std::move(st));
         mp.push_back({{"id", pid}, {"entryId", hex32(c.id("guidepage", gid + "." + pid))}, {"unlock", punlock},
                       {"unlockId", hex32(punlock_id)}});
+    }
+    if (!is_tutorial && !category_id)
+        c.out.warnings.push_back(c.mod->id + ": " + where + ": a lore guide with no \"category\": the Lore tab lists entries under "
+                                                          "category tiles, so this one is not expected to show");
+    if (col.entries.size() > kShownEntries)
+        c.out.warnings.push_back(c.mod->id + ": " + where + ": the game's journal shows the first " + std::to_string(kShownEntries) +
+                                 " pages of a guide (locked ones count), this one has " + std::to_string(col.entries.size()) +
+                                 ": split it into two guides");
+    col.label = c.mod->id + ":" + gid;
+    if (const auto cat = g.find("category"); cat != g.end() && cat->is_string()) {
+        const std::string ref = cat->get<std::string>();
+        const size_t colon = ref.find(':');
+        col.others_category = colon != std::string::npos && ref.compare(0, colon, c.mod->id) != 0;
     }
     const uint32_t col_entry_id = col.entry_id;
     c.collections.push_back(std::move(col));
@@ -1192,6 +1215,62 @@ bool read_required(const GameData& g, const char* guid_text_, uint32_t type, con
     return true;
 }
 
+
+// One warning for each journal list the guides overfill, naming the first one left out (questbuild.h kShown*).
+void journal_room_warnings(const uint8_t* journal, size_t len, PackOut* out) {
+    uint32_t have[2] = {};  // the game's: lore, tutorial
+    if (!journal_collection_counts(journal, len, &have[1], &have[0])) return;
+    for (const uint8_t tutorial : {0, 1}) {
+        const uint32_t room = tutorial ? kShownTutorials : kShownLore;
+        uint32_t n = have[tutorial], left_out = 0;
+        std::string first;
+        for (const JournalCollectionDef& d : out->collections) {
+            if (d.is_tutorial != tutorial || ++n <= room) continue;
+            if (!left_out++) first = d.label;
+        }
+        if (left_out)
+            out->warnings.push_back(std::string("the game's journal has room for ") + std::to_string(room) +
+                                    (tutorial ? " tutorial" : " lore") + " entries and " + std::to_string(have[tutorial]) +
+                                    " are there before these: " + std::to_string(left_out) + " guide(s) are not listed, the first is " +
+                                    first);
+    }
+}
+
+// The Lore tab: the mods' own category tiles (FbUiBundle, which only a client has), and a warning for each lore guide the
+// tab has no tile for.
+void lore_categories_pass(const GameData& game, PackOut* out) {
+    const bool lore = std::any_of(out->collections.begin(), out->collections.end(),
+                                  [](const JournalCollectionDef& d) { return !d.is_tutorial && d.lore_category; });
+    if (!lore && out->lore_categories.empty()) return;
+    Guid ug;
+    parse_guid(kGuidUiBundle, &ug);
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    if (!game.read(ug, kTypeUiBundle, &p, &n) || !p || !n) return;  // a dedicated server
+    if (!out->lore_categories.empty()) {
+        std::string err;
+        size_t added = 0;
+        if (!rebuild_ui_bundle(p, n, out->lore_categories, &out->res_ui_bundle, &added, &err)) {
+            out->res_ui_bundle.clear();
+            out->warnings.push_back("custom lore categories: " + err + " (lore guides in custom categories may not appear in the Lore grid)");
+            return;
+        }
+    }
+    const bool rebuilt = !out->res_ui_bundle.empty();
+    std::vector<uint32_t> tiles;
+    if (!ui_lore_category_tags(rebuilt ? out->res_ui_bundle.data() : p, rebuilt ? out->res_ui_bundle.size() : n, &tiles)) return;
+    for (const JournalCollectionDef& d : out->collections) {
+        if (d.is_tutorial || !d.lore_category) continue;
+        const auto it = std::find(tiles.begin(), tiles.end(), d.lore_category);
+        if (it == tiles.end() && !d.others_category)
+            out->warnings.push_back(d.label + ": its lore category is neither the game's nor one an installed mod adds: the "
+                                              "Lore tab has no tile to show it under");
+        else if (it != tiles.end() && it - tiles.begin() >= kShownLoreCategories)
+            out->warnings.push_back(d.label + ": the Lore tab has room for " + std::to_string(kShownLoreCategories) +
+                                    " categories and this guide's is number " + std::to_string(it - tiles.begin() + 1) +
+                                    ": it is not shown");
+    }
+}
 }  // namespace
 
 Guid derive_guid(const std::string& mod, const std::string& kind, const std::string& name) {
@@ -1685,19 +1764,9 @@ PackOut compile_pack(const std::vector<ModInput>& mods, const GameData& game, bo
     if (!out.quests.empty() || !out.collections.empty()) {
         if (!read_required(game, kGuidJournal, kTypeJournal, &p, &n, &err)) return fail(err, true);
         if (!rebuild_journal(p, n, out.quests, out.collections, &out.res_journal, &err)) return fail(err);
+        journal_room_warnings(p, n, &out);
     }
-    if (!out.lore_categories.empty()) {
-        Guid ug;
-        parse_guid(kGuidUiBundle, &ug);
-        // FbUiBundle is client-only (absent on dedicated server); only rebuild when the host has it.
-        if (game.read(ug, kTypeUiBundle, &p, &n) && p && n) {
-            size_t added = 0;
-            if (!rebuild_ui_bundle(p, n, out.lore_categories, &out.res_ui_bundle, &added, &err)) {
-                out.res_ui_bundle.clear();
-                out.warnings.push_back("custom lore categories: " + err + " (lore guides in custom categories may not appear in the Lore grid)");
-            }
-        }
-    }
+    lore_categories_pass(game, &out);
     if (!out.npcs.empty()) {
         if (!read_required(game, kGuidNpcs, kTypeNpcs, &p, &n, &err)) return fail(err, true);
         // the roster's maximum: 64, or 128 where kiln.knowledge can keep a second unlock page (asked only when needed,

@@ -945,6 +945,56 @@ bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQu
             c0[L.quest_tutorial] = d.is_tutorial ? 1 : 0;
             set_arr(L, b, f + L.quest_entries, entries, static_cast<uint32_t>(d.entries.size()));
         }
+        // The screen ends its loop over the collections at the first one a list has no room for (client 27410447
+        // 0x311ba5), so those go to the end of the array: they are all that is left out, whichever build wrote them.
+        const size_t total = n + collections.size();
+        std::vector<size_t> order, over;
+        uint32_t seen[2] = {};
+        for (size_t i = 0; i < total; ++i) {
+            const int tutorial = b[at + i * L.collection_size + L.quest_tutorial] ? 1 : 0;
+            (++seen[tutorial] > (tutorial ? kShownTutorials : kShownLore) ? over : order).push_back(i);
+        }
+        if (!over.empty()) {
+            order.insert(order.end(), over.begin(), over.end());
+            const Bytes was(b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(at + total * L.collection_size));
+            for (size_t to = 0; to < total; ++to) {
+                uint8_t* elem = b.data() + at + to * L.collection_size;
+                std::memcpy(elem, was.data() + order[to] * L.collection_size, L.collection_size);
+                if (const int32_t rel = static_cast<int32_t>(rd32(elem + L.quest_entries)))  // relative to the field itself
+                    wr32(elem + L.quest_entries, static_cast<uint32_t>(rel + (static_cast<int64_t>(order[to]) - static_cast<int64_t>(to)) *
+                                                                                 static_cast<int64_t>(L.collection_size)));
+            }
+        }
+    }
+    return true;
+}
+
+bool journal_collection_counts(const uint8_t* res, size_t len, uint32_t* tutorials, uint32_t* lore) {
+    const Layout& L = layout();
+    *tutorials = *lore = 0;
+    size_t at = 0;
+    uint32_t n = 0;
+    if (!L.has(kPartJournal) || !res || !arr(L, res, len, L.journal_collections, &at, &n) ||
+        at + static_cast<uint64_t>(n) * L.collection_size > len)
+        return false;
+    for (uint32_t i = 0; i < n; ++i) ++*(res[at + static_cast<size_t>(i) * L.collection_size + L.quest_tutorial] ? tutorials : lore);
+    return true;
+}
+
+bool ui_lore_category_tags(const uint8_t* res, size_t len, std::vector<uint32_t>* tags) {
+    const UiBundleLayout& U = ui_bundle_layout();
+    tags->clear();
+    Layout blob_l;
+    blob_l.blob_count = U.blob_count;
+    size_t at = 0;
+    uint32_t n = 0;
+    if (!U.ok || !res || len < U.bundle_size || !arr(blob_l, res, len, U.lore_categories, &at, &n) ||
+        at + static_cast<uint64_t>(n) * U.category_size > len)
+        return false;
+    for (uint32_t i = 0; i < n; ++i) {
+        Guid g;
+        std::memcpy(g.b, res + at + static_cast<size_t>(i) * U.category_size + U.category_name, sizeof g.b);
+        tags->push_back(fnv(g));
     }
     return true;
 }

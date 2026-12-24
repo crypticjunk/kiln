@@ -94,8 +94,17 @@ Q 0c476979 "Cat Search" Alchemist/WorldQuest, 5 steps (craft bait → reach the 
 - **Custom lore categories (`FbUiBundle.loreCategories`):** `FbUiBundle` (`+0x140b0`) holds
   `BlobArray<keen::FbUiLoreCategory>` (44 B each: `+0x00 categoryName: UiLocaTagReference` 16 B GUID hashed with FNV-1a-32
   via `0x433de0`, `+0x10 artConfig: FbUiTileArtConfig` 28 B = `+0x00 pivot: float2`, `+0x08 scaleTweak: float32`,
-  `+0x0c texture: UiTexture` 16 B GUID). The UI dynamically grows its lore-category vector past 20 entries on the heap
-  (`0x846c70 -> 0x86e180`).
+  `+0x0c texture: UiTexture` 16 B GUID).
+- **Room of the journal screen (client `27410447`, static; no run):** the screen's lists are fixed. A collection's page
+  list and a quest's step list hold **8** (`0x2fbc20` sets the capacity, the grow callback `0x304740` refuses): pages past
+  the 8th are never listed, locked ones included (`0x311c22..0x311d4f`); a quest with more than 8 steps ends the quest
+  loop (`0x311ecf -> 0x3124e9`), so the quests after it are missing. Tutorials hold **32** collections, Lore **384**, the
+  quest list 384 (constructor `0x83cab0`; grow callbacks `0x870d20`, `0x870b60`); when either collection list is full the
+  loop over collections ends (`0x311ba5 -> 0x311d78`). The game has 26 tutorials, 294 lore collections and 188 quests,
+  none with more than 8 pages or 6 steps (server data `27410843`). The Lore tab holds **20** categories (`0x840150`; the
+  builder in `0xd77a00` logs "Too many loreCategories" and leaves the rest out); the game's lore collections use 13.
+  Every one of the game's lore collections has a category and no tutorial has one. Every entry of a tutorial has query
+  id 0: visible from the start, as `"unlock": "start"` writes it.
 - **Page thumbnails vs arbitrary images:** `JournalEntryResource` (72 B, `0x39004d5b`) and `JournalEntryBase` have
   **no arbitrary image / `UiTexture` field**. They expose `itemIconId` (`+0x40`), which Document Reader (`0xb94d40`,
   thumbnail path `0xb94e21..0xb94ed3 -> 0xc0a460(itemId)`) renders in its `"thumbnail"` box when non-zero. The runtime UI
