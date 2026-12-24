@@ -26,16 +26,23 @@
       ]
     },
     "quests/DialogRecordMapFind": {
-      "comment": "Anchor only (never called or hooked): open-addressing hash-map lookup of entityId -> NpcDialogRecord* in G38UiPlayData + play.dialog_map (client 27410447: 0xd41980, 26430625: 0xd28db0). Captures the map's field offsets and record stride.",
+      "comment": "Anchor only (never called or hooked): open-addressing hash-map lookup of entityId -> NpcDialogRecord* in G38UiPlayData + play.dialog_map (client 27410447: 0xd41980, 26430625: 0xd28db0).",
       "find": [
         {
-          "pattern": "48 89 5C 24 08 48 89 7C 24 10 83 79 {quests/dmap.count:d8} 00 4C 8B C9 4C 8B 59 {quests/dmap.cap:d8} 74 75 8B 1A 8B C3 49 8B 79 {quests/dmap.bits:d8} C1 E8 10 33 C3 69 D0 3B 9F 5D 04"
+          "pattern": "48 89 5C 24 08 48 89 7C 24 10 83 79 ?? 00 4C 8B C9 4C 8B 59 ?? 74 75 8B 1A 8B C3 49 8B 79 ?? C1 E8 10 33 C3 69 D0 3B 9F 5D 04"
         }
       ]
     },
     "@quests/DialogRecordMapFind.fields": {
-      "comment": "Keys pointer, values pointer and NpcDialogRecord stride in DialogRecordMapFind.",
+      "comment": "Field offsets (count, cap, bits, keys, values) and NpcDialogRecord stride in DialogRecordMapFind.",
       "find": [
+        {
+          "scope": {
+            "symbol": "quests/DialogRecordMapFind",
+            "size": 200
+          },
+          "pattern": "83 79 {quests/dmap.count:d8} 00 4C 8B C9 4C 8B 59 {quests/dmap.cap:d8} 74 75 8B 1A 8B C3 49 8B 79 {quests/dmap.bits:d8}"
+        },
         {
           "scope": {
             "symbol": "quests/DialogRecordMapFind",

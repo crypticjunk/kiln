@@ -636,7 +636,9 @@ private:
                                     set_off(KILN_NPC_DLG_WHY_FAULTED);
                                     return;
                                 }
-                                po.heard = h <= KILN_NPC_DLG_HEARD_YES ? h : KILN_NPC_DLG_HEARD_UNKNOWN;
+                                po.heard = h <= static_cast<uint8_t>(KILN_NPC_DLG_HEARD_YES)
+                                               ? h
+                                               : static_cast<uint8_t>(KILN_NPC_DLG_HEARD_UNKNOWN);
                                 heard_cache_.emplace(ro.option_id, po.heard);
                             }
                         }

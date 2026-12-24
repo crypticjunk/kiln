@@ -27,6 +27,8 @@ void set_blob(const qb::Layout& L, std::vector<uint8_t>& b, size_t field, size_t
     wr32(b, field, count ? static_cast<uint32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(field)) : 0u);
     wr32(b, field + L.blob_count, count);
 }
+qb::Query query_extern(uint32_t id) { return qb::Query{id, 0, qb::kCmpEquals, qb::kQueryExtern, 0}; }
+
 void put_query(const qb::Layout& L, std::vector<uint8_t>& b, size_t at, qb::Query q) {
     assert(qb::encode_query(L, q, b.data() + at, L.query_size));
 }
@@ -76,7 +78,7 @@ std::vector<uint8_t> build_query_db(const qb::Layout& L, const nd::QueryActionLa
     const size_t qa_acts = alloc(b, 1 * A.action_size);
     set_blob(L, b, qa + A.actions_off, qa_acts, 1);
     b[qa_acts + A.action_type] = A.kind_query;
-    put_query(L, b, qa_acts + A.action_query, qb::query_extern(kNamedQueryB));
+    put_query(L, b, qa_acts + A.action_query, query_extern(kNamedQueryB));
 
     // Query B: actions = [ Query(A) (cycle!), Knowledge(kKnowNestedLeaf) ]
     const size_t qb_off = qarr + L.qres_size;
@@ -84,7 +86,7 @@ std::vector<uint8_t> build_query_db(const qb::Layout& L, const nd::QueryActionLa
     const size_t qb_acts = alloc(b, 2 * A.action_size);
     set_blob(L, b, qb_off + A.actions_off, qb_acts, 2);
     b[qb_acts + A.action_type] = A.kind_query;
-    put_query(L, b, qb_acts + A.action_query, qb::query_extern(kNamedQueryA));
+    put_query(L, b, qb_acts + A.action_query, query_extern(kNamedQueryA));
     b[qb_acts + A.action_size + A.action_type] = A.kind_knowledge;
     put_query(L, b, qb_acts + A.action_size + A.action_query, qb::query_bool(kKnowNestedLeaf));
     return b;
@@ -178,7 +180,7 @@ std::vector<uint8_t> build_npc_template(const qb::Layout& L) {
         const size_t o = opts + 3 * L.option_size;
         wr32(b, o + L.line_id, kOptNested);
         b[o + L.line_hint] = 2;
-        put_query(L, b, o + L.line_requirement, qb::query_extern(kNamedQueryA));
+        put_query(L, b, o + L.line_requirement, query_extern(kNamedQueryA));
     }
     // 4: kOptFlavor (Hint = 0, no quest refs)
     {
@@ -249,7 +251,7 @@ uint8_t fake_eval_heard(uintptr_t, uint32_t option_id, void* user) {
     ++w->eval_heard_calls;
     if (w->fault_eval) return nd::kEvalFault;
     const auto it = w->heard_answers.find(option_id);
-    return it == w->heard_answers.end() ? KILN_NPC_DLG_HEARD_NO : it->second;
+    return it == w->heard_answers.end() ? static_cast<uint8_t>(KILN_NPC_DLG_HEARD_NO) : it->second;
 }
 
 std::shared_ptr<const nd::DialogueDataIndex> fake_ensure_index(void* user) {
