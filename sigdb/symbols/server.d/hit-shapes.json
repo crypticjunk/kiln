@@ -11,6 +11,14 @@
         }
       ]
     },
+    "@anim/ExportJoints.poseLayout": {
+      "comment": "Inside anim/ExportJoints (+0x4c): reads Pose.joint_count (+0x38) after initializing scratch; used to bounds-check custom joint indices before calling ExportJoints.",
+      "find": [
+        {
+          "pattern": "F3 0F 7F 4C 24 40 F3 0F 7F 44 24 50 E8 ?? ?? ?? ?? 48 8B 4D {anim/pose.joint_count:d8} 48 8B 55 30 4C 8B C1 48 8B 44 24 50 48 FF C2 48 0F AF 55 28"
+        }
+      ]
+    },
     "@anim/GraphEval.exportSlots": {
       "comment": "Inside GraphEval (server 27410843 0x76e2e9, client 27410447 0x935c29): loads instance+slots (+0x640) and instance+pose (+0x5e0), builds ExportDesc for the 36 attachment slots and calls anim/ExportJoints.",
       "find": [
@@ -38,6 +46,10 @@
       "value": 1504,
       "comment": "AnimationGraphInstance +0x5e0: evaluated skeleton Pose passed to anim/ExportJoints"
     },
+    "anim/pose.joint_count": {
+      "value": 56,
+      "comment": "Pose +0x38: uint64_t skeleton joint count read by anim/ExportJoints"
+    },
     "anim/sys.generations": {
       "value": 80,
       "comment": "AnimationGraphSystem +0x50: uint8_t* handle generation table"
@@ -56,12 +68,14 @@
       "comment": "Joint-attached creature hit shapes: reads arbitrary skeleton joint poses via anim/ExportJoints without consuming AttachmentSlots.",
       "symbols": [
         "anim/ExportJoints",
+        "@anim/ExportJoints.poseLayout",
         "@anim/GraphEval.exportSlots",
         "@anim/LookupSlots"
       ],
       "constants": [
         "anim/instance.slots",
         "anim/instance.pose",
+        "anim/pose.joint_count",
         "anim/sys.generations",
         "anim/sys.instances",
         "anim/instance.stride"

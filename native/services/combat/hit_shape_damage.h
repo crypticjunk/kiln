@@ -23,7 +23,8 @@ inline void stage_active(ActiveShapes& active, uint64_t group, int32_t health_ch
     if (!info.found) return;
     const int64_t mag = health_change < 0 ? -static_cast<int64_t>(health_change) : static_cast<int64_t>(health_change);
     auto it = active.find(group);
-    if (it == active.end() || mag >= it->second.abs_hc) active[group] = ActiveShape{mag, info};
+    // Strict > keeps the FIRST record on equal-damage ties, matching impact_hit_conclusion (jge keep) and on_pre_impl.
+    if (it == active.end() || mag > it->second.abs_hc) active[group] = ActiveShape{mag, info};
 }
 
 inline void attach_active(const ActiveShapes& active, uint64_t group, KilnCombatEvent& ev) {

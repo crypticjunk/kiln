@@ -30,6 +30,8 @@ typedef struct KilnHitShapesInternalApi {
     /* Any thread. Returns 1 and fills *out (setting out->found = 1) when `part_entity` is a registered hit-shape
      * child entity of a live creature; returns 0 (with out->found = 0) otherwise. */
     uint8_t(KILN_CALL* lookup_part)(KilnEntity part_entity, KilnHitShapeHitInfo* out);
+    /* Any thread. Lock-free fast check: returns 1 if at least one creature currently has bound hit shapes, 0 otherwise. */
+    uint8_t(KILN_CALL* any_active)(void);
 } KilnHitShapesInternalApi;
 
 #ifdef __cplusplus

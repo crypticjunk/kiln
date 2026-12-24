@@ -286,12 +286,117 @@ void test_concurrent_tsan() {
     reg.clear();
 }
 
+void test_scale_pulse_vs_same_step_mod_toggle() {
+    // Case 1: Active at scale 1.0 -> same step: scale changes 1.0 -> 2.0 AND mod toggles OFF -> OFF wins and STAYS OFF.
+    {
+        float built = 1.0f;
+        bool active = true;
+        float next_built = built;
+        bool want = next_toggle_state(false, active, 2.0f, &next_built);
+        check(!want && nearf(next_built, 2.0f), "same-step scale + mod disable turns OFF");
+        active = want;
+        built = next_built;
+        // Next step: stays OFF (does NOT pulse back ON!)
+        want = next_toggle_state(false, active, 2.0f, &next_built);
+        check(!want && nearf(next_built, 2.0f), "same-step mod disable stays OFF on next step");
+    }
+
+    // Case 2: Active at scale 1.0 -> step 1: scale changes 1.0 -> 2.0 (pulse OFF); before step 2: mod toggles OFF -> stays OFF.
+    {
+        float built = 1.0f;
+        bool active = true;
+        float next_built = built;
+        bool want = next_toggle_state(true, active, 2.0f, &next_built);
+        check(!want && nearf(next_built, 2.0f), "step 1 scale pulse OFF");
+        active = want;
+        built = next_built;
+        want = next_toggle_state(false, active, 2.0f, &next_built);
+        check(!want && nearf(next_built, 2.0f), "step 2 mod disable during pulse stays OFF");
+    }
+
+    // Case 3: Disabled at scale 1.0 -> same step: scale changes 1.0 -> 2.0 AND mod toggles ON -> activates directly at 2.0.
+    {
+        float built = 1.0f;
+        bool active = false;
+        float next_built = built;
+        bool want = next_toggle_state(true, active, 2.0f, &next_built);
+        check(want && nearf(next_built, 2.0f), "same-step scale + mod enable activates directly at new scale");
+    }
+
+    // Case 4: Transient write failure during scale pulse does not lose built_scale; retries on next step.
+    {
+        float built = 1.0f;
+        bool active = true;
+        float next_built = built;
+        bool want = next_toggle_state(true, active, 2.5f, &next_built);
+        check(!want && nearf(next_built, 2.5f), "pulse wants OFF");
+        // Simulate write_other failure -> do NOT commit active or built!
+        float retry_built = built;
+        bool retry_want = next_toggle_state(true, active, 2.5f, &retry_built);
+        check(!retry_want && nearf(retry_built, 2.5f), "failed toggle write retries OFF pulse on next step");
+    }
+}
+
+void test_pose_bounds_teleport_and_owner_release() {
+    // Pose joint bounds check prevents OOB access in anim/ExportJoints
+    const uint16_t ok_joints[3] = {0, 12, 49};
+    const uint16_t oob_joints[3] = {0, 50, 12};
+    check(validate_pose_joint_indices(ok_joints, 3, 50), "indices < joint_count pass");
+    check(!validate_pose_joint_indices(oob_joints, 3, 50), "index == joint_count rejected");
+    check(!validate_pose_joint_indices(ok_joints, 3, 0), "joint_count == 0 rejected");
+    check(!validate_pose_joint_indices(ok_joints, 3, 70000), "absurd joint_count rejected");
+    check(!validate_pose_joint_indices(nullptr, 1, 50), "null joints rejected");
+
+    // Teleport detection threshold (> 8 m snaps LastTransform)
+    const int64_t p0[3] = {0, 0, 0};
+    const int64_t p_walk[3] = {static_cast<int64_t>(0.5 * kFixedScale), 0, 0};
+    const int64_t p_tp[3] = {static_cast<int64_t>(12.0 * kFixedScale), 0, 0};
+    check(!parent_teleported(p0, p_walk), "normal 0.5 m step is not a teleport");
+    check(parent_teleported(p0, p_tp), "12 m jump is a teleport");
+
+    // Owner release removes only that owner's creatures; no artificial 256/512 cap
+    Registry reg;
+    std::vector<KilnHitShapePartDesc> many;
+    for (uint32_t i = 0; i < 600; ++i) {
+        KilnHitShapePartDesc d{};
+        d.size = sizeof d;
+        d.part_entity = 10000u + i;
+        d.joint_index = static_cast<uint16_t>(i % 300);  // 300 unique joints > old 256 cap, 600 parts > old 512 cap
+        d.enabled = 1;
+        d.damage_factor = 1.0f;
+        d.rest_rot[3] = 1.0f;
+        many.push_back(d);
+    }
+    check(reg.bind(11, 3001, 0x1111, many.data(), static_cast<uint32_t>(many.size())), "bind 600 parts / 300 joints without artificial cap");
+
+    KilnHitShapePartDesc other{};
+    other.size = sizeof other;
+    other.part_entity = 20001;
+    other.joint_index = 2;
+    other.enabled = 1;
+    other.damage_factor = 1.5f;
+    other.rest_rot[3] = 1.0f;
+    check(reg.bind(22, 3002, 0x2222, &other, 1), "bind owner 22 creature");
+
+    const auto removed = reg.unbind_owner(11);
+    check(removed.size() == 1 && removed[0] == 3001, "unbind_owner removes owner 11 creature");
+    uint32_t cc = 0, pc = 0;
+    reg.stats(&cc, &pc);
+    check(cc == 1 && pc == 1, "owner 22 creature remains intact");
+    KilnHitShapeHitInfo info{};
+    info.size = sizeof info;
+    check(!reg.lookup_part(10000, &info), "owner 11 part removed");
+    check(reg.lookup_part(20001, &info) && info.parent == 3002, "owner 22 part still present");
+}
+
 }  // namespace
 
 int main() {
     test_extract_joint_pose();
     test_compose_child_transform();
     test_toggle_and_live_scale_rebuild();
+    test_scale_pulse_vs_same_step_mod_toggle();
+    test_pose_bounds_teleport_and_owner_release();
     test_registry_many_shapes_and_toggles();
     test_concurrent_tsan();
     std::printf("hit-shapes-test: %d checks passed, 0 failed\n", g_checks);

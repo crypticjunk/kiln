@@ -1657,6 +1657,16 @@ bool grow_arrays(const Def& d, const TType* type, std::vector<uint8_t>* bytes, s
 // Interaction (corpse looting), Steering, Solid, etc. Used by bodies with custom joint-attached HitShapes.
 bool strip_combat_colliders(const Def& d, const TType* type, std::vector<uint8_t>* bytes, std::string* err) {
     if (!d.strip_combat_colliders || d.placeholder) return true;
+    // When joint-attached hit shapes are unavailable on this game build, keep the parent's root Combat colliders so
+    // creatures remain hittable instead of losing all combat colliders.
+    if (g_api && g_api->feature && !g_api->feature(KilnStr{"creatures.hit_shapes", 20})) {
+        static std::atomic<bool> warned_off{false};
+        if (!warned_off.exchange(true, std::memory_order_relaxed)) {
+            LOGW("gamedata: creatures.hit_shapes is unavailable on this build; keeping root combat colliders on %s so creatures remain hittable",
+                 d.name.c_str());
+        }
+        return true;
+    }
     if (bytes->size() <= kCloneRoom) return true;
     const size_t head = bytes->size() - kCloneRoom;
     ResourceReadScope scope(bytes->data(), head);

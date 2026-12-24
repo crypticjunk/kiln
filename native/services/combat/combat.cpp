@@ -507,11 +507,13 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
     };
     std::vector<FreshHitShape> fresh_shapes;
     const auto* hs_api = g_hit_shapes.load(std::memory_order_acquire);
-    if (hs_api && hs_api->lookup_part) {
+    const bool hs_active = hs_api && hs_api->lookup_part &&
+                           (hs_api->header.size < offsetof(KilnHitShapesInternalApi, any_active) + sizeof(hs_api->any_active) ||
+                            !hs_api->any_active || hs_api->any_active() != 0);
+    if (hs_active) {
         uint8_t* hs_data = nullptr;
         uint64_t hs_count = 0;
         if (read_list(sys, &hs_data, &hs_count) && hs_count) {
-            zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
             for (uint64_t i = 0; i < hs_count; ++i) {
                 uint8_t* rec = hs_data + i * H.size;
                 uint8_t kind = 0xFF;
@@ -527,7 +529,10 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
                 bool zh = false;
                 const int32_t scaled_hc = kc::hitshape::apply_factor(orig_hc, hs.damage_factor, &zh);
                 if (scaled_hc != orig_hc) copy_bytes(rec + H.health_change, &scaled_hc, sizeof scaled_hc);
-                if (zh) zeroed_hurt[static_cast<size_t>(i)] = true;
+                if (zh) {
+                    if (zeroed_hurt.empty()) zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
+                    zeroed_hurt[static_cast<size_t>(i)] = true;
+                }
                 uint32_t root_id = 0, imp_id = 0;
                 read_u32(rec + H.root_target, &root_id);
                 read_u32(rec + H.impact, &imp_id);
@@ -610,7 +615,7 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
             c_released.fetch_add(1, std::memory_order_relaxed);
             const uint64_t grp = hit_group(h.rec.b, H);
             if (!h.request) kc::damaged::stage_released(g_active_landings, grp, h.program_id, h.has_damage_parts, h.damage_parts);
-            if (hs_api && hs_api->lookup_part) {
+            if (hs_active) {
                 const uint32_t part_id = get<uint32_t>(h.rec.b, H.target);
                 KilnHitShapeHitInfo hs{};
                 hs.size = sizeof hs;
@@ -1659,7 +1664,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
                 c_repeats.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            const uint32_t kind = (hc < 0 || g.was_hurt) ? KILN_COMBAT_HURT : hc > 0 ? KILN_COMBAT_HEAL : 0;
+            const uint32_t kind = (hc < 0 || (hc == 0 && g.was_hurt)) ? KILN_COMBAT_HURT : hc > 0 ? KILN_COMBAT_HEAL : 0;
             const bool want_kind = kind && (interest & KILN_COMBAT_MASK(kind));
             const bool want_kb = kind != KILN_COMBAT_HEAL && (interest & KILN_COMBAT_MASK(KILN_COMBAT_KNOCKBACK)) &&
                                  (get<uint8_t>(r, HitOffsets::push_back) != 0 || get<uint16_t>(r, HitOffsets::reaction) != 0);
@@ -2007,7 +2012,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         const int32_t amount = std::max(0, ev.amount);
         if (amount == std::abs(hc)) continue;
         // Every hit of the group gets the decided amount, so whichever one the conclusion keeps applies it.
-        const bool is_hurt = hc < 0 || g.was_hurt;
+        const bool is_hurt = hc < 0 || (hc == 0 && g.was_hurt);
         for (size_t m : g.members) at<int32_t>(held[m].rec.b, H.health_change) = is_hurt ? -amount : amount;
         c_modified.fetch_add(1);
     }
@@ -2034,15 +2039,23 @@ void on_pre_impl(const KilnTickInfo* tick) {
         }
         c_kb_modified.fetch_add(1, std::memory_order_relaxed);
     }
-    for (size_t i = 0; i < held.size(); ++i) {
-        if (drop[i]) {
-            if (held[i].request) {
-                auto s = g_req_state.find(held[i].request);
-                if (s != g_req_state.end()) s->second.st.state = KILN_HIT_DROPPED, s->second.step_done = tick->step;
+    // Release each group's leader first so equalized hook overrides keep the leader's hit shape, flags, and reaction
+    // in both impact_hit_conclusion (jge keep) and stage_active (>).
+    for (const auto& g : groups) {
+        auto emit_one = [&](size_t idx) {
+            if (drop[idx]) {
+                if (held[idx].request) {
+                    auto s = g_req_state.find(held[idx].request);
+                    if (s != g_req_state.end()) s->second.st.state = KILN_HIT_DROPPED, s->second.step_done = tick->step;
+                }
+                return;
             }
-            continue;
+            g_release.push_back(held[idx]);
+        };
+        emit_one(g.leader);
+        for (size_t m : g.members) {
+            if (m != g.leader) emit_one(m);
         }
-        g_release.push_back(held[i]);
     }
     uint32_t old;
     bool hold, hold_changed;
@@ -4057,7 +4070,8 @@ void KILN_CALL on_ready(void*) {
     if (const auto* hs = static_cast<const KilnHitShapesInternalApi*>(
             g_api->service(KilnStr{KILN_HIT_SHAPES_INTERNAL_SERVICE, std::strlen(KILN_HIT_SHAPES_INTERNAL_SERVICE)},
                            KILN_HIT_SHAPES_INTERNAL_VERSION));
-        hs && hs->header.version == KILN_HIT_SHAPES_INTERNAL_VERSION && hs->header.size >= sizeof(*hs) && hs->lookup_part)
+        hs && hs->header.version == KILN_HIT_SHAPES_INTERNAL_VERSION &&
+        hs->header.size >= offsetof(KilnHitShapesInternalApi, lookup_part) + sizeof(hs->lookup_part) && hs->lookup_part)
         g_hit_shapes.store(hs, std::memory_order_release);
     g_spawn_api = static_cast<const KilnSpawnApi*>(
         g_api->service(KilnStr{KILN_SPAWN_SERVICE, std::strlen(KILN_SPAWN_SERVICE)}, 1));

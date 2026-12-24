@@ -39,6 +39,10 @@ void test_apply_factor() {
     check(kc::hitshape::apply_factor(-100, 10.0f, &zh) == -1000 && !zh, "10.0x uncapped");
     // Armored shell 0.25x
     check(kc::hitshape::apply_factor(-100, 0.25f, &zh) == -25 && !zh, "0.25x quarters damage");
+    // Rounding: half-away-from-zero (std::llround) matching engine's Sum
+    check(kc::hitshape::apply_factor(-1, 0.5f, &zh) == -1 && !zh, "-1 * 0.5 rounds to -1");
+    check(kc::hitshape::apply_factor(-3, 0.5f, &zh) == -2 && !zh, "-3 * 0.5 rounds to -2");
+    check(kc::hitshape::apply_factor(-1, 0.49f, &zh) == 0 && zh, "-1 * 0.49 rounds to 0 and flags zeroed_hurt");
     // Rounding tiny damage with 0.25x rounds to 0 and flags zeroed_hurt
     check(kc::hitshape::apply_factor(-1, 0.25f, &zh) == 0 && zh, "-1 * 0.25 rounds to 0 and flags zeroed_hurt");
     // Zero damage factor sets health_change to 0 AND sets zeroed_hurt so EntityHurtEvent still fires
@@ -115,6 +119,19 @@ void test_active_propagated_lookup() {
     check(dev.hit_shape_present == 1 && dev.hit_shape_damage_factor == 2.0f &&
               std::strcmp(dev.hit_shape_name, "head") == 0,
           "propagated DAMAGED event recovers winning hit shape by group");
+
+    // Equal-damage tie (e.g. after EntityHurtEvent hook equalized a multi-part group and leader was released first):
+    // FIRST staged record MUST win (strict >, matching impact_hit_conclusion's jge keep).
+    kc::hitshape::ActiveShapes tie_active;
+    const uint64_t tie_group = (uint64_t{401} << 32) | 100u;
+    kc::hitshape::stage_active(tie_active, tie_group, -150, head);
+    kc::hitshape::stage_active(tie_active, tie_group, -150, shell);
+    KilnCombatEvent tie_dev{};
+    kc::hitshape::populate_event(tie_dev, nullptr);
+    kc::hitshape::attach_active(tie_active, tie_group, tie_dev);
+    check(tie_dev.hit_shape_present == 1 && tie_dev.hit_shape_damage_factor == 2.0f &&
+              std::strcmp(tie_dev.hit_shape_name, "head") == 0,
+          "equal-magnitude tie keeps first staged shape (head), matching game conclusion");
 }
 
 }  // namespace

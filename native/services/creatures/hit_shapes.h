@@ -10,6 +10,7 @@ void hit_shapes_resolve();
 void hit_shapes_publish_internal(const KilnApi* api, KilnOwner owner);
 void hit_shapes_init(const void* world_api);
 void hit_shapes_pre();
+void hit_shapes_release_owner(KilnOwner owner);
 void hit_shapes_unload();
 
 KilnResult KILN_CALL hit_shapes_bind_api(KilnOwner owner, KilnEntity parent, const KilnHitShapePartDesc* parts, uint32_t count);

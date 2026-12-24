@@ -20,8 +20,8 @@
 namespace kcr::hit_shapes {
 
 constexpr double kFixedScale = 4294967296.0;  // 2^32 (32.32 fixed-point world metres)
-constexpr uint32_t kMaxUniqueJointsPerCreature = 256;
-constexpr uint32_t kMaxPartsPerCreature = 512;
+constexpr uint32_t kMaxSkeletonJoints = 65535;  // kiln-game-value: not a game value: uint16_t joint index format bound
+constexpr double kTeleportSnapMetresSq = 64.0;  // kiln-game-value: not a game value: Kiln teleport snap threshold (> 8 m in one step)
 
 struct WorldTransformRaw {
     int64_t pos[3]{0, 0, 0};
@@ -197,6 +197,25 @@ inline void compose_child_transform(const WorldTransformRaw& parent, const float
     out->scale[2] = static_cast<float>(sz);
 }
 
+// True when every requested joint index lies strictly inside [0, pose_joint_count).
+// anim/ExportJoints does not bounds-check indices, so we must verify against Pose.joint_count before calling it.
+inline bool validate_pose_joint_indices(const uint16_t* joints, size_t count, uint64_t pose_joint_count) {
+    if (!joints || count == 0 || pose_joint_count == 0 || pose_joint_count > kMaxSkeletonJoints) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (static_cast<uint64_t>(joints[i]) >= pose_joint_count) return false;
+    }
+    return true;
+}
+
+// True when a parent creature moved farther than sqrt(kTeleportSnapMetresSq) in a single step (teleport).
+inline bool parent_teleported(const int64_t prev_pos[3], const int64_t cur_pos[3]) {
+    const double dx = static_cast<double>(cur_pos[0] - prev_pos[0]) / kFixedScale;
+    const double dy = static_cast<double>(cur_pos[1] - prev_pos[1]) / kFixedScale;
+    const double dz = static_cast<double>(cur_pos[2] - prev_pos[2]) / kFixedScale;
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    return !std::isfinite(d2) || d2 > kTeleportSnapMetresSq;
+}
+
 inline bool scale_changed(float built_scale, float live_scale) {
     if (!std::isfinite(live_scale) || live_scale <= 1e-4f) return false;
     if (!std::isfinite(built_scale) || built_scale <= 1e-4f) return true;
@@ -237,8 +256,10 @@ struct TrackedPart {
     float damage_factor = 1.0f;
     bool enabled = true;
     bool active = false;         // last ServerToggleState.state written
-    bool snap_last = true;       // write LastTransform = CurrentTransform on next step (spawn / re-enable)
+    bool snap_last = true;       // write LastTransform = CurrentTransform on next step (spawn / re-enable / teleport)
     float built_scale = 0.0f;    // scale at which collider was last built (0 = uninitialized)
+    uint8_t synced_faction = 0;
+    bool has_synced_faction = false;
     JointPose rest{};
     char name[64]{};
 };
@@ -252,6 +273,8 @@ struct TrackedCreature {
     std::vector<JointPose> live_poses;  // same size as unique_joints
     bool has_live_pose = false;
     uint64_t pose_step = 0;
+    int64_t last_parent_pos[3]{0, 0, 0};
+    bool has_last_parent_pos = false;
 };
 
 struct PartLookupEntry {
@@ -264,7 +287,7 @@ class Registry {
 public:
     bool bind(KilnOwner owner, KilnEntity parent, uintptr_t template_info, const KilnHitShapePartDesc* parts,
               uint32_t count) {
-        if (!parent || !parts || count == 0 || count > kMaxPartsPerCreature) return false;
+        if (!parent || !parts || count == 0) return false;
         TrackedCreature c;
         c.parent = parent;
         c.owner = owner;
@@ -278,7 +301,7 @@ public:
             if (!std::isfinite(d.damage_factor) || d.damage_factor < 0.0f) return false;
             auto [it, fresh] = joint_to_slot.emplace(d.joint_index, static_cast<uint16_t>(c.unique_joints.size()));
             if (fresh) {
-                if (c.unique_joints.size() >= kMaxUniqueJointsPerCreature) return false;
+                if (c.unique_joints.size() >= kMaxSkeletonJoints) return false;
                 c.unique_joints.push_back(d.joint_index);
             }
             TrackedPart p{};
@@ -315,6 +338,22 @@ public:
     bool unbind(KilnEntity parent) {
         std::unique_lock lock(mu_);
         return erase_locked(parent);
+    }
+
+    std::vector<KilnEntity> unbind_owner(KilnOwner owner) {
+        std::vector<KilnEntity> removed;
+        if (!owner) return removed;
+        std::unique_lock lock(mu_);
+        for (auto it = creatures_.begin(); it != creatures_.end();) {
+            if (it->second.owner == owner) {
+                removed.push_back(it->first);
+                for (const auto& p : it->second.parts) by_part_.erase(p.entity);
+                it = creatures_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return removed;
     }
 
     void clear() {

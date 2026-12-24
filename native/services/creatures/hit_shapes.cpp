@@ -4,8 +4,8 @@
 //  - Reads arbitrary skeleton joint model-space transforms on the server via anim/ExportJoints After hook
 //    without consuming any of the 36 AttachmentSlots.
 //  - Drives child hit-shape collider entities via ECS program `kiln_hit_shapes` (CurrentTransform, LastTransform,
-//    ServerToggleState) so hit shapes follow animation, creature scale (initial and runtime scale changes via
-//    1-tick ServerToggleState rebuild pulse), and runtime on/off toggles by name.
+//    ServerToggleState, Faction) so hit shapes follow animation, creature scale (initial and runtime scale changes
+//    via 1-tick ServerToggleState rebuild pulse), teleports, faction/taming changes, and runtime on/off toggles.
 //  - Publishes `kiln.internal.hit_shapes` for `kiln.combat` to apply per-shape DamageFactor and report
 //    HitShapeName + HitShapeDamageFactor on EntityHurtEvent, EntityKnockbackEvent, and EntityDamagedEvent.
 #include "hit_shapes.h"
@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../owner_retire.h"
 #include "game_functions/creatures.g.h"
 #include "hit_shapes_math.h"
 #include "internal.h"
@@ -41,10 +42,16 @@ struct ExportDesc {
 };
 static_assert(sizeof(ExportDesc) == 40 && offsetof(ExportDesc, uniform_scale) == 0x20);  // kiln-game-value: sigdb @anim/GraphEval.exportSlots validates this 40-byte ExportDesc layout across all pinned builds
 
+struct alignas(16) Mat4x4 {
+    float v[16];
+};
+static_assert(sizeof(Mat4x4) == 64 && alignof(Mat4x4) == 16);  // kiln-game-value: not a game value: host SIMD alignment for 4x4 float scratch buffer
+
 struct SigLayout {
     bool resolved = false;
     int64_t instance_slots = -1;
     int64_t instance_pose = -1;
+    int64_t pose_joint_count = -1;
     int64_t sys_generations = -1;
     int64_t sys_instances = -1;
     int64_t instance_stride = -1;
@@ -59,8 +66,10 @@ uintptr_t g_last_world = 0;
 int32_t g_slot_cur_tf = -1;
 int32_t g_slot_last_tf = -1;
 int32_t g_slot_toggle = -1;
+int32_t g_slot_faction = -1;
 uint32_t g_hash_cur_tf = 0;
 uint32_t g_hash_anim_graph = 0;
+uint32_t g_hash_faction = 0;
 
 hs::Registry g_reg;
 std::atomic<uint32_t> g_tracked_count{0};
@@ -77,6 +86,8 @@ std::shared_mutex g_pose_mu;
 std::unordered_map<uintptr_t, PoseTarget> g_pose_map;  // AnimationGraphInstance + pose_offset -> target
 
 thread_local bool t_in_custom_export = false;
+thread_local std::vector<uint16_t> t_joints;
+thread_local std::vector<Mat4x4> t_mats;
 
 bool cst(const char* name, int64_t* out) {
     return g_api && g_api->constant && g_api->constant(KilnStr{name, std::strlen(name)}, out) == KILN_OK;
@@ -84,6 +95,22 @@ bool cst(const char* name, int64_t* out) {
 
 bool feat(const char* name) {
     return g_api && g_api->feature && g_api->feature(KilnStr{name, std::strlen(name)});
+}
+
+void erase_pose_for_parent(KilnEntity parent) {
+    std::unique_lock lock(g_pose_mu);
+    for (auto it = g_pose_map.begin(); it != g_pose_map.end();) {
+        it = (it->second.parent == parent) ? g_pose_map.erase(it) : std::next(it);
+    }
+}
+
+bool parent_is_dead(KilnEntity parent) {
+    if (L.actor_state < 0) return false;
+    uint32_t n = 0;
+    auto* a = static_cast<uint8_t*>(component(parent, H::Actor, &n));
+    if (!a || static_cast<uint32_t>(L.actor_state) + 8u > n) return false;
+    uint64_t st = 0;
+    return seh_read(a + L.actor_state, &st, sizeof st) && (((st >> L.dead_bit) & 1u) != 0);
 }
 
 // SEH-safe resolution of ServerAnimationGraphComponent2.animationGraphHandle -> AnimationGraphInstance + pose_offset.
@@ -104,36 +131,45 @@ uintptr_t resolve_pose_ptr(uintptr_t anim_sys, uint32_t handle) {
 
 void on_export_joints_after(gf::creatures::exportJoints::AfterEvent& ev) {
     if (t_in_custom_export || g_tracked_count.load(std::memory_order_relaxed) == 0) return;
-    if (!ev.pose || !ev.desc || ev.unwinding()) return;
+    if (!g_sig.resolved || !ev.pose || !ev.desc || ev.unwinding()) return;
 
     const uintptr_t pose_addr = reinterpret_cast<uintptr_t>(ev.pose);
     KilnEntity parent = 0;
-    uint16_t joints[hs::kMaxUniqueJointsPerCreature];
-    size_t joint_count = 0;
+    t_joints.clear();
     {
         std::shared_lock lock(g_pose_mu);
         auto it = g_pose_map.find(pose_addr);
         if (it == g_pose_map.end()) return;
         parent = it->second.parent;
-        joint_count = std::min(it->second.joints.size(), std::size(joints));
-        if (joint_count > 0) std::memcpy(joints, it->second.joints.data(), joint_count * sizeof(uint16_t));
+        t_joints.assign(it->second.joints.begin(), it->second.joints.end());
     }
-    if (!parent || joint_count == 0) return;
+    if (!parent || t_joints.empty()) return;
 
-    alignas(16) float mats[hs::kMaxUniqueJointsPerCreature * 16];
+    // anim/ExportJoints does not bounds-check joint indices; verify against Pose.joint_count under SEH first.
+    uint64_t pose_joint_count = 0;
+    if (!seh_read(reinterpret_cast<const uint8_t*>(ev.pose) + g_sig.pose_joint_count,
+                  &pose_joint_count, sizeof pose_joint_count) ||
+        !hs::validate_pose_joint_indices(t_joints.data(), t_joints.size(), pose_joint_count)) {
+        return;
+    }
+
+    t_mats.resize(t_joints.size());
     ExportDesc custom{};
-    custom.out_mats = mats;
-    custom.out_count = joint_count;
-    custom.indices = joints;
-    custom.index_count = joint_count;
+    custom.out_mats = t_mats[0].v;
+    custom.out_count = t_joints.size();
+    custom.indices = t_joints.data();
+    custom.index_count = t_joints.size();
     custom.uniform_scale = 1;
 
+    struct ExportGuard {
+        ~ExportGuard() { t_in_custom_export = false; }
+    };
     t_in_custom_export = true;
+    ExportGuard guard;
     const auto res = gf::creatures::exportJoints::call_unhooked(g_owner, ev.pose, &custom);
-    t_in_custom_export = false;
     if (!res.ok()) return;
 
-    if (g_reg.update_pose_mats(parent, mats, joint_count, g_step)) {
+    if (g_reg.update_pose_mats(parent, t_mats[0].v, t_joints.size(), g_step)) {
         g_exports.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -156,6 +192,7 @@ void refresh_program_slots() {
     g_slot_cur_tf = g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("CurrentTransform"));
     g_slot_last_tf = g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("LastTransform"));
     g_slot_toggle = g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("ServerToggleState"));
+    g_slot_faction = g_world->program_slot(g_prog, KILN_SLOT_OTHER_WRITE, kstr("Faction"));
 }
 
 void KILN_CALL hit_shapes_program_each(KilnProgramCtx* ctx, uint64_t* iter, KilnEntity, void*) {
@@ -176,6 +213,21 @@ void KILN_CALL hit_shapes_program_each(KilnProgramCtx* ctx, uint64_t* iter, Kiln
             return true;  // parent may be gone; Pre cleanup handles authoritative despawn removal
         }
 
+        const bool teleported = c.has_last_parent_pos && hs::parent_teleported(c.last_parent_pos, parent_tf.pos);
+        std::memcpy(c.last_parent_pos, parent_tf.pos, sizeof c.last_parent_pos);
+        c.has_last_parent_pos = true;
+
+        uint8_t parent_faction = 0;
+        bool has_parent_faction = false;
+        if (g_hash_faction && g_slot_faction >= 0) {
+            void* fac_ptr = nullptr;
+            uint32_t fac_sz = 0;
+            if (seh_component(w, g_hash_faction, c.parent, &fac_ptr, &fac_sz) && fac_ptr && fac_sz >= 1 &&
+                seh_read(fac_ptr, &parent_faction, 1)) {
+                has_parent_faction = true;
+            }
+        }
+
         const float live_scale = parent_tf.scale[0];
         for (auto& part : c.parts) {
             const hs::JointPose& jp = (c.has_live_pose && part.unique_slot < c.live_poses.size())
@@ -193,7 +245,14 @@ void KILN_CALL hit_shapes_program_each(KilnProgramCtx* ctx, uint64_t* iter, Kiln
                 continue;  // child entity gone or not yet spawned
             }
 
-            if (part.snap_last) {
+            const bool first_sync = (part.built_scale == 0.0f);
+            float next_built = part.built_scale;
+            const bool want_active = hs::next_toggle_state(part.enabled, part.active, live_scale, &next_built);
+            const bool activating = (!part.active && want_active);
+
+            // Snap LastTransform on the SAME step as spawn, re-enable/activation, or parent teleport so Jolt
+            // sweeps never streak across stale positions.
+            if (part.snap_last || teleported || activating) {
                 uint32_t last_sz = 0;
                 if (auto* last_dst = static_cast<uint8_t*>(g_world->write_other(ctx, iter[g_slot_last_tf], part.entity, &last_sz))) {
                     hs::write_world_transform_bytes(last_dst, last_sz, child_tf);
@@ -201,15 +260,25 @@ void KILN_CALL hit_shapes_program_each(KilnProgramCtx* ctx, uint64_t* iter, Kiln
                 part.snap_last = false;
             }
 
-            const bool first_sync = (part.built_scale == 0.0f);
-            const bool want_active = hs::next_toggle_state(part.enabled, part.active, live_scale, &part.built_scale);
             if (first_sync || want_active != part.active) {
                 uint32_t tog_sz = 0;
                 if (auto* tog = static_cast<uint8_t*>(g_world->write_other(ctx, iter[g_slot_toggle], part.entity, &tog_sz));
                     tog && tog_sz >= 1) {
                     tog[0] = want_active ? 1u : 0u;
-                    if (!part.active && want_active) part.snap_last = true;
                     part.active = want_active;
+                    part.built_scale = next_built;
+                }
+            } else {
+                part.built_scale = next_built;
+            }
+
+            if (has_parent_faction && (!part.has_synced_faction || part.synced_faction != parent_faction)) {
+                uint32_t fsz = 0;
+                if (auto* fdst = static_cast<uint8_t*>(g_world->write_other(ctx, iter[g_slot_faction], part.entity, &fsz));
+                    fdst && fsz >= 1) {
+                    fdst[0] = parent_faction;
+                    part.synced_faction = parent_faction;
+                    part.has_synced_faction = true;
                 }
             }
         }
@@ -225,9 +294,14 @@ uint8_t KILN_CALL internal_lookup_part(KilnEntity part_entity, KilnHitShapeHitIn
     return g_reg.lookup_part(part_entity, out) ? 1u : 0u;
 }
 
+uint8_t KILN_CALL internal_any_active(void) {
+    return g_tracked_count.load(std::memory_order_relaxed) != 0 ? 1u : 0u;
+}
+
 const KilnHitShapesInternalApi kInternalTable = {
     {sizeof(KilnHitShapesInternalApi), KILN_HIT_SHAPES_INTERNAL_VERSION},
     &internal_lookup_part,
+    &internal_any_active,
 };
 
 bool runtime_available() {
@@ -246,11 +320,15 @@ void hit_shapes_resolve() {
     if (feat("creatures.hit_shapes") && gf::creatures::exportJoints::is_resolved() &&
         cst("anim/instance.slots", &g_sig.instance_slots) &&
         cst("anim/instance.pose", &g_sig.instance_pose) &&
+        cst("anim/pose.joint_count", &g_sig.pose_joint_count) &&
         cst("anim/sys.generations", &g_sig.sys_generations) &&
         cst("anim/sys.instances", &g_sig.sys_instances) &&
         cst("anim/instance.stride", &g_sig.instance_stride) &&
-        g_sig.instance_stride > 0 && g_sig.instance_pose >= 0 && g_sig.instance_slots >= 0) {
+        g_sig.instance_stride > 0 && g_sig.instance_pose >= 0 &&
+        g_sig.instance_slots >= 0 && g_sig.pose_joint_count >= 0) {
         g_sig.resolved = true;
+    } else {
+        KC_W("hit_shapes: anim/ExportJoints or pose layout not resolved on this build; joint-attached hit shapes are off");
     }
 }
 
@@ -270,11 +348,13 @@ void hit_shapes_init(const void* world_api) {
     }
     g_hash_cur_tf = g_world->component_hash(kstr("CurrentTransform"));
     g_hash_anim_graph = g_world->component_hash(kstr("ServerAnimationGraphComponent2"));
+    g_hash_faction = g_world->component_hash(kstr("Faction"));
 
     static const KilnStr kWrites[] = {
         {"CurrentTransform", 16},
         {"LastTransform", 13},
         {"ServerToggleState", 17},
+        {"Faction", 7},
     };
     KilnProgramDesc d{};
     d.size = sizeof d;
@@ -282,7 +362,7 @@ void hit_shapes_init(const void* world_api) {
     d.flags = KILN_PROGRAM_SYSTEM | KILN_PROGRAM_HOST_ONLY | (world_slots ? KILN_PROGRAM_WORLD_SLOTS : 0u);
     d.name = kstr("kiln_hit_shapes");
     d.each = &hit_shapes_program_each;
-    d.other_write = KilnNames{kWrites, 3, 0};
+    d.other_write = KilnNames{kWrites, 4, 0};
 
     if (g_world->register_program(g_owner, &d, &g_prog) != KILN_OK || !g_prog) {
         KC_W("hit_shapes: kiln.world refused program kiln_hit_shapes");
@@ -309,10 +389,11 @@ void hit_shapes_pre() {
     if (!w || g_tracked_count.load(std::memory_order_relaxed) == 0) return;
     if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0) refresh_program_slots();
 
-    // Prune despawned or template-recycled parent creatures.
+    // Prune despawned, template-recycled, or dead parent creatures (DespawnLink removes children on death).
     g_reg.for_each_mut([&](hs::TrackedCreature& c) -> bool {
         uintptr_t ti = 0;
         if (!seh_record_template(w, c.parent, &ti) || !ti || (c.template_info && ti != c.template_info)) return false;
+        if (parent_is_dead(c.parent)) return false;
         return true;
     });
     const uint32_t alive = static_cast<uint32_t>(g_reg.creature_count());
@@ -339,6 +420,19 @@ void hit_shapes_pre() {
     g_pose_map.swap(next_map);
 }
 
+void hit_shapes_release_owner(KilnOwner owner) {
+    if (!owner) return;
+    const auto removed = g_reg.unbind_owner(owner);
+    if (removed.empty()) return;
+    g_tracked_count.store(static_cast<uint32_t>(g_reg.creature_count()), std::memory_order_release);
+    std::unique_lock lock(g_pose_mu);
+    for (KilnEntity parent : removed) {
+        for (auto it = g_pose_map.begin(); it != g_pose_map.end();) {
+            it = (it->second.parent == parent) ? g_pose_map.erase(it) : std::next(it);
+        }
+    }
+}
+
 void hit_shapes_unload() {
     g_export_sub.reset();
     g_hook_installed.store(false, std::memory_order_release);
@@ -350,14 +444,18 @@ void hit_shapes_unload() {
 
 KilnResult KILN_CALL hit_shapes_bind_api(KilnOwner owner, KilnEntity parent, const KilnHitShapePartDesc* parts, uint32_t count) {
     if (!on_tick()) return KILN_ERR_WRONG_THREAD;
+    if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;
     const uintptr_t w = world();
     if (!w) return KILN_ERR_UNAVAILABLE;
     if (!parent || !parts || count == 0) return KILN_ERR_INVALID_ARGUMENT;
+    if (!g_prog_registered || !g_world || !g_sig.resolved || !gf::creatures::exportJoints::is_resolved())
+        return KILN_ERR_UNAVAILABLE;
     uintptr_t ti = 0;
     if (!seh_record_template(w, parent, &ti) || !ti) return KILN_ERR_NOT_FOUND;
-    if (!g_prog_registered || !g_world) return KILN_ERR_UNAVAILABLE;
     refresh_program_slots();
+    if (g_slot_cur_tf < 0 || g_slot_last_tf < 0 || g_slot_toggle < 0) return KILN_ERR_UNAVAILABLE;
     ensure_export_hook();
+    if (!g_hook_installed.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
     if (!g_reg.bind(owner, parent, ti, parts, count)) return KILN_ERR_INVALID_ARGUMENT;
     g_tracked_count.store(static_cast<uint32_t>(g_reg.creature_count()), std::memory_order_release);
     return KILN_OK;
@@ -369,6 +467,7 @@ KilnResult KILN_CALL hit_shapes_unbind_api(KilnEntity parent) {
     if (!parent) return KILN_ERR_INVALID_ARGUMENT;
     const bool removed = g_reg.unbind(parent);
     g_tracked_count.store(static_cast<uint32_t>(g_reg.creature_count()), std::memory_order_release);
+    if (removed) erase_pose_for_parent(parent);
     return removed ? KILN_OK : KILN_ERR_NOT_FOUND;
 }
 

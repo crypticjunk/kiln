@@ -151,7 +151,10 @@ void check_arsenals() {
 
 void KILN_CALL on_pre(const KilnTickInfo* t, void*) {
     g_step = t ? t->step : g_step + 1;
-    if (!world()) return;
+    if (!world()) {
+        hit_shapes_pre();  // clear tracked hit-shape bindings and pose map when a hosted world stops
+        return;
+    }
     if (!g_ready) {
         g_ready = true;
         check_arsenals();
