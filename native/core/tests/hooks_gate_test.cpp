@@ -2045,6 +2045,39 @@ std::array<void*, sizeof...(I)> hammer_wrappers(std::index_sequence<I...>) {
     return {reinterpret_cast<void*>(&gf_hammer_wrapper<I>)...};
 }
 
+// Several mods around one function the game calls every frame (ui.playStateUi: no arguments, no result). Each draws its
+// own UI: it takes a shared "whose UI is this" byte, calls the original and puts the byte back before it draws.
+constexpr size_t kUiMods = 9, kUiLeaver = 4;
+using FnUi = void (*)();
+volatile uint8_t g_ui_owner = 0;  // the frame thread's
+volatile int64_t g_ui_frames = 0, g_ui_wrong = 0;
+FnUi g_ui_orig[kUiMods] = {};
+int64_t g_ui_draws[kUiMods] = {};
+std::atomic<bool> g_ui_hold{false}, g_ui_held{false};
+__declspec(noinline) void gf_ui_frame() {
+    volatile int64_t n = g_ui_frames;
+    if (g_ui_owner == 0 || g_ui_owner > kUiMods) g_ui_wrong = g_ui_wrong + 1;  // at least one mod is always around it
+    g_ui_frames = n + 1;
+}
+template <size_t I>
+void gf_ui_wrapper() {
+    const uint8_t before = g_ui_owner;
+    if (before > I) g_ui_wrong = g_ui_wrong + 1;  // outer mods were placed earlier: only a smaller number, or none
+    g_ui_owner = static_cast<uint8_t>(I + 1);
+    if (I == kUiLeaver && g_ui_hold.load()) {
+        g_ui_held = true;
+        while (g_ui_hold.load()) Sleep(0);
+    }
+    g_ui_orig[I]();
+    if (g_ui_owner != I + 1) g_ui_wrong = g_ui_wrong + 1;
+    g_ui_owner = before;
+    ++g_ui_draws[I];
+}
+template <size_t... I>
+std::array<void*, sizeof...(I)> ui_wrappers(std::index_sequence<I...>) {
+    return {reinterpret_cast<void*>(&gf_ui_wrapper<I>)...};
+}
+
 bool wait_until(const std::function<bool()>& done) {
     for (int i = 0; i < 20000; ++i) {
         if (done()) return true;
@@ -2064,6 +2097,9 @@ void test_wrap_live() {
          KILN_GF_STABILITY_ADVANCED, kModes, 2u, 0u, KILN_SIG_S64, 8u, false, nullptr, 0u},
         {"live.wrapHammered", "Wrap Hammered", "gf/WrapHammered", "", 0x00880011u, KILN_GF_SIDE_BOTH,
          KILN_GF_THREAD_ANY, KILN_GF_STABILITY_ADVANCED, kModes, 2u, 0u, KILN_SIG_S64, 8u, false, nullptr, 0u},
+        {"live.uiFrame", "UI Frame", "gf/UiFrame", "", 0x00880012u, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+         KILN_GF_STABILITY_SERVICE, KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER, 0u, 0u,
+         KILN_SIG_VOID, 0u, false, nullptr, 0u},
     };
     const uintptr_t target = reinterpret_cast<uintptr_t>(&gf_wrap_target);
 
@@ -2074,6 +2110,7 @@ void test_wrap_live() {
     env.resolve_symbol = [](void*, std::string_view name, uintptr_t* out) -> bool {
         if (name == "gf/WrapTarget") *out = reinterpret_cast<uintptr_t>(&gf_wrap_target);
         else if (name == "gf/WrapHammered") *out = reinterpret_cast<uintptr_t>(&gf_wrap_hammered);
+        else if (name == "gf/UiFrame") *out = reinterpret_cast<uintptr_t>(&gf_ui_frame);
         else return false;
         return true;
     };
@@ -2115,7 +2152,7 @@ void test_wrap_live() {
     };
 
     // Kept for the process, as the service's core is: the placed links call into it.
-    GameFunctionsCore& core = *new GameFunctionsCore(env, kWrapFuncs, 2);
+    GameFunctionsCore& core = *new GameFunctionsCore(env, kWrapFuncs, 3);
     const KilnGateFunctionsApi* api = core.table();
     const KilnOwner mod_a = kiln::reg::owner_create("mod:wrapA");
     KilnOwner mod_b = kiln::reg::owner_create("mod:wrapB");
@@ -2332,6 +2369,76 @@ void test_wrap_live() {
     check(placed && entered && removed == kHammer / 2, "wrap: placed and taken out under calls");
     check(g_hammer_missing.load() == 0 && wrong.load() == 0 && chain::chain_of(reinterpret_cast<uintptr_t>(&gf_wrap_hammered)).empty(),
           "wrap: no entry saw *original unset, every call returned the right value");
+
+    // 8. Nine mods around the function of one frame. The middle one ends while the frame is inside its wrapper: that
+    // frame finishes through it, every later one goes past it, and the others miss no frame.
+    constexpr uint32_t kUiId = 0x00880012u;
+    const uintptr_t ui_target = reinterpret_cast<uintptr_t>(&gf_ui_frame);
+    static const auto ui = ui_wrappers(std::make_index_sequence<kUiMods>{});
+    std::array<KilnOwner, kUiMods> ui_mods{};
+    std::array<KilnHandle, kUiMods> ui_handles{};
+    Names ui_names;
+    bool ui_placed = true;
+    for (size_t i = 0; i < kUiMods; ++i) {
+        ui_names.push_back("mod:ui" + std::to_string(i));
+        ui_mods[i] = kiln::reg::owner_create(ui_names[i]);
+        ui_placed = api->wrap(ui_mods[i], kUiId, nullptr, ui[i], reinterpret_cast<void**>(&g_ui_orig[i]),
+                              &ui_handles[i]) == KILN_OK && ui_placed;
+    }
+    const auto ui_rows = [&core] {
+        const auto rep = nlohmann::json::parse(core.report_json_string());
+        Names out;
+        for (const auto& f : rep["functions"])
+            if (f["id"] == "live.uiFrame" && f.contains("wrappers"))
+                for (const auto& w : f["wrappers"]) out.push_back(w["owner"].get<std::string>());
+        return out;
+    };
+    check(ui_placed && ui_rows() == ui_names && chain::chain_of(ui_target).size() == kUiMods,
+          "wrap: nine mods around one per-frame function, in the order they came");
+    std::atomic<int64_t> ui_calls{0};
+    std::atomic<bool> ui_stop{false};
+    std::thread frames([&] {
+        volatile FnUi f = &gf_ui_frame;
+        while (!ui_stop.load()) {
+            f();
+            if (g_ui_owner != 0) g_ui_wrong = g_ui_wrong + 1;
+            ui_calls.fetch_add(1);
+        }
+    });
+    const bool ui_running = wait_until([&] { return ui_calls.load() > 1000; });
+    g_ui_hold = true;
+    const bool ui_held = wait_until([] { return g_ui_held.load(); });
+    const int64_t held_frame = ui_calls.load() + 1;  // the one inside: not counted yet
+    kiln::reg::owner_revoke(ui_mods[kUiLeaver]);
+    const uint32_t ui_taken = core.revoke_owner(ui_mods[kUiLeaver]);
+    Names ui_left = ui_names;
+    ui_left.erase(ui_left.begin() + kUiLeaver);
+    check(ui_running && ui_held && ui_taken == 1 && ui_rows() == ui_left &&
+              chain::chain_of(ui_target).size() == kUiMods - 1,
+          "wrap: the middle mod ends with a frame inside its wrapper; the other eight keep their order");
+    g_ui_hold = false;
+    check(wait_until([&] { return ui_calls.load() > held_frame + 1000; }), "wrap: the frames go on without it");
+    // the outermost and the innermost leave under calls too
+    const int64_t before_ends = ui_calls.load();
+    check(api->unsubscribe(ui_handles[0]) == KILN_OK && api->unsubscribe(ui_handles[kUiMods - 1]) == KILN_OK,
+          "wrap: the outermost and the innermost leave");
+    const int64_t past = ui_calls.load();
+    check(wait_until([&] { return ui_calls.load() > past + 1000; }), "wrap: the frames go on with six");
+    ui_stop = true;
+    frames.join();
+    const int64_t total = ui_calls.load();
+    bool none_missed = g_ui_frames == total;
+    for (size_t i = 1; i + 1 < kUiMods; ++i)
+        if (i != kUiLeaver) none_missed = none_missed && g_ui_draws[i] == total;
+    check(none_missed, "wrap: every mod that stayed drew in every frame, and the game's function ran once in each");
+    check(g_ui_draws[kUiLeaver] == held_frame, "wrap: the mod that left drew up to the frame it left in, none after");
+    check(g_ui_draws[0] >= before_ends && g_ui_draws[0] < total && g_ui_draws[kUiMods - 1] >= before_ends &&
+              g_ui_draws[kUiMods - 1] < total,
+          "wrap: the outermost and the innermost stopped drawing when they left");
+    check(g_ui_wrong == 0 && g_ui_owner == 0, "wrap: every mod found its own mark after the original",
+          "wrong=" + std::to_string(static_cast<int64_t>(g_ui_wrong)));
+    for (size_t i = 1; i + 1 < kUiMods; ++i) (void)core.revoke_owner(ui_mods[i]);
+    check(chain::chain_of(ui_target).empty() && ui_rows().empty(), "wrap: all nine gone, the function runs bare");
 }
 
 }  // namespace
