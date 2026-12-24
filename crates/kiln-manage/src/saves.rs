@@ -2958,6 +2958,14 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// /proc has no flush for folders, as some network and FUSE mounts have none: a backup folder there still works.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_cannot_be_flushed_is_no_error() {
+        crate::durable::flush_dir(Path::new("/proc")).unwrap();
+        assert!(crate::durable::flush_dir(Path::new("/proc/no-such-folder")).is_err());
+    }
+
     #[test]
     fn a_backup_removes_the_half_copy_a_power_cut_left() {
         let (root, _, backups, saves) = server_fixture("backup-partial");
