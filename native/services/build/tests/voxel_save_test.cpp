@@ -789,5 +789,26 @@ int main() {
         }
     }
 
+
+    // Terrain that isn't loaded costs two reads a column a record, not one a brick; a column that gave anything is read on.
+    {
+        DryColumns columns;
+        check(!columns.dry({8, 0, 8}), "an untried column is read");
+        columns.note({8, 0, 8}, false);
+        check(!columns.dry({8, 1, 8}), "one miss may be that brick's own");
+        columns.note({8, 1, 8}, false);
+        check(columns.dry({8, 2, 8}) && columns.dry({8, -1, 8}), "two misses and no hit: the rest of the column waits");
+        check(!columns.dry({9, 2, 8}) && !columns.dry({8, 2, 9}), "the columns beside it are read");
+        columns.note({9, 0, 8}, true);
+        columns.note({9, 1, 8}, false);
+        columns.note({9, 2, 8}, false);
+        columns.note({9, 3, 8}, false);
+        check(!columns.dry({9, 4, 8}), "a column that gave a brick is read on");
+        columns.note({10, 0, 8}, false);
+        columns.note({10, 1, 8}, true);
+        columns.note({10, 2, 8}, false);
+        check(!columns.dry({10, 3, 8}), "a later hit counts too");
+    }
+
     std::printf("voxel save: %d checks passed\n", checks);
 }

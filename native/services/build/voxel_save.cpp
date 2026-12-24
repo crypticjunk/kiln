@@ -335,13 +335,16 @@ bool same_materials(uintptr_t editor, const void* source, View saved) {
 struct Reader {
     uintptr_t editor;
     uint64_t columns_x, columns_z;
-    bool baked(const Brick& brick, Cells& cells) const {
+    DryColumns columns{};  // this record's
+    bool baked(const Brick& brick, Cells& cells) {
         if (!block_base_available()) return false;  // after a faulted read nothing more is read (or published)
         // Outside the grid the ordinary reader can synthesize a sentinel, even without a column.
         if (brick[0] < 0 || brick[1] < 0 || brick[2] < 0 || uint32_t(brick[1]) >= 8192 / kBlock || // vox_grid
             uint64_t(brick[0]) >= columns_x || uint64_t(brick[2]) >= columns_z) return false;
+        if (columns.dry(brick)) return false;
         const int rc = block_base_brick(editor, brick.data(), cells.data(), g_owner);
         if (rc < 0) block_base_fault();
+        columns.note(brick, rc == 1);
         return rc == 1;
     }
     bool decode(View payload, Cells& cells) const {
