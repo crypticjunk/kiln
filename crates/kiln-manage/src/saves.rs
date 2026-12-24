@@ -503,19 +503,24 @@ fn walk(dir: &Path, prefix: &str, recursive: bool, guarded: bool, out: &mut Vec<
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-        let md = std::fs::symlink_metadata(e.path())?;
-        if guarded && (md.file_type().is_symlink() || e.file_name().to_str().is_none()
+        let path = e.path();
+        let md = std::fs::symlink_metadata(&path)?;
+        let is_link = crate::util::is_link_path(&path, &md);
+        if guarded && (is_link || e.file_name().to_str().is_none()
             || (voxel_envelope::is_world_ksd(&name) && !md.is_file()))
         {
             return Err(Error::new(ErrorCode::Refused, "A save entry could not be copied safely. Check your worlds and try again."));
         }
+        if is_link {
+            continue;
+        }
         let ft = md.file_type();
         if ft.is_file() {
             if !name.ends_with(".kiln-tmp") && !name.ends_with(".kiln-editor-lock") {
-                out.push((rel, e.path()));
+                out.push((rel, path));
             }
         } else if ft.is_dir() && recursive {
-            walk(&e.path(), &rel, true, guarded, out)?;
+            walk(&path, &rel, true, guarded, out)?;
         }
     }
     Ok(())
@@ -955,16 +960,16 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
-/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
-/// drive holds is restored as any other.)
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. Safe Windows
+/// storage/cloud reparse points (OneDrive/Cloud Files, NTFS deduplication, WOF) are allowed; all symlinks, junctions,
+/// and other redirecting or special reparse points are refused.
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
         p.push(c);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
+            Ok(m) if crate::util::is_link_path(&p, &m) => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -1093,7 +1098,7 @@ pub(super) fn collect_world_files(
             }
             let path = entry.path();
             let md = std::fs::symlink_metadata(&path)?;
-            if md.file_type().is_symlink() {
+            if crate::util::is_link_path(&path, &md) {
                 if reject_symlinks {
                     return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked world file: {}", path.display())));
                 }
@@ -1129,7 +1134,7 @@ fn collect_world_files_in_labeled_root(
             }
             let path = entry.path();
             let md = std::fs::symlink_metadata(&path)?;
-            if md.file_type().is_symlink() {
+            if crate::util::is_link_path(&path, &md) {
                 if reject_symlinks {
                     return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked world file: {}", path.display())));
                 }
@@ -1354,7 +1359,7 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<R
         if e.dir.contains('/') { return Err(Error::new(ErrorCode::Schema, "bad backup folder label")); }
         let src = restore_path(&dir, &format!("{}/{}", e.dir, e.rel))?;
         let src_md = std::fs::symlink_metadata(&src)?;
-        if !src_md.is_file() {
+        if !src_md.is_file() || crate::util::is_link_path(&src, &src_md) {
             return Err(Error::new(ErrorCode::Refused, format!("backup {backup_id}: {}/{} is not a regular file", e.dir, e.rel)));
         }
         let target = if let (Some(rel), Some(game)) = (kiln_restore_folder(&e.dir), store.kiln_root) {
@@ -1385,7 +1390,7 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<R
                 }
                 let src = restore_path(&dir, &format!("{}/{}", e.dir, e.rel))?;
                 let src_md = std::fs::symlink_metadata(&src)?;
-                if !src_md.is_file() || crate::quick::import_is_link(&src_md) {
+                if !src_md.is_file() || crate::util::is_link_path(&src, &src_md) {
                     return Err(Error::new(ErrorCode::Refused, format!("backup {backup_id}: {}/{} is not a regular file", e.dir, e.rel)));
                 }
                 let folder = world_file_dir(store.kiln_root, saves, &e.dir)?
@@ -1581,7 +1586,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             let staged = parent.join(format!(".kiln-restore-{tag}-{i}.kiln-tmp"));
             let original = if item.keep_aside {
                 match std::fs::symlink_metadata(&item.target) {
-                    Ok(m) if m.is_file() => {
+                    Ok(m) if m.is_file() && !crate::util::is_link_path(&item.target, &m) => {
                         choose_aside_path(&item.target, &aside_stamp, &mut reserved_asides)?
                     }
                     Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
@@ -1590,7 +1595,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
                 }
             } else {
                 match std::fs::symlink_metadata(&item.target) {
-                    Ok(m) if m.is_file() => {
+                    Ok(m) if m.is_file() && !crate::util::is_link_path(&item.target, &m) => {
                         parent.join(format!(".kiln-restore-{tag}-{i}.original.kiln-tmp"))
                     }
                     Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
@@ -1627,7 +1632,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
         // Pre-validate every live world file scheduled to be set aside (absent from the backup).
         for target in asides {
             match std::fs::symlink_metadata(target) {
-                Ok(m) if m.is_file() => {
+                Ok(m) if m.is_file() && !crate::util::is_link_path(target, &m) => {
                     let aside = choose_aside_path(target, &aside_stamp, &mut reserved_asides)?;
                     aside_ops.push(AsideFile { target: target.clone(), aside, moved: false });
                 }

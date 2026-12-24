@@ -223,13 +223,12 @@ pub(crate) fn check_save_dir(server: &Path, save: &Path, backups: &Path) -> Resu
     Ok(())
 }
 
-/// A world folder (or kiln/data) that is a link or junction: refused, the tarball would hold the link, not the world.
-/// (On Windows `is_symlink` is true for junctions and mount points too, the name-surrogate reparse points; a OneDrive
-/// folder is none of those and is reset as any folder.)
+/// A world folder (or kiln/data) that is a link, junction, or non-storage reparse point: refused, the tarball would
+/// hold the link, not the world. Safe storage/cloud reparse points (OneDrive, dedup, WOF) are reset as any folder.
 fn check_links(server: &Path, dirs: &[crate::saves::SaveDir]) -> Result<()> {
     let data = server.join(crate::paths::game::DATA);
     for p in dirs.iter().map(|d| d.path.as_path()).chain([data.as_path()]) {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| crate::util::is_link_path(p, &m)) {
             return Err(Error::invalid(format!(
                 "{} is a link to another folder, so its world is not reset (the backup would hold the link, not the world): \
                  point saveDirectory in enshrouded_server.json at the folder itself", p.display())));
@@ -261,12 +260,15 @@ fn walk(dir: &Path, out: &mut Files) -> Result<()> {
     for e in std::fs::read_dir(dir).map_err(crate::util::io_at(dir, "reading"))? {
         let e = e.map_err(crate::util::io_at(dir, "reading"))?;
         let p = e.path();
-        let kind = e.file_type().map_err(crate::util::io_at(&p, "reading"))?;
-        let contents = if kind.is_dir() {
+        let meta = std::fs::symlink_metadata(&p).map_err(crate::util::io_at(&p, "reading"))?;
+        let kind = meta.file_type();
+        let contents = if kind.is_symlink() {
+            Contents::Link(std::fs::read_link(&p).map_err(crate::util::io_at(&p, "reading"))?)
+        } else if crate::util::is_link_path(&p, &meta) {
+            return Err(Error::new(ErrorCode::Refused, format!("{} is an unsupported link or reparse point", p.display())));
+        } else if kind.is_dir() {
             walk(&p, out)?;
             continue;
-        } else if kind.is_symlink() {
-            Contents::Link(std::fs::read_link(&p).map_err(crate::util::io_at(&p, "reading"))?)
         } else if kind.is_file() {
             Contents::File(crate::hash::sha256_file_io(&p).map_err(crate::util::io_at(&p, "reading"))?.0)
         } else {
