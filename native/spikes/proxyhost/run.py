@@ -1580,32 +1580,39 @@ def s_native_hosts_realcore():
           f"second host gets a note naming the first: {beta.get('notes')}")
     check(g, any("Alpha Host (host-alpha) hosts greeneye mods this start" in l for l in log), "kiln.log announces winning host")
 
-    # Case 2: winning boot host fails to load (DllMain returns FALSE) -> failed state/greeneye.json + log line
-    h, lib2, profile2 = realcore_game("native-hosts-failed")
-    empty_profile(profile2)
-    d = os.path.join(lib2, "native", "broken-host")
-    os.makedirs(d, exist_ok=True)
-    shutil.copy(os.path.join(PH, "failing.dll"), os.path.join(d, "broken-host.dll"))
-    json.dump({"id": "broken-host", "name": "Broken Host", "version": "1.0.0", "dlls": ["broken-host.dll"],
-               "phase": "boot", "side": "both", "hosts": ["greeneye"]},
-              open(os.path.join(d, "native.json"), "w"))
-    profile2["mods"]["native"].append({"id": "broken-host", "path": winpath(d)})
-    gmod_dir = os.path.join(lib2, "greeneye", "gmod")
-    os.makedirs(gmod_dir, exist_ok=True)
-    profile2["mods"]["greeneye"] = [{"id": "gmod", "path": winpath(gmod_dir)}]
-    json.dump(profile2, open(os.path.join(h.kiln, "profile.json"), "w"))
-    h.run()
-    print(f"[native hosts failed real core] rc {h.rc}")
-    n2, ge2, log2 = state(h, "native.json"), state(h, "greeneye.json"), kiln_log(h)
-    bm = {m["id"]: m for m in n2.get("mods", [])}.get("broken-host", {})
-    check(h, bm.get("state") == "failed", f"broken host failed: {bm.get('state')}")
-    check(h, any("greeneye: Broken Host was to host them and failed:" in l for l in log2), "kiln.log names failed host")
-    check(h, ge2.get("status") == "failed" and ge2.get("hostFailed") is True and ge2.get("plugin") == "broken-host" and
-          ge2.get("hostedBy") == {"id": "broken-host", "name": "Broken Host"} and
-          "Broken Host was to host them and failed:" in ge2.get("reason", ""),
-          f"greeneye.json records failed host: {ge2}")
-    gmods = [m for m in ge2.get("mods", []) if m.get("id") == "gmod"]
-    check(h, len(gmods) == 1 and gmods[0].get("status") == "failed", f"profile greeneye mod marked failed: {gmods}")
+    # Case 2: the winning host fails to load (DllMain returns FALSE), in phase boot and in phase early (there it is told
+    # only once every plugin had its turn) -> failed state/greeneye.json + one log line. A file of the start before is
+    # not this start's answer.
+    for phase in ("boot", "early"):
+        h, lib2, profile2 = realcore_game("native-hosts-failed-" + phase)
+        empty_profile(profile2)
+        d = os.path.join(lib2, "native", "broken-host")
+        os.makedirs(d, exist_ok=True)
+        shutil.copy(os.path.join(PH, "failing.dll"), os.path.join(d, "broken-host.dll"))
+        json.dump({"id": "broken-host", "name": "Broken Host", "version": "1.0.0", "dlls": ["broken-host.dll"],
+                   "phase": phase, "side": "both", "hosts": ["greeneye"]},
+                  open(os.path.join(d, "native.json"), "w"))
+        profile2["mods"]["native"].append({"id": "broken-host", "path": winpath(d)})
+        gmod_dir = os.path.join(lib2, "greeneye", "gmod")
+        os.makedirs(gmod_dir, exist_ok=True)
+        profile2["mods"]["greeneye"] = [{"id": "gmod", "path": winpath(gmod_dir)}]
+        json.dump(profile2, open(os.path.join(h.kiln, "profile.json"), "w"))
+        h.write("kiln/state/greeneye.json", json.dumps({
+            "format": 1, "plugin": "broken-host", "status": "running", "updatedUnixMs": 1000,
+            "mods": [{"id": "old-mod", "status": "started"}]}))
+        h.run()
+        print(f"[native hosts failed in {phase}, real core] rc {h.rc}")
+        n2, ge2, log2 = state(h, "native.json"), state(h, "greeneye.json"), kiln_log(h)
+        bm = {m["id"]: m for m in n2.get("mods", [])}.get("broken-host", {})
+        check(h, bm.get("state") == "failed", f"broken host failed: {bm.get('state')}")
+        check(h, sum("greeneye: Broken Host was to host them and failed:" in l for l in log2) == 1,
+              "kiln.log names the failed host once")
+        check(h, ge2.get("status") == "failed" and ge2.get("hostFailed") is True and ge2.get("plugin") == "broken-host" and
+              ge2.get("hostedBy") == {"id": "broken-host", "name": "Broken Host"} and
+              "Broken Host was to host them and failed:" in ge2.get("reason", ""),
+              f"greeneye.json records failed host: {ge2}")
+        gmods = [(m.get("id"), m.get("status")) for m in ge2.get("mods", [])]
+        check(h, gmods == [("gmod", "failed")], f"this start's greeneye mod marked failed, none of an earlier start: {gmods}")
     return h
 
 
