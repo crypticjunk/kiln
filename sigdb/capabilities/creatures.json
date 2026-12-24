@@ -182,12 +182,12 @@
         {
           "symbol": "creatures/FindAttackBySequence",
           "mode": "steer",
-          "at": "native/services/creatures/rules.cpp:961"
+          "at": "native/services/creatures/rules.cpp:963"
         },
         {
           "symbol": "creatures/SetCurrentAttack",
           "mode": "steer",
-          "at": "native/services/creatures/rules.cpp:968"
+          "at": "native/services/creatures/rules.cpp:970"
         }
       ],
       "writes": [
@@ -205,15 +205,15 @@
             "creatures/ctx.arsenal",
             "creatures/ctx.dyn"
           ],
-          "at": "native/services/creatures/rules.cpp:950-965"
+          "at": "native/services/creatures/rules.cpp:952-967"
         }
       ],
       "api": [
         "CreatureRules.Attacks"
       ],
       "evidence": [
-        "native/services/creatures/rules.cpp:862-870",
-        "native/services/creatures/rules.cpp:950-965"
+        "native/services/creatures/rules.cpp:864-872",
+        "native/services/creatures/rules.cpp:952-967"
       ],
       "confidence": "checked"
     },
@@ -271,12 +271,12 @@
         {
           "symbol": "creatures/ConstraintEval",
           "mode": "steer",
-          "at": "native/services/creatures/rules.cpp:863"
+          "at": "native/services/creatures/rules.cpp:865"
         },
         {
           "symbol": "creatures/ActionExec",
           "mode": "steer",
-          "at": "native/services/creatures/rules.cpp:864"
+          "at": "native/services/creatures/rules.cpp:866"
         }
       ],
       "writes": [
@@ -290,14 +290,14 @@
             "creatures/ctx.dyn",
             "creatures/ctx.program"
           ],
-          "at": "native/services/creatures/rules.cpp:861-865"
+          "at": "native/services/creatures/rules.cpp:863-867"
         }
       ],
       "api": [
         "CreatureRules"
       ],
       "evidence": [
-        "native/services/creatures/rules.cpp:857-868"
+        "native/services/creatures/rules.cpp:859-870"
       ],
       "confidence": "guess",
       "note": "hook install sites are later in rules.cpp; the rules decide answers (steer)"
@@ -550,7 +550,7 @@
         "Villager.WalkTo"
       ],
       "evidence": [
-        "managed/services/Kiln.Creatures/VillagerFights.cs:829-851",
+        "managed/services/Kiln.Creatures/VillagerFights.cs:831-853",
         "managed/services/Kiln.Creatures/VillagerWalks.cs:419-423",
         "managed/services/Kiln.Creatures/VillagerWalks.cs:561-599",
         "managed/services/Kiln.Creatures/VillagerWalkDriver.cs:62-80"
