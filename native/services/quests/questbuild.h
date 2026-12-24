@@ -72,8 +72,8 @@ struct Layout {
     uint32_t obj_per_flag = 0, obj_xp = 0, obj_skill_points = 0;
     uint8_t kt_bool = 0, kt_counter = 0, kt_flags = 0;  // keen::KnowledgeType
     // keen::JournalRegistryResource, JournalQuestResource : JournalCollectionResource, JournalEntryResource, QuestRewardResource
-    uint32_t journal_size = 0, journal_quests = 0;
-    uint32_t quest_size = 0, quest_entry_id = 0, quest_lore = 0, quest_name = 0, quest_document = 0, quest_priority = 0,
+    uint32_t journal_size = 0, journal_quests = 0, journal_collections = 0;
+    uint32_t collection_size = 0, quest_size = 0, quest_entry_id = 0, quest_lore = 0, quest_name = 0, quest_document = 0, quest_priority = 0,
              quest_tutorial = 0, quest_entries = 0, quest_source = 0, quest_type = 0, quest_main = 0, quest_all_players = 0,
              quest_rewards = 0;
     uint32_t step_size = 0, step_entry_id = 0, step_name = 0, step_text = 0, step_marker = 0, step_visible = 0, step_done = 0,
@@ -132,6 +132,7 @@ constexpr uint32_t kTypeJournal = 0x60b5ed8au;     // keen::JournalRegistryResou
 constexpr uint32_t kTypeNpcs = 0x43ae2af5u;        // keen::NpcCollection
 constexpr uint32_t kTypeTemplate = 0x39768775u;    // keen::ecs::TemplateResource
 constexpr uint32_t kTypeItemKnowledge = 0xca6d44a7u;  // keen::ItemKnowledgeResource
+constexpr uint32_t kTypeUiBundle = 0xfef918b8u;       // keen::FbUiBundle (client only; empty 1-byte struct on dedicated server)
 constexpr uint32_t kCompNpcDialog = 0xa9ad90e6u;   // keen::ecs::NpcDialog
 constexpr uint32_t kCompActiveNpc = 0x1a8b5909u;   // keen::ecs::ActiveNpcState
 constexpr uint32_t kCompLocaTag = 0x59dc15fdu;     // keen::ecs::LocaTagComponent
@@ -226,7 +227,49 @@ struct JournalQuestDef {
     uint8_t source = 0, type = 2, main = 0, unlock_all = 0;
     std::vector<JournalStepDef> steps;
 };
+// A tutorial or lore collection in JournalRegistryResource.collections (keen::JournalCollectionResource; docs/re/quests.md).
+struct JournalCollectionDef {
+    uint32_t entry_id = 0, name = 0;
+    uint32_t lore_category = 0;
+    uint32_t document = 0;     // referencedDocumentName
+    uint32_t priority = 50;    // sorted descending in the journal (higher appears first, client 27410447 0xb0f8f0)
+    uint8_t is_tutorial = 1;   // 1 = Tutorials tab, 0 = Lore tab
+    std::vector<JournalStepDef> entries;
+};
 bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQuestDef>& quests, Bytes* out, std::string* err);
+bool rebuild_journal(const uint8_t* res, size_t len, const std::vector<JournalQuestDef>& quests,
+                     const std::vector<JournalCollectionDef>& collections, Bytes* out, std::string* err);
+
+// ---- FbUiBundle.loreCategories (client only; docs/re/quests.md) ----------------------------------------------------
+// Resolved separately from Layout above because dedicated servers ship an empty 1-byte keen::FbUiBundle with no fields
+// and no resource. On a client, custom lore categories must appear in FbUiBundle.loreCategories so the Lore Categories
+// grid buckets their collections under a tile (client 27410447 0xd77a00, dynamically grows past 20 at 0x86e180).
+struct UiBundleLayout {
+    bool ok = false;
+    std::string why;
+    uint32_t blob_count = 0;
+    uint32_t bundle_size = 0;
+    uint32_t lore_categories = 0;
+    uint32_t category_size = 0, category_name = 0, category_art = 0;
+    uint32_t art_size = 0, art_pivot = 0, art_scale = 0, art_texture = 0;
+};
+bool resolve_ui_bundle_layout(const LayoutSource& src, UiBundleLayout* out);
+void set_ui_bundle_layout(const UiBundleLayout& layout);
+bool ui_bundle_layout_set();
+const UiBundleLayout& ui_bundle_layout();
+
+struct UiLoreCategoryDef {
+    Guid name_guid;            // categoryName UiLocaTagReference (FNV-1a-32 = JournalCollectionResource.loreCategory)
+    bool has_art = false;      // true: write pivot/scale/texture below; false: clone artConfig from copy_art_tag or first vanilla tile
+    Guid art_texture;          // FbUiTileArtConfig.texture (UiTexture 16-byte GUID)
+    float pivot_x = 0.5f, pivot_y = 0.5f;
+    float scale_tweak = 1.0f;
+    uint32_t copy_art_tag = 0; // optional existing category LocaTagId to clone artConfig from
+};
+// Appends new lore categories to FbUiBundle.loreCategories, skipping any whose FNV-1a-32 tag is already present.
+// When nothing is added, leaves `out` empty and sets *added = 0.
+bool rebuild_ui_bundle(const uint8_t* res, size_t len, const std::vector<UiLoreCategoryDef>& cats, Bytes* out, size_t* added,
+                       std::string* err);
 
 // ---- NpcCollection -------------------------------------------------------------------------------------------------
 // The game keeps the roster's unlock states in one u64, a bit per entry, and both its evaluator and its query take an

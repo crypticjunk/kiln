@@ -200,6 +200,57 @@ class BlockInput(unittest.TestCase):
             self.assertTrue(any('native dialogue "other:talk"' in error and "not supported" in error and "npc.json" in error for error in summary["errors"]), summary)
             self.assertFalse(summary["any"])
 
+    def test_guides_compile_with_stable_ids_texts_and_unlock_knowledge(self):
+        with tempfile.TemporaryDirectory(prefix="block-guides-", dir=OUT) as td:
+            work = Path(td)
+            mod = work / "guide_mod"
+            (mod / "quests").mkdir(parents=True)
+            (mod / "kiln.mod.json").write_text('{"id":"guide_mod"}')
+            (mod / "quests/guides.json").write_text(json.dumps({
+                "format": 1,
+                "guides": {
+                    "basics": {
+                        "title": {"en": "Basics", "de": "Grundlagen"},
+                        "kind": "tutorial",
+                        "priority": 100,
+                        "unlock": "start",
+                        "pages": [
+                            {"id": "p1", "title": {"en": "Start", "de": "Anfang"}, "text": {"en": "Hello", "de": "Hallo"}, "itemIcon": "0x00112233"},
+                            {"id": "p2", "text": "Second page"},
+                        ],
+                    },
+                    "secrets": {
+                        "title": "Secrets",
+                        "kind": "lore",
+                        "category": {"id": "archive", "title": {"en": "Archive", "de": "Archiv"}},
+                        "unlock": "code",
+                        "pages": [
+                            {"id": "note1", "title": "Note 1", "text": "Found it."},
+                            {"id": "note2", "title": "Note 2", "text": "Hidden.", "unlock": "code"},
+                        ],
+                    },
+                },
+            }))
+            out = work / "out"
+            subprocess.run([str(self.exe), "--out", str(out), "--mod", str(mod)], capture_output=True, text=True)
+            s = json.loads((out / "summary.json").read_text())
+            m = s["manifest"]["mods"][0]
+            self.assertTrue(m["ok"], s)
+            self.assertEqual(len(m["guides"]), 2)
+            by_id = {g["id"]: g for g in m["guides"]}
+            self.assertEqual(by_id["basics"]["kind"], "tutorial")
+            self.assertEqual(by_id["basics"]["unlock"], "start")
+            self.assertEqual(by_id["basics"]["unlockId"], "0x00000000")
+            self.assertEqual(by_id["secrets"]["kind"], "lore")
+            self.assertEqual(by_id["secrets"]["unlock"], "code")
+            self.assertNotEqual(by_id["secrets"]["categoryId"], "0x00000000")
+            self.assertIn("g.secrets.unlock", m["knowledge"])
+            self.assertIn("g.secrets.note2.unlock", m["knowledge"])
+            self.assertEqual(by_id["secrets"]["unlockId"], m["knowledge"]["g.secrets.unlock"])
+            self.assertEqual(by_id["secrets"]["pages"][1]["unlockId"], m["knowledge"]["g.secrets.note2.unlock"])
+            texts = {json.loads(v).get("de") for v in s["texts"].values() if isinstance(json.loads(v), dict)}
+            self.assertTrue({"Grundlagen", "Anfang", "Hallo", "Archiv"} <= texts, texts)
+
 
 @unittest.skipUnless(GAME is not None and ((GAME / "enshrouded.kfc").exists() or list(GAME.glob("*.kfc"))),
                      "no client folder copy: set KILN_TEST_GAME")
