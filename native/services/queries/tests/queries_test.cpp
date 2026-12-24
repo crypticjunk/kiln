@@ -1337,11 +1337,11 @@ static void test_path_params() {
     r.horizontal_space = 0.75;  // rounded up to whole half metres
     CHECK(path_params(r, &p) && p.fallback && p.hspace == 2);
     CHECK(sizeof(KilnQueryPathRequest) == 80 && sizeof(KilnQueryPathAdmission) == 40 && sizeof(KilnQueryPathUpdate) == 88 && sizeof(KilnQueryPathPoint) == 32 &&
-          sizeof(KilnQueriesApi) == 224 && offsetof(KilnQueriesApi, placement_origins_by) == 176 && offsetof(KilnQueriesApi, placement_volume_by) == 184 &&
+          sizeof(KilnQueriesApi) == 232 && offsetof(KilnQueriesApi, placement_origins_by) == 176 && offsetof(KilnQueriesApi, placement_volume_by) == 184 &&
           offsetof(KilnQueriesApi, coverage) == 192 && offsetof(KilnQueriesApi, water_lakes) == 200 && offsetof(KilnQueriesApi, water_lake_set) == 208 &&
-          offsetof(KilnQueriesApi, ray_usage) == 216);
+          offsetof(KilnQueriesApi, ray_usage) == 216 && offsetof(KilnQueriesApi, colliders_by) == 224);
     CHECK(kTable.coverage == &t_coverage && kTable.water_lakes == &kq::t_water_lakes && kTable.water_lake_set == &kq::t_water_lake_set &&
-          kTable.ray_usage == &t_ray_usage && kTable.header.size == sizeof(KilnQueriesApi));
+          kTable.ray_usage == &t_ray_usage && kTable.colliders_by == &t_colliders_by && kTable.header.size == sizeof(KilnQueriesApi));
     CHECK(sizeof(KilnQueryRayUse) == 32 && sizeof(KilnQueryRayUsage) == 64);
     CHECK(sizeof(KilnQueryWaterLake) == 88 && sizeof(KilnQueryWaterLakesResult) == 40 &&
           sizeof(KilnQueryWaterLakeSetRequest) == 24 && sizeof(KilnQueryWaterLakeSetResult) == 120);
@@ -2435,7 +2435,9 @@ static void test_colliders_by() {
     req.center = {0, 0, 0};
     req.half_extents = {300, 1, 1};
     KilnEntity ids[8]{};
-    KilnQueryEntityResult out{sizeof out};
+    auto reset = [](KilnQueryEntityResult& r) { r = {}; r.size = sizeof r; };
+    KilnQueryEntityResult out{};
+    reset(out);
 
     // Bounds & validation
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_INVALID_ARGUMENT);
@@ -2447,40 +2449,40 @@ static void test_colliders_by() {
     req.shape = KILN_QUERY_SHAPE_BOX;
     req.half_extents = {10, 10, 10};
     req.exclude = 0;
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
     CHECK(out.total == 3 && out.written == 3 && ids[0] == 20 && ids[1] == 10 && ids[2] == 30);
 
     // Sphere filters corner hit (30 at 12.73 m) while keeping 20 and 10 nearest first
     req.shape = KILN_QUERY_SHAPE_SPHERE;
     req.radius = 10;
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
     CHECK(out.total == 2 && out.written == 2 && ids[0] == 20 && ids[1] == 10);
 
     // Exclude skips entity 20
     req.exclude = 20;
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
     CHECK(out.total == 1 && out.written == 1 && ids[0] == 10);
 
     // Truncation reports total > written
     req.exclude = 0;
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 1, &out) == KILN_OK && out.ok == 1);
     CHECK(out.total == 2 && out.written == 1 && ids[0] == 20);
 
     // Inside-program guard refuses with KILN_ERR_WRONG_THREAD + InsideProgram
     service_world.in_program = [] { return world_in_program; };
     world_in_program = 1;
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_WRONG_THREAD);
     CHECK(std::string(out.reason.ptr, out.reason.len) == "InsideProgram");
     world_in_program = 0;
 
     // Unavailable propagates KILN_ERR_UNAVAILABLE
     collider_collect_result = {false, true, false, "ColliderQueryUnavailable", {}};
-    out = {sizeof out};
+    reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_UNAVAILABLE);
     collider_collect_result = {true, false, true, nullptr, {}};
 }

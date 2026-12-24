@@ -126,7 +126,8 @@ public static unsafe partial class Queries
         if (!RayRules.Finite(center)) throw new ArgumentException($"{api}: centre {center} is not finite", nameof(center));
         if (max is < 1 or > MaxEntities) throw new ArgumentException($"{api}: max {max} is not 1 to {MaxEntities}", nameof(max));
         QueriesCaps.Require(QueriesCaps.ColliderVolume);
-        var table = QueriesNative.Colliders ?? throw QueriesCaps.Off(QueriesCaps.ColliderVolume);
+        var table = QueriesNative.Colliders;
+        if (table == null) throw QueriesCaps.Off(QueriesCaps.ColliderVolume);
         request.Size = (uint)sizeof(QueriesNative.EntityRequest);
         var result = new QueriesNative.EntityResult { Size = (uint)sizeof(QueriesNative.EntityResult) };
         var ids = new uint[max];
