@@ -3,9 +3,10 @@
 // hooks or reads: the client-owned kind localRender, schema/registry/localRender.json; DESIGN 8.1 G15)
 // kiln.render model colours (kiln_render.h model_colors_*, 0.2.0-dev.33.28):
 //   1. model_colors_set keeps each owner's wish (model_colors_core.h Book). The first one installs what follows.
-//   2. A stage after the client world's dynamic_render_model (world thread, which holds the RenderScene) works out what
-//      every wanted entity shows this step, finds the instance its own ModelComponent.modelHandle names, puts the
-//      colours in the table and marks the instance to be packed again when they changed.
+//   2. Stages on the client world's programs that run over a body (world thread, which holds the RenderScene: after
+//      dynamic_render_model and move_model, before pose_model_2) work out what every wanted entity shows this step, find
+//      the instance its own ModelComponent.modelHandle names, put the colours in the table and mark the instance to be
+//      packed again when they changed.
 //   3. The upload tap (mesh_glow.cpp, one hook for both) multiplies the tint and the emissive factor in the packed
 //      instance record on the stack. The renderer's own instance is not written: take the entry away, mark the
 //      instance, and it is packed as the game has it.
@@ -13,6 +14,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -54,10 +56,25 @@ std::atomic<const KilnWorldApi*> g_world{nullptr};
 bool g_types_ready = false;
 std::atomic<uint32_t> g_model_at{0};
 
-KilnHandle g_wrap_dyn = 0;
-std::atomic<bool> g_staged{false};
-std::atomic<int32_t> g_dyn_scene{-1}, g_dyn_model{-1};
-uint32_t g_wrap_tries = 0;
+// The programs a coloured body is met in. dynamic_render_model draws in every step only what has one of five components
+// (a highlight, a transparency, a state the client toggles...). A creature without any is drawn once, by
+// static_render_model, and met again only by the two that run over it every step, as creature models are
+// (docs/re/models.md section 10). One in more than one program costs a look-up more.
+struct Stage {
+    const char* program;
+    int32_t when;
+    int32_t priority;  // move and pose: after a chosen model's stage (priority 0) swapped the body in the same step
+    int32_t list;      // where the program's iterator holds the ModelComponent
+    // client world thread, as are the stages themselves
+    int32_t component = -1, scene = -1;
+    KilnHandle wrap = 0;
+    const char* problem = nullptr;  // why it will never be in
+    uint32_t tries = 0;
+};
+Stage g_stages[3] = {{"dynamic_render_model", KILN_WRAP_AFTER, 0, KILN_GAME_LIST_WRITE},
+                     {"move_model", KILN_WRAP_AFTER, 1, KILN_GAME_LIST_READ},
+                     {"pose_model_2", KILN_WRAP_BEFORE, -1, KILN_GAME_LIST_READ}};
+std::atomic<bool> g_staged{false};  // the drawing program's is in: without it the service is off
 
 Table g_table;
 std::atomic<uintptr_t> g_renderer{0};  // the renderer g_table's indices are for
@@ -107,10 +124,12 @@ void fail(const std::string& why) {
     }
     g_table.clear();
     g_staged.store(false, std::memory_order_release);
-    if (g_wrap_dyn) {
-        if (const KilnWorldApi* w = world()) w->game_program_unwrap(g_wrap_dyn);
+    for (Stage& s : g_stages) {
+        if (s.wrap) {
+            if (const KilnWorldApi* w = world()) w->game_program_unwrap(s.wrap);
+        }
+        s.wrap = 0;
     }
-    g_wrap_dyn = 0;
     logf(KILN_LOG_WARN, "render: model colours are off: %s", why.c_str());
     report_cap(false, why);
 }
@@ -146,22 +165,30 @@ bool call_instance(uintptr_t renderer, uint32_t handle, void** out) {
     return true;
 }
 
-// ---- the marking stage ----
-struct Slice {
+// ---- the marking stages ----
+// kiln-game-value: not a game value: what one slice may cost (kiln.world drops a stage past 1 ms ten times in a row)
+constexpr auto kSliceTime = std::chrono::microseconds(400);
+
+struct Pass {
     KilnGameSlice* slice;
+    const Stage* stage;
     const KilnWorldApi* world;
-    uintptr_t renderer;
+    uint32_t left;  // coloured entities of this slice not met yet
+    std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+    uintptr_t renderer = 0;
 };
 
 void mark(uintptr_t renderer, uint32_t handle) { g_marks.emplace_back(renderer, handle); }
 
-uint32_t KILN_CALL dyn_one(uint64_t* iter, uint32_t, KilnEntity e, void* user) {
-    auto& c = *static_cast<Slice*>(user);
+uint32_t KILN_CALL stage_one(uint64_t* iter, uint32_t, KilnEntity e, void* user) {
+    auto& c = *static_cast<Pass*>(user);
+    const auto want = g_now.find(e);
+    if (want == g_now.end()) return 0;
+    if (std::chrono::steady_clock::now() - c.began > kSliceTime) return 1;  // its next program, or the next step
     uint32_t size = 0;
     uint8_t writable = 0;
     if (!c.renderer) {
-        const void* scene = c.world->game_slice_slot(c.slice, iter, KILN_GAME_LIST_SYS_WRITE,
-                                                     g_dyn_scene.load(std::memory_order_relaxed), &size, &writable);
+        const void* scene = c.world->game_slice_slot(c.slice, iter, KILN_GAME_LIST_SYS_WRITE, c.stage->scene, &size, &writable);
         if (!scene) return 1;
         uintptr_t r = 0;
         if (!seh_read_ptr(reinterpret_cast<uintptr_t>(scene) + static_cast<uintptr_t>(g_renderer_off), &r)) {
@@ -172,17 +199,15 @@ uint32_t KILN_CALL dyn_one(uint64_t* iter, uint32_t, KilnEntity e, void* user) {
         c.renderer = r;
         g_renderer.store(r, std::memory_order_release);
     }
-    if (g_now.empty()) return 1;
-    const auto want = g_now.find(e);
-    if (want == g_now.end()) return 0;
-    const auto* model = static_cast<const uint8_t*>(c.world->game_slice_slot(
-        c.slice, iter, KILN_GAME_LIST_WRITE, g_dyn_model.load(std::memory_order_relaxed), &size, &writable));
+    const auto* model = static_cast<const uint8_t*>(
+        c.world->game_slice_slot(c.slice, iter, c.stage->list, c.stage->component, &size, &writable));
     const uint32_t at = g_model_at.load(std::memory_order_relaxed);
-    if (!model || at + 4 > size) return 0;
-    uint32_t handle = 0;
-    std::memcpy(&handle, model + at, 4);
-    g_drawn.observe(e, c.renderer, handle == ~0u ? 0u : handle, want->second, mark);
-    return 0;
+    if (model && at + 4 <= size) {
+        uint32_t handle = 0;
+        std::memcpy(&handle, model + at, 4);
+        g_drawn.observe(e, c.renderer, handle == ~0u ? 0u : handle, want->second, mark);
+    }
+    return --c.left == 0;
 }
 
 // After the table holds the new colours: the renderer packs what changed again, and the tap sees it.
@@ -202,11 +227,12 @@ void send_marks() {
     g_marks.clear();
 }
 
-void KILN_CALL stage_dyn(KilnGameSlice* slice, void*) {
-    if (!slice || slice->world_kind != KILN_WORLD_CLIENT || !slice->count || !slice->thread_is_world ||
+void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
+    if (!slice || slice->world_kind != KILN_WORLD_CLIENT || !slice->count || !slice->entity_ids ||
         g_phase.load(std::memory_order_acquire) != kActive)
         return;
     if (g_targets.load(std::memory_order_acquire) == 0 && g_applied.load(std::memory_order_relaxed) == 0) return;
+    if (!slice->thread_is_world) return;
     const KilnWorldApi* w = g_world.load(std::memory_order_acquire);
     // A new world's stage can run before its first Pre, which is what drops the old world's entries (mesh_glow.cpp).
     const uint64_t session = w->game_world_session(KILN_WORLD_CLIENT);
@@ -237,9 +263,16 @@ void KILN_CALL stage_dyn(KilnGameSlice* slice, void*) {
         }
         g_drawn.keep([](KilnEntity e) { return g_now.count(e) != 0; }, mark);
     }
+    // most slices hold no coloured entity: the ids are looked at before the program's iterator is set up
+    uint32_t mine = 0;
     if (!g_now.empty()) {
-        Slice c{slice, w, 0};
-        w->game_slice_iterate(slice, &dyn_one, &c);
+        const auto* ids = reinterpret_cast<const uint8_t*>(slice->entity_ids);
+        for (uint32_t i = 0; i < slice->count; ++i)
+            mine += g_now.count(*reinterpret_cast<const uint32_t*>(ids + size_t{i} * slice->entity_stride)) ? 1u : 0u;
+    }
+    if (mine) {
+        Pass c{slice, static_cast<const Stage*>(user), w, mine};
+        w->game_slice_iterate(slice, &stage_one, &c);
     }
     send_marks();
 }
@@ -274,41 +307,58 @@ int32_t slot_of(int32_t program, int32_t list, const char* name) {
     return -1;
 }
 
-bool ensure_stage() {
-    if (g_staged.load(std::memory_order_acquire)) return true;
+// Each program's stage, once the client world's program table has it. True once dynamic_render_model's is in; the other
+// two come as their programs do, and one that can't keeps its reason.
+bool ensure_stages() {
     const KilnWorldApi* w = world();
-    const int32_t p = w->game_program_find(KILN_WORLD_CLIENT, ks("dynamic_render_model"));
-    if (p < 0) return false;  // the client world's directory is not read yet
-    const int32_t scene = slot_of(p, KILN_GAME_LIST_SYS_WRITE, "RenderScene");
-    const int32_t model = slot_of(p, KILN_GAME_LIST_WRITE, "ModelComponent");
-    if (scene < 0 || model < 0) {
-        fail("dynamic_render_model no longer exposes RenderScene or ModelComponent on this build");
+    for (Stage& s : g_stages) {
+        if (s.wrap || s.problem) continue;
+        const int32_t p = w->game_program_find(KILN_WORLD_CLIENT, ks(s.program));
+        if (p < 0) continue;  // the client world's directory is not read yet
+        s.scene = slot_of(p, KILN_GAME_LIST_SYS_WRITE, "RenderScene");
+        s.component = slot_of(p, s.list, "ModelComponent");
+        if (s.scene < 0 || s.component < 0) {
+            s.problem = "it no longer has RenderScene or ModelComponent on this build";
+        } else {
+            const KilnResult rc =
+                w->game_program_wrap(g_owner, KILN_WORLD_CLIENT, p, s.when, s.priority, &on_stage, &s, &s.wrap);
+            if (rc == KILN_ERR_UNAVAILABLE) {
+                s.problem = "kiln.world cannot wrap client programs here (systems.wraps.client off)";
+            } else if (rc != KILN_OK) {
+                s.wrap = 0;
+                if (++s.tries >= 5) s.problem = "kiln.world refused the wrap";
+            }
+        }
+        if (s.problem) logf(KILN_LOG_WARN, "render: model colours: nothing on %s: %s", s.program, s.problem);
+    }
+    if (g_stages[0].problem) {
+        fail(std::string(g_stages[0].program) + ": " + g_stages[0].problem);
         return false;
     }
-    g_dyn_scene.store(scene, std::memory_order_release);
-    g_dyn_model.store(model, std::memory_order_release);
-    const KilnResult rc = w->game_program_wrap(g_owner, KILN_WORLD_CLIENT, p, KILN_WRAP_AFTER, 0, &stage_dyn, nullptr, &g_wrap_dyn);
-    if (rc == KILN_ERR_UNAVAILABLE) {
-        fail("kiln.world cannot wrap client programs here (systems.wraps.client off)");
-        return false;
-    }
-    if (rc != KILN_OK) {
-        if (++g_wrap_tries >= 5) fail("kiln.world refused the wrap on dynamic_render_model (" + std::to_string(rc) + ")");
-        return false;
-    }
-    g_wrap_tries = 0;
+    if (!g_stages[0].wrap) return false;
     g_staged.store(true, std::memory_order_release);
     return true;
 }
 
-void check_wrap() {
+void check_wraps() {
     const KilnWorldApi* w = world();
-    if (!g_wrap_dyn || !w) return;
-    KilnGameWrapInfo info{};
-    info.size = sizeof info;
-    if (w->game_wrap_info(g_wrap_dyn, &info) != KILN_OK) return;
-    if (info.state == KILN_WRAP_REFUSED || info.state == KILN_WRAP_REMOVED || info.disabled != KILN_WRAP_OK)
-        fail(std::string("the stage on dynamic_render_model stopped: ") + (info.detail[0] ? info.detail : "refused or disabled"));
+    if (!w) return;
+    for (Stage& s : g_stages) {
+        if (!s.wrap) continue;
+        KilnGameWrapInfo info{};
+        info.size = sizeof info;
+        if (w->game_wrap_info(s.wrap, &info) != KILN_OK) continue;
+        if (info.state != KILN_WRAP_REFUSED && info.state != KILN_WRAP_REMOVED && info.disabled == KILN_WRAP_OK) continue;
+        const std::string why = info.detail[0] ? info.detail : "refused or disabled";
+        if (&s == &g_stages[0]) {
+            fail(std::string("the stage on dynamic_render_model stopped: ") + why);
+            return;
+        }
+        logf(KILN_LOG_WARN, "render: model colours: the stage on %s stopped: %s", s.program, why.c_str());
+        w->game_program_unwrap(s.wrap);
+        s.wrap = 0;
+        s.problem = "it was stopped (refused or disabled)";
+    }
 }
 
 void KILN_CALL on_client_pre(const KilnTickInfo* tick, void*) {
@@ -338,12 +388,12 @@ void KILN_CALL on_client_pre(const KilnTickInfo* tick, void*) {
         if (!why.empty()) fail(why);
         return;
     }
-    if (!ensure_stage()) return;
+    if (!ensure_stages()) return;
     if (phase == kIdle) {
         g_phase.store(kActive, std::memory_order_release);
         logf(KILN_LOG_INFO, "render: model colour hooks active");
     }
-    if (++g_pre_count % 30 == 0) check_wrap();
+    if (++g_pre_count % 30 == 0) check_wraps();
 }
 
 bool compute_available(std::string* why) {
