@@ -768,7 +768,7 @@ public static class RideSeats
 
     // Under Kiln's own name, which kiln.world declares CurrentTransform for (no mod has to): the rider's own mod may be gone.
     // A write of World.SetTransformScale's kind, but not one of a mod's: nothing keeps it beside the save.
-    private static Task<string?> WriteSize(EntityId rider, Vector3 size) => AsKiln(() =>
+    private static unsafe Task<string?> WriteSize(EntityId rider, Vector3 size) => AsKiln(() =>
     {
         try
         {
