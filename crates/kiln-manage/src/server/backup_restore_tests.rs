@@ -922,6 +922,16 @@ impl Server {
         self.kept().iter().for_each(|k| walk(k, &mut out));
         out
     }
+
+    /// The server's exe runs without Kiln until `hours` from now and saves.
+    fn played(&self, hours: u64) {
+        self.put(SAVE, b"played since");
+        self.put(WORLD, b"records of what was played since");
+        for file in [SAVE, WORLD] {
+            std::fs::File::options().write(true).open(self.dir.join(file)).unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
+        }
+    }
 }
 
 /// The world is moved out of its place before the backup's is moved in: a power cut in between, and the next start made a
@@ -1164,16 +1174,6 @@ fn a_restore_that_cannot_be_taken_back_refuses_the_start() {
     assert_eq!(s.everything(), today);
 }
 
-impl Server {
-    /// The server's exe runs without Kiln until `hours` from now and saves.
-    fn played(&self, hours: u64) {
-        self.put(SAVE, b"played since");
-        self.put(WORLD, b"records of what was played since");
-        std::fs::File::options().write(true).open(self.dir.join(SAVE)).unwrap()
-            .set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
-    }
-}
-
 /// After the cut a host starts the server's exe without Kiln and weeks are played, whatever world was there by then. The
 /// next start through Kiln swaps none of it for the older world: it says where that one is, and one restore brings it back.
 #[test]
@@ -1288,27 +1288,42 @@ fn a_world_changed_after_cut_stays_despite_clocks_short_play_or_old_archive_mtim
     }
 }
 
-/// Cut after moving `kiln/data/worlds` aside and before moving `savegame` aside, then played briefly: both live
-/// `savegame` and live `kiln/data/worlds` stay together instead of putting old `worlds` beside new `savegame`.
+/// Kiln's records were put aside and the save was not when the power went: the save in its place is the server's own, so
+/// those records are its. Played on without Kiln, with Kiln for a moment, or with Kiln for two hours, which made records
+/// anew: only then the new ones stay, and the older are on the Backups list.
 #[test]
-fn a_cut_between_worlds_and_savegame_keeps_the_played_pair_together() {
-    let s = Server::new();
-    let name = s.backup();
-    s.play_on();
-    let split = (1..30).any(|at| {
-        cut(at, || s.restore(&name).0.unwrap()) && ((!s.dir.join(WORLD).exists() && s.dir.join(SAVE).exists()) || {
-            s.start().unwrap();
-            false
-        })
-    });
-    assert!(split, "never cut between moving worlds aside and moving savegame aside");
-    s.put(SAVE, b"world T1");
-    s.put(WORLD, b"records T1");
-    let said = s.start().unwrap().expect("nothing was said");
-    assert!(said.contains("stays as it is now"), "{said}");
-    assert_eq!(s.get(SAVE), b"world T1");
-    assert_eq!(s.get(WORLD), b"records T1");
-    assert!(s.put_aside().contains(&b"records of today".to_vec()));
+fn a_cut_between_the_records_and_the_save_gives_the_played_world_its_records_back() {
+    for (case, since) in [("without Kiln", None), ("a moment", Some(5)), ("two hours", Some(2 * 3600))] {
+        let s = Server::new();
+        s.put(REGIONS, b"regions of the backup");
+        let name = s.backup();
+        s.play_on();
+        s.put(REGIONS, b"regions of today");
+        // the first step at which every one of them is aside
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap())
+            && ((!s.dir.join(WORLD).exists() && !s.dir.join(REGIONS).exists() && s.dir.join(SAVE).exists()) || {
+                s.start().unwrap();
+                false
+            })), "{case}: never cut between the records and the save");
+        s.put(SAVE, b"played since");
+        if let Some(secs) = since {
+            s.put(WORLD, b"records made anew");
+            std::fs::File::options().write(true).open(s.dir.join(WORLD)).unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(secs)).unwrap();
+        }
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("cut short") && said.contains("the world stays as it is now"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played since", "{case}");
+        assert_eq!(s.get(REGIONS), b"regions of today", "{case}");
+        let anew = case == "two hours";
+        assert_eq!(s.get(WORLD), if anew { b"records made anew".to_vec() } else { b"records of today".to_vec() }, "{case}");
+        assert_eq!(said.contains("Backups page"), anew, "{case}: {said}");
+        let aside = s.put_aside();
+        assert_eq!(aside.contains(&b"records of today".to_vec()), anew, "{case}");
+        assert_eq!(aside.contains(&b"records made anew".to_vec()), case == "a moment", "{case}");
+        assert_eq!(s.replaced().len(), usize::from(since.is_some()), "{case}: {:?}", s.replaced());
+        assert!(!s.start().unwrap().unwrap_or_default().contains("cut short"), "{case}");
+    }
 }
 
 /// A legacy marker without `known_save_files` (e.g. from 0.2.0-dev.33.31) keeps both worlds when `began` is absent or

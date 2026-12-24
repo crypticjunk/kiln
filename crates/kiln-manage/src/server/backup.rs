@@ -932,6 +932,13 @@ fn just_made(server: &Path, save: &Path, aside: &Path) -> bool {
     made.is_ok_and(|made| written(save).is_some_and(|(first, last)| first >= made - 2 && last <= made + PLAYED_S))
 }
 
+/// Whether Kiln wrote the records in `live` for longer than [`PLAYED_S`] after the restore that `began` was cut, or after
+/// it made the folder anew.
+fn played_records(live: &Path, began: Option<i64>) -> bool {
+    let made = live.metadata().and_then(|m| m.created()).ok().map(crate::util::unix);
+    made.max(began).is_none_or(|from| written(live).is_some_and(|(_, last)| last > from + PLAYED_S))
+}
+
 /// Whether `save` holds files written or replaced after the restore began (or cannot be proven unchanged).
 /// Never puts an old world over a newer one: when unsure, returns `true` so the live world stays and what the restore
 /// put aside stays on the Backups list. A new world the game just made ([`just_made`]) is no reason to keep the old one
@@ -1018,8 +1025,9 @@ fn dir_stopped(server: &Path) -> Result<()> {
 /// Takes back a restore of the stopped server in `server` that was cut short (a power cut, a Kiln that was killed) and
 /// says so; None when there was none. What the restore had put aside goes back to its place. What is there now (the
 /// backup's copy, a new world the game made because it found none) moves to a `before-restore-<stamp>` folder of its own
-/// first: nothing is deleted. A world that changed since the cut ([`save_changed_since_cut`]) stays instead, and what the
-/// restore had put aside stays on the Backups list. An error: not everything is back, the marker stays, and the next call
+/// first: nothing is deleted. A world that changed since the cut ([`save_changed_since_cut`]) stays instead: with Kiln's
+/// records of it put back when it had not left its place yet, else what the restore had put aside stays on the Backups
+/// list. An error: not everything is back, the marker stays, and the next call
 /// goes on.
 pub fn settle_restore(server: &Path, backups: &Path, id: &str) -> Result<Option<String>> {
     settle_restore_checked(server, backups, id, &|| dir_stopped(server))
@@ -1095,7 +1103,12 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
     let missing = paths.iter().find(|(at, was, live)| *was && !there(live) && !there(&aside.join(at)));
     // what was there leaves first: with none of it gone the restore had not begun, and all there is now is the server's own
     let begun = paths.iter().any(|(at, was, _)| *was && there(&aside.join(at))) || !paths.iter().any(|(_, was, _)| *was);
-    if (begun || missing.is_some()) && save_changed_since_cut(server, &save, aside, marker) {
+    let played = (begun || missing.is_some()) && save_changed_since_cut(server, &save, aside, marker);
+    // Kiln's records leave before the save: cut in between, the save in its place is the server's own, and the records in
+    // `aside` are that world's, however long it was played since. They go back, and the save stays.
+    let own = !is_link(&save) && !there(&aside.join("savegame"))
+        && paths.iter().any(|(at, was, live)| *was && *live == save && at == Path::new("savegame"));
+    if played && !(own && missing.is_none()) {
         return keep_played(server, marker, aside, &paths);
     }
     if let Some((at, _, live)) = missing {
@@ -1114,8 +1127,14 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
     }
     // the ones that were not there before go first: they are only told apart as long as something is aside
     paths.sort_by_key(|(_, was, _)| *was);
+    let mut newer = false;
     for (at, was, live) in &paths {
         let kept = &aside.join(at);
+        // records Kiln made for the world while it was played: those of a new kind, or of more than its first minutes
+        if played && there(live) && (!was || (there(kept) && played_records(live, marker.began))) {
+            newer |= there(kept);
+            continue;
+        }
         // copies and remains of what is whole under its own name
         for part in [partial(live), partial(kept)] {
             remove_entry(&part).map_err(crate::util::io_at(&part, "removing"))?;
@@ -1135,9 +1154,21 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
     }
     let kept: Vec<PathBuf> = paths.iter().map(|(at, ..)| aside.join(at)).collect();
     forget_restore(server, paths.iter().map(|(.., live)| live.as_path()).chain(kept.iter().map(PathBuf::as_path)))?;
+    if newer {
+        let _ = crate::util::write_json_atomic(&aside.join(REPLACED), marker);
+    }
     remove_empty(aside);
-    let mut said = format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: the \
-        world and Kiln's records are those from before it", marker.backup);
+    let mut said = if played {
+        format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came to the world, which \
+            was played on since: the world stays as it is now, and Kiln's records of it are back", marker.backup)
+    } else {
+        format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: the world and \
+            Kiln's records are those from before it", marker.backup)
+    };
+    if newer {
+        said.push_str(&format!("; some of them were made anew since and stay as they are now, the older ones are {} on the \
+            server's Backups page (in {})", aside.file_name().unwrap_or_default().to_string_lossy(), aside.display()));
+    }
     if let Some(dir) = now {
         let _ = crate::util::write_json_atomic(&dir.join(REPLACED), marker);
         said.push_str(&format!("; what was in their place is kept in {}", dir.display()));
