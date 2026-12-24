@@ -21,6 +21,7 @@ Common options: --game DIR (default Steam's Enshrouded), --exe EXE (read only), 
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -159,7 +160,8 @@ def _recipe_player_states(a, doc):
     out.mkdir(parents=True, exist_ok=True)
     (out / PS.FILE_NAME).write_text(json.dumps(side, indent=1) + "\n")
     bad = rep["errors"] or rep["graph"] == "off" or any(e["status"] == "refused" for e in rep["states"])
-    return 1 if bad else 0
+    # a player's cook (B.LEAVE_OUT) keeps everything else it made: the game judges each player state itself at start, and takes none that is refused
+    return 1 if bad and not os.environ.get(B.LEAVE_OUT) else 0
 
 
 def cmd_recipe(a):
