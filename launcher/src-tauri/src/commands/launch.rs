@@ -575,6 +575,16 @@ pub(crate) fn start_tracked() -> bool {
     STARTS.lock().unwrap_or_else(|e| e.into_inner()).values().any(|t| !t.seen)
 }
 
+/// A start of this launcher is on its way to the game: Play was pressed for a start with mods and Steam has not been
+/// asked yet (its cook, the warning before it), or launch_play is inside it. It takes the game's lock next, so a "Cook
+/// again" waits for it (commands/cook.rs).
+pub(crate) fn start_coming(game_id: &str) -> bool {
+    use kiln_manage::launch::LaunchMode;
+    let coming = STARTS.lock().unwrap_or_else(|e| e.into_inner()).get(game_id)
+        .is_some_and(|t| !t.asked && !t.seen && matches!(t.mode, Some(LaunchMode::Profile | LaunchMode::Once)));
+    coming || PLAYING.lock().unwrap_or_else(|e| e.into_inner()).contains(game_id)
+}
+
 /// Whether the launcher is currently tracking a Vanilla launch for `game_id`.
 pub(crate) fn is_vanilla_start(game_id: &str) -> bool {
     STARTS.lock().unwrap_or_else(|e| e.into_inner()).get(game_id).is_some_and(|t| t.vanilla())
@@ -1333,6 +1343,26 @@ mod guard_tests {
             }
             Ok(()) => false,
         }
+    }
+
+    /// "Cook again" waits for a start with mods from Play to Steam asked: the start takes the game's lock next.
+    #[test]
+    fn a_start_with_mods_is_on_its_way_until_steam_is_asked() {
+        let id = "guard-coming";
+        assert!(!start_coming(id));
+        begin(id, LaunchMode::Profile, now_ms());
+        assert!(start_coming(id), "Play pressed: the cook, the warning before Play");
+        play(id, &|_| {
+            assert!(start_coming(id), "launch_play is inside the start");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!start_coming(id), "Steam was asked: a cook is refused now (cook::AFTER_START), not made to wait");
+        forget(id);
+        // a vanilla start takes no lock: nothing waits for it
+        begin(id, LaunchMode::Vanilla, now_ms());
+        assert!(!start_coming(id));
+        forget(id);
     }
 
     #[test]

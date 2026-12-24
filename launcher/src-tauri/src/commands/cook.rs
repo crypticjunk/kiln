@@ -9,6 +9,7 @@ use super::app::{spawn_task, to_value};
 use crate::state::{blocking, dirs};
 use kiln_manage::Error;
 use kiln_manage::cook::{self, CookJob, CookRun};
+use kiln_manage::cook_turn::{self, Turn};
 use kiln_manage::cooktools::Locate;
 use tauri::{AppHandle, Manager};
 
@@ -27,7 +28,10 @@ pub async fn cook_plan(game_id: String) -> Result<Vec<CookJob>, Error> {
 }
 
 /// Cooks the mods of the game's profile that need it, or with `mod_id` that one mod whatever its record says ("Cook
-/// again"), as one task (result: CookRun, one entry per mod cooked; kiln_manage::cook::cook_due). The active profile
+/// again"), as one task (result: CookRun, one entry per mod cooked; kiln_manage::cook::cook_due). One such cook runs at
+/// a time for a game (kiln_manage::cook_turn): a second one waits, shows the first one's progress, gets its result and
+/// cooks only what it left (a "Cook again" of a mod that was just cooked answers with that). While another program
+/// holds the game's lock it waits too: never `busy`. The active profile
 /// is written again first when it changed since its activation (`activation` in the result), so Play cooks the mods
 /// it then starts. Each due mod is cooked from nothing, every recipe: what made it due may be the game, which a
 /// recipe's own check does not read. The game's lock is held meanwhile: no start of the game, no other cook of it.
@@ -91,6 +95,28 @@ pub async fn cook_run(app: AppHandle, game_id: String, mod_id: Option<String>) -
             }
         };
         let canceled = || p.borrow().canceled();
+        // what this cook says also reaches whoever waits for it
+        let say = |turn: &Turn, active: usize, done: usize, total: usize, failed: usize, job: &CookJob, line: Option<&str>, ended: bool| {
+            turn.said(cook_turn::Step { active, done, total, failed, job: job.clone(), line: line.map(str::to_owned), ended });
+            report(active, done, total, failed, job, line, ended);
+        };
+        let waiting = || p.borrow_mut().report(None, "Waiting for the launcher's other work");
+        // A cook of this game that runs (Play's, "Cook again") is waited for, its progress shown as this one's. "Cook
+        // again" lets a start go first, up to Steam asked: it takes the game's lock next.
+        let start_coming = || super::launch::start_coming(&g.id);
+        let who = if play { cook_turn::For::Start } else { cook_turn::For::Asked { start_coming: &start_coming } };
+        let mut turn = cook_turn::take(&g.path, who, &mut |s| match s {
+            Some(s) => report(s.active, s.done, s.total, s.failed, &s.job, s.line.as_deref(), s.ended),
+            None => waiting(),
+        }, &canceled)?;
+        // "Cook again" of the mod the cook waited for has just cooked: that is the answer
+        if let Some(id) = mod_id.as_deref()
+            && !turn.before().is_empty()
+            && let Some(m) = turn.just_cooked(id, &cook::plan(&g)?)
+        {
+            turn.finish(std::slice::from_ref(&m));
+            return to_value(CookRun { mods: vec![m], activation: None });
+        }
         // Play joins the background cook (and any pre-start ShroudForge pass running after the last cook): it waits
         // for the rest of it, then cooks what that left (kiln_manage::cook_ahead). No background round starts until
         // this task ends.
@@ -101,7 +127,7 @@ pub async fn cook_run(app: AppHandle, game_id: String, mod_id: Option<String>) -
                     let (running, done, total, failed) = a.progress_detail();
                     let active = running.len().max(1);
                     let total = total.max(n).max(done).max(i + 1);
-                    report(active, done, total, failed, job, line, false);
+                    say(&turn, active, done, total, failed, job, line, false);
                 },
                 &mut |ev| {
                     // the pre-pass counts from nothing: the task's bar never goes back for it
@@ -119,25 +145,29 @@ pub async fn cook_run(app: AppHandle, game_id: String, mod_id: Option<String>) -
                 &canceled,
             )
         });
-        let before = joined.as_ref().map_or(&[][..], |j| &j.cooked);
+        if let Some(j) = &joined {
+            turn.joined(&j.cooked);
+        }
+        let before = turn.before().to_vec();
         let waited = before.len();
         let waited_failed = before.iter().filter(|(m, _)| !m.ok).count();
-        let run = cook::cook_due_after_events(&dirs, &g, mod_id.as_deref(), before, &locate,
+        let run = cook_turn::past_busy(&mut || cook::cook_due_after_events(&dirs, &g, mod_id.as_deref(), &before, &locate,
             &mut |ev| match ev {
                 cook::CookProgress::Start { total, active, done, failed, job, .. } => {
-                    report(active, waited + done, waited + total, waited_failed + failed, job, None, false);
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, false);
                 }
                 cook::CookProgress::Line { total, active, done, failed, job, line, .. } => {
-                    report(active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
                 }
                 cook::CookProgress::End { total, active, done, failed, job, .. } => {
-                    report(active, waited + done, waited + total, waited_failed + failed, job, None, true);
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, true);
                 }
-            }, &canceled);
+            }, &canceled), &mut || waiting(), &canceled);
         if play {
             super::launch::track(&g.id, |t| t.cook_done(super::launch::now_ms()));
         }
         let run: CookRun = run?;
+        turn.finish(&run.mods);
         // Play's next step: the game data Mod.OnBoot reads, once per game build (kiln_manage::boot_snapshot; well under a
         // second when it is there), only when an enabled mod of this start asks for the boot phase ("no mod needs the boot
         // snapshot" otherwise: nothing runs). Never an error and never longer than its limit: without it the game starts
@@ -189,7 +219,8 @@ fn boot_snapshot_step(g: &kiln_manage::game::GameInstall, mods: &[String], locat
 /// its rule, the Kiln drop-ins), before `launch_play` writes that profile's file. A task whose result is the
 /// BootSnapshot (`skipped` when no mod of that start needs it). A single start cooks nothing. Refused while the game
 /// runs; `not_found` for an unknown profile. A failed or missing producer is in the result, never the task's error:
-/// the start goes on and kiln.boot says why the game data is unavailable.
+/// the start goes on and kiln.boot says why the game data is unavailable. A cook of the game that runs is waited for
+/// first (kiln_manage::cook_turn): the start that follows takes the game's lock.
 #[tauri::command]
 pub async fn boot_snapshot_run(app: AppHandle, game_id: String, profile_id: String) -> Result<TaskId, Error> {
     let g = blocking({ let id = game_id.clone(); move || crate::state::game(&id) }).await?;
@@ -200,6 +231,10 @@ pub async fn boot_snapshot_run(app: AppHandle, game_id: String, profile_id: Stri
         let mods = kiln_manage::boot_snapshot::boot_mods_once(&dirs, &g, &profile_id)?;
         let locate = Locate::from_process(None, Some(dirs.root.join("cooktools")), python);
         let p = std::cell::RefCell::new(p);
+        drop(cook_turn::take(&g.path, cook_turn::For::Start, &mut |s| match s {
+            Some(s) => p.borrow_mut().report(None, &format!("Cooking {} ({} of {})", s.job.name, (s.done + 1).min(s.total), s.total)),
+            None => p.borrow_mut().report(None, "Waiting for the launcher's other work"),
+        }, &|| p.borrow().canceled())?);
         to_value(boot_snapshot_step(&g, &mods, &locate, &p))
     }))
 }
