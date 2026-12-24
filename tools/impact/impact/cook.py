@@ -98,8 +98,11 @@ def needs_cook(path):
     rep = CP.fs_path(out / "cook-report.json")
     if not rep.exists():
         return True
-    r = json.loads(rep.read_text())
-    if not r.get("ok") or r.get("recipe_sha256") != sha256(p.read_bytes()):
+    try:
+        r = json.loads(rep.read_text())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(r, dict) or not r.get("ok") or r.get("recipe_sha256") != sha256(p.read_bytes()):
         return True
     # a cook on Windows before 0.2.0-dev.33.30 wrote the names with "\\"
     had = {k.replace("\\", "/"): h for k, h in r.get("sources", {}).items()}

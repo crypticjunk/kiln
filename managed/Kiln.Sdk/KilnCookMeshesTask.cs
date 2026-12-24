@@ -24,7 +24,8 @@ public sealed class KilnCookMeshes : Microsoft.Build.Utilities.Task
         var file = Path.Combine(Root, "assets", "assets.json");
         if (!File.Exists(file)) return true;
         try { NameOwnBlobs(file); }
-        catch (Exception e) when (e is JsonException or ArgumentException) { }  // no JSON, or a key twice: packed as it is; the cook and kiln lint say so
+        // no JSON, a key twice, or half a surrogate pair in a string: packed as it is; the cook and kiln lint say so
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException) { }
         return true;
     }
 

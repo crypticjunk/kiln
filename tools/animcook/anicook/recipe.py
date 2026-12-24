@@ -22,9 +22,11 @@ import functools
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
 from cook import pool  # tools/modelcook
+from cook.gltf import external_buffers
 from kfc import anim
 from kfc.adding import sum  # match Python 3.14 float rounding across 3.10+
 from kfc.archive import ResourceKey
@@ -153,6 +155,8 @@ def sources_of(doc, base):
         for k in ("gltf", "raw"):
             if k in st:
                 out.append(str(st[k]))
+        if "gltf" in st:  # and the .bin files its buffers are in
+            out += [Path(os.path.relpath(b, base)).as_posix() for b in external_buffers(Path(base) / str(st["gltf"]))]
     return sorted(set(out))
 
 
@@ -165,10 +169,26 @@ def needs_cook(path):
     rep = CP.fs_path(p.parent / doc.get("out", "cooked") / report_name(doc))
     if not rep.exists():
         return True
-    r = json.loads(rep.read_text())
-    if r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
+    try:
+        r = json.loads(rep.read_text())
+    except (OSError, ValueError):
         return True
-    for src, h in r.get("sources", {}).items():
+    if not isinstance(r, dict) or r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
+        return True
+    had = r.get("sources", {})
+    if not isinstance(had, dict):
+        return True
+    # a file a cook reads now that the last one did not: a new blocks/*.json, a glTF's .bin
+    named = {s.replace("\\", "/") for s in had}
+    if any(s.replace("\\", "/") not in named for s in sources_of(doc, p.parent)):
+        return True
+    mod_dir = B.mod_dir_of(p) or p.parent.parent
+    try:
+        if B.npc_bodies(mod_dir) and not CP.fs_path(mod_dir / "assets/cooked/npc-bodies.v1.json").is_file():
+            return True
+    except B.BlocksError:
+        return True
+    for src, h in had.items():
         f = p.parent / src
         if not f.exists() or sha256(f.read_bytes()) != h:
             return True
