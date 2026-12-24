@@ -15,6 +15,10 @@ public sealed class BlockError(string block, string? field, string problem)
     public string? Field { get; } = field;
     /// <summary>What is wrong with it, in words a mod author can act on.</summary>
     public string Problem { get; } = problem;
+    /// <summary>The block it names that is broken or does not compile: a name of the same mod, or "mod:name".</summary>
+    internal string? Needs { get; init; }
+    /// <summary>What it needs isn't there on this machine (cooked files): the block itself may be right.</summary>
+    internal bool NotHere { get; init; }
 }
 
 /// <summary>
@@ -56,7 +60,21 @@ public static partial class Blocks
             return mod.Handles.TryGetValue(name, out var active) && active is BlockHandle<T> live ? live : (BlockHandle<T>)committed;
         // a block of a kind a mod registered (by its own type, not by T): compiled by its provider, applied by Kiln
         if (!KindRegistry.IsBuiltIn(block.GetType())) return KindDefine.Define(mod, name, block);
-        return Compiler.Define(mod, name, block);
+        try
+        {
+            return Compiler.Define(mod, name, block);
+        }
+        // the code is right and what it needs is broken or not here: the block is left out and the mod goes on (0.2.0-dev.33.31)
+        catch (BlockError e) when ((e.Needs != null || e.NotHere) && KindTransaction.Current == null
+                                   && LeftOutBlocks.StandIn(mod.Id, name, block, e.Message) is { } standIn)
+        {
+            mod.Broken[name] = new(Compiler.Label<T>(name), e.Message, e.Needs);
+            lock (mod.Errors) mod.Errors.Add(e.Message);
+            mod.ReportDirty = true;
+            // one that needs another block is named in that block's line at the data pass too: here it is a warning
+            BlocksBridge.Log(e.Needs != null ? LogLevel.Warn : LogLevel.Error, $"blocks: {mod.Id}: {e.Message} (this block is left out, the mod goes on)");
+            return standIn;
+        }
     }
 
     /// <summary>Defines a VFX as the calling mod's. The handle goes in a <c>Vfx</c> field, and to <see cref="Vfx"/>'s calls. The game lists VFX once at start, so one defined here is
@@ -415,6 +433,8 @@ internal sealed class ModBlocks(string id, ulong owner)
     public readonly ConcurrentDictionary<Guid, (string Key, byte[] Blob, string Listing)> Programs = new();
     public readonly List<string> Errors = new();
     public readonly List<string> Warnings = new();
+    /// <summary>The blocks left out because they are broken, by name (LeftOut.cs).</summary>
+    public readonly ConcurrentDictionary<string, BrokenBlock> Broken = new();
     /// <summary>The legacy ids this mod's blocks hold (kind "item" / "recipe", id) -> the block's label (Items/BlockIdentity.cs).</summary>
     public readonly ConcurrentDictionary<(string Kind, uint Id), string> Identities = new();
     /// <summary>The text of VFX blocks read from data files, by name, until each is compiled: what the boot build read.</summary>
@@ -495,6 +515,7 @@ internal sealed class ModBlocks(string id, ulong owner)
         Handles.Clear();
         Lowered.Clear();
         Programs.Clear();
+        Broken.Clear();
         LateBuilders.Clear();
         lock (Errors) Errors.Clear();
         lock (Warnings) Warnings.Clear();
