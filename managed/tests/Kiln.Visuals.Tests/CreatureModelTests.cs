@@ -50,6 +50,8 @@ public sealed class CreatureModelTests : IDisposable
         public Guid? ModelOf(GameModelRef model) => model.Key == "prop:Barding" ? Armour : null;
         public Guid? Template(EntityId entity) => Templates.TryGetValue(entity.Value, out var t) ? t : null;
         public bool InClientWorld(EntityId entity) => Templates.ContainsKey(entity.Value);
+        public string? Why;
+        public string? NativeWhy(uint entity) => Why;
         public void Raise(CreatureModelChangedEvent ev) => Events.Add(ev);
         public void Log(LogLevel level, string text) => Logs.Add($"{level}: {text}");
 
@@ -475,17 +477,65 @@ public sealed class CreatureModelTests : IDisposable
     }
 
     [Fact]
-    public void A_row_never_drawn_for_five_seconds_in_view_is_logged_once()
+    public void A_change_not_shown_after_five_seconds_in_view_is_logged_once_with_the_reason()
+    {
+        Join();
+        const string why = "met by the drawing program 0 times, by Kiln's stage for creatures drawn once 4, still loading 3";
+        _host.Why = why;
+        _host.Draw(E.Value, CreatureModelState.Loading, 0, OwnModel);
+        Receive(Row());
+        for (var i = 0; i < 6; i++)
+        {
+            _host.NowMs += 2000;
+            CreatureModelSync.ClientTick();
+        }
+        var line = Assert.Single(_host.Logs, l => l.Contains("its look hasn't changed"));
+        Assert.EndsWith($"{E.Value} has been here for 5 s and its look hasn't changed: {why}", line);
+    }
+
+    [Fact]
+    public void The_five_seconds_count_from_when_the_creature_is_in_view()
     {
         Join();
         _host.Draw(E.Value, CreatureModelState.Loading, 0, OwnModel);
         Receive(Row());
+        var template = _host.Templates[E.Value];
+        _host.Templates.Remove(E.Value);  // not streamed in yet
+        for (var i = 0; i < 6; i++)
+        {
+            _host.NowMs += 2000;
+            CreatureModelSync.ClientTick();
+        }
+        Assert.DoesNotContain(_host.Logs, l => l.Contains("its look hasn't changed"));
+        _host.Templates[E.Value] = template;
+        CreatureModelSync.ClientTick();  // in view now: the clock starts here
+        _host.NowMs += 4000;
+        CreatureModelSync.ClientTick();
+        Assert.DoesNotContain(_host.Logs, l => l.Contains("its look hasn't changed"));
+        _host.NowMs += 1000;
+        CreatureModelSync.ClientTick();
+        Assert.Single(_host.Logs, l => l.EndsWith("its look hasn't changed: Kiln can't say why in this game"));
+    }
+
+    [Fact]
+    public void A_later_change_that_does_not_show_is_logged_too()
+    {
+        Join();
+        _host.Draw(E.Value, CreatureModelState.Loading, 0, OwnModel);
+        Receive(Row());
+        CreatureModelSync.ClientTick();
+        _host.Draw(E.Value, CreatureModelState.Chosen, 1, Armour);
+        CreatureModelSync.ClientTick();
+        const string why = "met by the drawing program 0 times, by Kiln's stage for creatures drawn once 0";
+        _host.Why = why;
+        _host.Draw(E.Value, CreatureModelState.Loading, 1, Armour);  // another model, never shown
+        Receive(Row(model: Cloth));
         for (var i = 0; i < 4; i++)
         {
             _host.NowMs += 2000;
             CreatureModelSync.ClientTick();
         }
-        Assert.Single(_host.Logs, l => l.Contains("hasn't drawn it for 5 s"));
+        Assert.Single(_host.Logs, l => l.EndsWith(why));
     }
 
     [Fact]
