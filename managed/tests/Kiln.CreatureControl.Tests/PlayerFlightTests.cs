@@ -1039,6 +1039,40 @@ public sealed unsafe class PlayerFlightTests
     });
 
     [Fact]
+    public void Stale_landing_broken_is_not_re_reported_across_Airborne_Suspended_Airborne_while_Landing_Suspended_Airborne_keeps_it() => OnBroker((kiln, read) =>
+    {
+        var seen = new List<FlightPhaseChangedEvent>();
+        using var sub = kiln.Run(() => Events.On<FlightPhaseChangedEvent>(seen.Add));
+        _ = Leased(kiln);
+        kiln.Step(3);
+
+        // 1. Landing breaks off over water -> reported once as Landing -> Airborne (Water).
+        read(FlightPhase.Airborne, LandingRefusal.Pending);
+        read(FlightPhase.Landing, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Water);
+        // 2. Later while Airborne, native still retains f->broken = Water across Suspended -> Airborne:
+        //    must NOT re-report Water as a fresh broken landing!
+        read(FlightPhase.Suspended, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Water);
+        // 3. Entering Suspended directly from Landing and breaking off on resume: MUST report Blocked!
+        read(FlightPhase.Landing, LandingRefusal.Pending);
+        read(FlightPhase.Suspended, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Blocked);
+
+        var none = LandingRefusal.None;
+        Assert.Equal(new (FlightPhase, FlightPhase, LandingRefusal)[]
+        {
+            (FlightPhase.Airborne, FlightPhase.Landing, none),
+            (FlightPhase.Landing, FlightPhase.Airborne, LandingRefusal.Water),
+            (FlightPhase.Airborne, FlightPhase.Suspended, none),
+            (FlightPhase.Suspended, FlightPhase.Airborne, none),
+            (FlightPhase.Airborne, FlightPhase.Landing, none),
+            (FlightPhase.Landing, FlightPhase.Suspended, none),
+            (FlightPhase.Suspended, FlightPhase.Airborne, LandingRefusal.Blocked),
+        }, seen.Select(e => (e.Before, e.After, e.Refusal)));
+    });
+
+    [Fact]
     public void The_retired_instance_keeps_its_tick_check_and_then_asks_nothing() => OnStub(kiln =>
     {
         var old = HostAccess.CreateContext(new ModInfo("flight-retired", "Flight retired", "1", ""), Backend.Current.OwnerCreate("flight-retired"), "");

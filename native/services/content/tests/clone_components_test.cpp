@@ -36,6 +36,7 @@
 
 #include "../gamedata.h"
 #include "services/kiln_capacity_util.hpp"
+#include "services/kiln_spawn.h"
 #undef __try
 #define __try if (true)
 #define __except(x) else if (false)
@@ -2276,7 +2277,7 @@ void test_strip_combat_colliders() {
         return *reinterpret_cast<const uint8_t*>(rs[0].node.addr);
     };
 
-    // Provide ready kiln.world (write_other) and 1.0 kiln.creatures tables for positive cases; restore on exit.
+    // Provide ready kiln.world (write_other), kiln.spawn (components), and 1.0 kiln.creatures tables for positive cases.
     static KilnWorldApi s_world_ok{};
     s_world_ok.header = {sizeof(KilnWorldApi), 1};
     s_world_ok.capabilities = []() -> uint32_t { return KILN_WORLD_CAP_WRITE_OTHER; };
@@ -2284,6 +2285,9 @@ void test_strip_combat_colliders() {
     s_creatures_ok.header = {sizeof(KilnCreaturesApi), 1};
     s_creatures_ok.hit_shapes_bind = [](KilnOwner, KilnEntity, const KilnHitShapePartDesc*, uint32_t) -> KilnResult { return KILN_OK; };
     s_creatures_ok.hit_shapes_status = [](KilnHitShapesStatus*) -> KilnResult { return KILN_OK; };
+    static KilnSpawnApi s_spawn_ok{};
+    s_spawn_ok.header = {sizeof(KilnSpawnApi), 1};
+    s_spawn_ok.capabilities = []() -> uint32_t { return KILN_SPAWN_CAP_COMPONENTS; };
 
     auto prev_svc = kc::g_fake_api.service;
     auto use_ready_services = []() {
@@ -2292,6 +2296,7 @@ void test_strip_combat_colliders() {
             const std::string_view sv(name.ptr, name.len);
             if (sv == "kiln.world") return &s_world_ok;
             if (sv == "kiln.creatures") return &s_creatures_ok;
+            if (sv == "kiln.spawn") return &s_spawn_ok;
             return nullptr;
         };
     };
@@ -2391,6 +2396,38 @@ void test_strip_combat_colliders() {
           "define clone when kiln.creatures lacks 1.0 hit shapes rows: " + err);
     check(read_u32_field(kOldCreaturesGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
           "old kiln.creatures table keeps root Combat colliders");
+
+    // 4. When kiln.spawn is absent on server or lacks KILN_SPAWN_CAP_COMPONENTS, child hit shapes cannot spawn with
+    // ImpactHierarchy/DespawnLink, so root Combat colliders must be kept intact.
+    kc::g_fake_api.service = [](KilnStr name, uint32_t) -> const void* {
+        if (!name.ptr) return nullptr;
+        const std::string_view sv(name.ptr, name.len);
+        if (sv == "kiln.world") return &s_world_ok;
+        if (sv == "kiln.creatures") return &s_creatures_ok;
+        return nullptr;  // kiln.spawn absent
+    };
+    const char* kNoSpawnGuid = "70000000-0000-4000-8000-000000000097";
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kNoSpawnGuid}, {"name", "NoSpawn_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define clone when kiln.spawn absent on server: " + err);
+    check(read_u32_field(kNoSpawnGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
+          "absent kiln.spawn on server keeps root Combat colliders");
+
+    static KilnSpawnApi s_spawn_no_comps{};
+    s_spawn_no_comps.header = {sizeof(KilnSpawnApi), 1};
+    s_spawn_no_comps.capabilities = []() -> uint32_t { return 0; };
+    kc::g_fake_api.service = [](KilnStr name, uint32_t) -> const void* {
+        if (!name.ptr) return nullptr;
+        const std::string_view sv(name.ptr, name.len);
+        if (sv == "kiln.world") return &s_world_ok;
+        if (sv == "kiln.creatures") return &s_creatures_ok;
+        if (sv == "kiln.spawn") return &s_spawn_no_comps;
+        return nullptr;
+    };
+    const char* kNoSpawnCompsGuid = "70000000-0000-4000-8000-00000000009a";
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kNoSpawnCompsGuid}, {"name", "NoSpawnComps_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define clone when kiln.spawn lacks components: " + err);
+    check(read_u32_field(kNoSpawnCompsGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
+          "kiln.spawn without components keeps root Combat colliders");
     kc::g_fake_api.service = prev_svc;
 }
 

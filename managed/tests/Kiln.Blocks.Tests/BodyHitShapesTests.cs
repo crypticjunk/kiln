@@ -411,6 +411,156 @@ public sealed class BodyHitShapesTests : IDisposable
         Assert.Equal(1, ops.BoundCount(parent1));
     }
 
+    [Fact]
+    public void Partial_spawn_prioritizes_enabled_shapes_failed_reload_keeps_old_shapes_and_two_mods_do_not_collide()
+    {
+        var ops = new FakeRuntimeOps();
+        HitShapesRuntime.OpsOverride = ops;
+
+        // 1. Group 0 is initially disabled, Group 1 is enabled; pool fills after 1 spawn -> MUST spawn/bind the enabled shape!
+        var tplA = new Guid("bbbbbbbb-cccc-4ddd-8eee-ffffffff0010");
+        var creatureA = new NpcCreature
+        {
+            Mod = "mod-alpha",
+            Name = "boss",
+            Variant = "mod-alpha:boss",
+            Template = "mod-alpha.boss",
+            TemplateGuid = tplA,
+            Owner = Creatures.OwnerKey.Named("test:mod-alpha"),
+            HitShapeGroups =
+            [
+                new(Guid.NewGuid(), "mod-alpha.boss.hs.0", 0, "guard", "guard", 0.0f, false, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+                new(Guid.NewGuid(), "mod-alpha.boss.hs.1", 1, "head", "head", 2.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            ],
+        };
+        NpcRuntime.Register(creatureA);
+        var pA = new EntityId(2001);
+        ops.Alive.Add(pA);
+        ops.FailAfterSpawns = 1;
+        HitShapesRuntime.Attach(creatureA, pA);
+        Assert.True(HitShapesRuntime.IsAttached(pA));
+        Assert.Equal(1, ops.BoundCount(pA));
+        Assert.True(ops.LastBindEnabledCount >= 1, "partial spawn must prioritize initially-enabled shapes so creature stays hittable");
+
+        // 2. Two mods with the same block name ("boss") stay isolated across Register and Unload.
+        ops.FailAfterSpawns = int.MaxValue;
+        var tplB = new Guid("bbbbbbbb-cccc-4ddd-8eee-ffffffff0011");
+        var creatureB = new NpcCreature
+        {
+            Mod = "mod-beta",
+            Name = "boss",
+            Variant = "mod-beta:boss",
+            Template = "mod-beta.boss",
+            TemplateGuid = tplB,
+            Owner = Creatures.OwnerKey.Named("test:mod-beta"),
+            HitShapeGroups =
+            [
+                new(Guid.NewGuid(), "mod-beta.boss.hs.0", 0, "shell", "shell", 0.5f, false, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+                new(Guid.NewGuid(), "mod-beta.boss.hs.1", 1, "core", "core", 1.5f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            ],
+        };
+        NpcRuntime.Register(creatureB);
+        var pB = new EntityId(2002);
+        ops.Alive.Add(pB);
+        HitShapesRuntime.Attach(creatureB, pB);
+        Assert.True(HitShapesRuntime.IsAttached(pB));
+
+        // Unloading mod-alpha must NOT touch mod-beta's shapes or profiles.
+        ops.ToggleCalls.Clear();
+        NpcRuntime.Forget("mod-alpha");
+        HitShapesRuntime.Unload("mod-alpha");
+        Assert.Contains((pA, "guard", true), ops.ToggleCalls);
+        Assert.DoesNotContain(ops.ToggleCalls, t => t.Parent == pB);
+        Assert.NotNull(NpcRuntime.Of("mod-beta:boss"));
+
+        // 3. Hot-reload whose new templates cannot spawn (e.g. pool full or un-booted template) MUST keep old shapes bound!
+        ops.Destroyed.Clear();
+        ops.Unbound.Clear();
+        ops.FailAfterSpawns = 0;
+        var brokenReload = new NpcCreature
+        {
+            Mod = "mod-beta",
+            Name = "boss",
+            Variant = "mod-beta:boss",
+            Template = "mod-beta.boss",
+            TemplateGuid = tplB,
+            Owner = Creatures.OwnerKey.Named("test:mod-beta:v2"),
+            HitShapeGroups =
+            [
+                new(Guid.NewGuid(), "mod-beta.boss.hs.99", 0, "new_part", "new_part", 1.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            ],
+        };
+        NpcRuntime.Register(brokenReload);
+        Assert.True(HitShapesRuntime.IsAttached(pB));
+        Assert.Equal(2, ops.BoundCount(pB));
+        Assert.Empty(ops.Destroyed);
+        Assert.Empty(ops.Unbound);
+
+        // 4. Permanent Bind failure (Unavailable) does not churn spawn/destroy on repeated Attach calls.
+        ops.FailAfterSpawns = int.MaxValue;
+        ops.BindResult = HitShapesNative.Unavailable;
+        var pC = new EntityId(2003);
+        ops.Alive.Add(pC);
+        ops.SpawnCalls.Clear();
+        HitShapesRuntime.Attach(creatureB, pC);
+        var spawnsAfterFirstFail = ops.SpawnCalls.Count;
+        HitShapesRuntime.Attach(creatureB, pC);
+        Assert.Equal(spawnsAfterFirstFail, ops.SpawnCalls.Count);
+        ops.BindResult = HitShapesNative.Ok;
+    }
+
+    [Fact]
+    public void Unloaded_mod_collectible_assembly_is_not_pinned_while_living_creature_keeps_hit_shapes()
+    {
+        var ops = new FakeRuntimeOps();
+        HitShapesRuntime.OpsOverride = ops;
+        var parent = new EntityId(3001);
+        ops.Alive.Add(parent);
+
+        var weak = RegisterAttachAndUnloadCollectibleMod(parent);
+        for (var i = 0; i < 15 && weak.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(weak.IsAlive, "HitShapesRuntime must hold zero references to unloaded mod code/ALC");
+        Assert.True(HitShapesRuntime.IsAttached(parent), "living creature must keep its hit shapes after mod assembly collects");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference RegisterAttachAndUnloadCollectibleMod(EntityId parent)
+    {
+        var dynAsm = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(
+            new System.Reflection.AssemblyName("CollectibleHitShapeMod_" + Guid.NewGuid().ToString("N")),
+            System.Reflection.Emit.AssemblyBuilderAccess.RunAndCollect);
+        var modBuilder = dynAsm.DefineDynamicModule("Main");
+        var typeBuilder = modBuilder.DefineType("ModMarker", System.Reflection.TypeAttributes.Public);
+        var markerType = typeBuilder.CreateType()!;
+        var markerInstance = Activator.CreateInstance(markerType)!;
+        // Closure over a collectible-assembly object stored only in NpcCreature.Brain — must be forgotten on unload!
+        Func<NpcBrain> pinnedBrain = () => { _ = markerInstance; throw new NotImplementedException(); };
+
+        var creature = new NpcCreature
+        {
+            Mod = "collectible-hs-mod",
+            Name = "golem",
+            Variant = "collectible-hs-mod:golem",
+            Template = "collectible-hs-mod.golem",
+            TemplateGuid = new Guid("bbbbbbbb-cccc-4ddd-8eee-ffffffff0020"),
+            Owner = Creatures.OwnerKey.Named("test:collectible-hs-mod"),
+            Brain = pinnedBrain,
+            HitShapeGroups =
+            [
+                new(Guid.NewGuid(), "collectible-hs-mod.golem.hs.0", 0, "head", "head", 2.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            ],
+        };
+        NpcRuntime.Register(creature);
+        HitShapesRuntime.Attach(creature, parent);
+        NpcRuntime.Forget("collectible-hs-mod");
+        HitShapesRuntime.Unload("collectible-hs-mod");
+        return new WeakReference(dynAsm);
+    }
+
     private sealed class FakeRuntimeOps : IHitShapesRuntimeOps
     {
         private uint _nextEntity = 5000;
@@ -421,7 +571,9 @@ public sealed class BodyHitShapesTests : IDisposable
         public List<(EntityId Parent, string Name, bool Enabled)> ToggleCalls { get; } = [];
         public Dictionary<uint, int> BoundParts { get; } = [];
         public ulong LastBindOwner { get; private set; }
+        public int LastBindEnabledCount { get; private set; }
         public int FailAfterSpawns { get; set; } = int.MaxValue;
+        public int BindResult { get; set; } = HitShapesNative.Ok;
         private int _spawnsInBatch;
 
         public bool OnServerTick => true;
@@ -449,6 +601,10 @@ public sealed class BodyHitShapesTests : IDisposable
         {
             _spawnsInBatch = 0;
             LastBindOwner = owner;
+            var enabled = 0;
+            foreach (var d in descs) if (d.Enabled != 0) enabled++;
+            LastBindEnabledCount = enabled;
+            if (BindResult != HitShapesNative.Ok) return BindResult;
             BoundParts[parent.Value] = descs.Length;
             return HitShapesNative.Ok;
         }

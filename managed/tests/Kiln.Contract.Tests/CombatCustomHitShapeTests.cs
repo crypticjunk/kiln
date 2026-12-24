@@ -225,4 +225,61 @@ public sealed unsafe class CombatCustomHitShapeTests : FakeTableTest
         Assert.Equal(("head", 2.0f), (hurts[0].HitShapeName, hurts[0].HitShapeDamageFactor));
         Assert.Equal(("tail", 0.5f), (hurts[1].HitShapeName, hurts[1].HitShapeDamageFactor));
     }
+
+    [Fact]
+    public void Listener_writes_hook_changes_back_into_144_byte_event_without_overflow_and_rejects_bad_sizes()
+    {
+        const int stride144 = 144;
+        Assert.Equal(stride144, (int)Marshal.OffsetOf<CombatNative.Event>(nameof(CombatNative.Event.MaterialA)));
+
+        var hurts = new List<EntityHurtEvent>();
+        using var sub = Events.On<EntityHurtEvent>(e =>
+        {
+            hurts.Add(e);
+            e.Amount = 88;
+            e.SourceMaterial = new HitMaterial(999);  // past byte 144: must not overflow
+        });
+
+        var raw = new byte[stride144 * 2 + 32];
+        Array.Fill(raw, (byte)0xEE);
+        var e0 = MakeEvent(CombatNative.Hurt, 30, true, "head", 2.0f, 40);
+        e0.Size = stride144;
+        var e1 = MakeEvent(CombatNative.Hurt, 35, false, null, 1.0f, 41);
+        e1.Size = stride144;
+
+        Assert.True(Combat.EnsureListener());
+        var listener = (delegate* unmanaged[Cdecl]<CombatNative.Event*, uint, void*, uint>)_listener;
+        fixed (byte* pRaw = raw)
+        {
+            Buffer.MemoryCopy(&e0, pRaw, stride144, stride144);
+            Buffer.MemoryCopy(&e1, pRaw + stride144, stride144, stride144);
+            var interest = listener((CombatNative.Event*)pRaw, 2, null);
+            Assert.NotEqual(0u, interest);
+
+            CombatNative.Event back0 = default, back1 = default;
+            Buffer.MemoryCopy(pRaw, &back0, sizeof(CombatNative.Event), stride144);
+            Buffer.MemoryCopy(pRaw + stride144, &back1, sizeof(CombatNative.Event), stride144);
+            Assert.Equal(88, back0.Amount);
+            Assert.Equal(88, back1.Amount);
+        }
+        for (var i = stride144 * 2; i < raw.Length; i++) Assert.Equal((byte)0xEE, raw[i]);
+        Assert.Equal(2, hurts.Count);
+        Assert.All(hurts, h => { Assert.Null(h.HitShapeName); Assert.Equal(1.0f, h.HitShapeDamageFactor); });
+
+        // Wrong event sizes (0, 64, >65536) and null pointer with count > 0 are refused cleanly without firing hooks.
+        hurts.Clear();
+        foreach (var badSize in new uint[] { 0u, 64u, 100000u })
+        {
+            var bad = new byte[224];
+            Array.Fill(bad, (byte)0xAA);
+            fixed (byte* pBad = bad)
+            {
+                ((CombatNative.Event*)pBad)->Size = badSize;
+                Assert.Equal(0u, listener((CombatNative.Event*)pBad, 1, null));
+            }
+            for (var i = 4; i < bad.Length; i++) Assert.Equal((byte)0xAA, bad[i]);
+        }
+        Assert.Equal(0u, listener(null, 1, null));
+        Assert.Empty(hurts);
+    }
 }

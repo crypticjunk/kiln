@@ -211,13 +211,23 @@ void test_abi_compat_both_ways() {
           "size=0 legacy drop_claim writes 144B prefix");
     for (size_t i = 144; i < sizeof buf144; ++i) check(buf144[i] == 0xCC, "size=0 drop_claim never overflows past byte 144");
 
-    // 4. Too-small non-zero buffer rejected without writing.
+    // 4. Too-small and huge/uninitialized garbage buffer sizes rejected without writing.
     alignas(KilnCombatEvent) uint8_t bufSmall[224];
     std::memset(bufSmall, 0xCC, sizeof bufSmall);
     auto* outSmall = reinterpret_cast<KilnCombatEvent*>(bufSmall);
     outSmall->size = 64;
     check(!kc::hitshape::copy_event_out(outSmall, outSmall->size, src), "64B drop_claim rejected");
     check(outSmall->size == 64 && bufSmall[8] == 0xCC, "rejected drop_claim writes nothing");
+
+    alignas(KilnCombatEvent) uint8_t bufGarbage[224];
+    std::memset(bufGarbage, 0xCC, sizeof bufGarbage);
+    auto* outGarbage = reinterpret_cast<KilnCombatEvent*>(bufGarbage);
+    outGarbage->size = 0xCCCCCCCCu;  // uninitialized MSVC debug stack fill under pre-1.0 "any size" contract
+    check(!kc::hitshape::copy_event_out(outGarbage, outGarbage->size, src), "0xCCCCCCCC garbage size rejected");
+    check(outGarbage->size == 0xCCCCCCCCu && bufGarbage[8] == 0xCC, "rejected garbage size writes nothing");
+    outGarbage->size = 100000u;
+    check(!kc::hitshape::copy_event_out(outGarbage, outGarbage->size, src), ">65536 size rejected");
+    check(outGarbage->size == 100000u && bufGarbage[8] == 0xCC, "rejected >65536 size writes nothing");
 
     // 5. Full 1.0 (224B) and larger future (300B) buffers get full 224B event and size == 224.
     KilnCombatEvent out224{};
