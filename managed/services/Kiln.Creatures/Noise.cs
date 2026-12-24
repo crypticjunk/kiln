@@ -99,7 +99,7 @@ internal static unsafe class NoiseNative
 public static unsafe partial class Creatures
 {
     /// <summary>The game's default awareness added by a noise event (0.1). Since 1.0.</summary>
-    public const float DefaultNoiseAwareness = 0.1f;  // kiln-game-value: game default from noise helper (0.1f); user-overridable API default
+    public const float DefaultNoiseAwareness = 0.1f;  // kiln-game-value: not a game value: caller-overridable API default awareness for MakeNoise
 
     /// <summary>Emits a game noise event (<c>keen::ecs::NoiseEvent</c>) at <paramref name="position"/> audible up to
     /// <paramref name="range"/> metres (before each creature's <c>listenRangeFactor</c>, sleeping factor, and weather or

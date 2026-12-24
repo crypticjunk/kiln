@@ -668,13 +668,12 @@ KilnResult KILN_CALL program_make_noise(const KilnCreatureNoiseRequest* req) {
     if (req->source != 0 && nl.has_etc && nl.tags_bytes >= 16) {
         void* tpl = nullptr;
         if (seh_template_component(world(), H::EntityTagContainer, req->source, &tpl) && tpl) {
-            int32_t rel = 0;
-            uint32_t count = 0;
+            struct BlobArrayHead { int32_t rel; uint32_t count; } head{};
             const auto* field = static_cast<const uint8_t*>(tpl) + nl.etc_tags_off;
-            if (seh_read(field, &rel, 4) && seh_read(field + 4, &count, 4) && rel != 0 && count > 0) {
+            if (seh_read(field, &head, sizeof head) && head.rel != 0 && head.count > 0) {
                 const uint32_t max_entries = std::min(nl.tags_bytes, static_cast<uint32_t>(sizeof cmd.tags)) / 16u;
-                const uint32_t n = std::min(count, max_entries);
-                const uint8_t* data = field + rel;
+                const uint32_t n = std::min(head.count, max_entries);
+                const uint8_t* data = field + head.rel;
                 if (n > 0 && seh_read(data, cmd.tags, n * 16u)) cmd.tags_len = n * 16u;
             }
         }

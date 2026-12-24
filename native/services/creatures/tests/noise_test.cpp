@@ -220,8 +220,8 @@ KilnResult KILN_CALL fake_gf_call(KilnOwner, uint32_t id, KilnCallFrame* f) {
         return KILN_OK;
     }
     if (id == gf::gameplay::emitEvent::kStableId) {
-        const uint32_t h = gf::detail::read_arg<uint32_t>(f, 1);
-        const uint32_t sz = gf::detail::read_arg<uint32_t>(f, 2);
+        const uint32_t h = gf::detail::read_arg<uint32_t, 1>(f);
+        const uint32_t sz = gf::detail::read_arg<uint32_t, 2>(f);
         EmittedEvent ev;
         ev.hash = h;
         ev.size = sz;
@@ -231,7 +231,7 @@ KilnResult KILN_CALL fake_gf_call(KilnOwner, uint32_t id, KilnCallFrame* f) {
         return KILN_OK;
     }
     if (id == gf::gameplay::programTime::kStableId) {
-        int64_t* dst = gf::detail::read_arg<int64_t*>(f, 1);
+        int64_t* dst = gf::detail::read_arg<int64_t*, 1>(f);
         if (dst) *dst = g_prog_time;
         return KILN_OK;
     }

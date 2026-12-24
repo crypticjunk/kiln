@@ -489,7 +489,7 @@ Blocks.Define("shatter-nova", new SpellBlock
     Delivery = new AroundBlock
     {
         Radius = 6, HitProps = PropTargets.Props,
-        Effects = [new EffectBlock { Damage = Damage.Blunt(35) + Damage.Wood(40) + Damage.Stone(40) }],
+        Effects = [new EffectBlock { Damage = Damage.Blunt(35) with { Wood = 40, Stone = 40 } }],
     },
 });
 ```
