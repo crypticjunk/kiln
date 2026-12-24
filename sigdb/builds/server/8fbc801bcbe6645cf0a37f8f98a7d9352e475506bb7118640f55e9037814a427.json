@@ -44,9 +44,9 @@
     }
   },
   "declared": {
-    "symbols": 1449,
-    "constants": 1525,
-    "features": 343
+    "symbols": 1467,
+    "constants": 1535,
+    "features": 349
   },
   "features": {
     "abilities.attributes": true,
