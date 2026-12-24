@@ -127,7 +127,7 @@
             "native/services/world/wraps.h:14 kEntryUpdateAt 0x28",
             "native/services/world/teleport.cpp:39 Teleport size 80"
           ],
-          "at": "native/services/world/world.cpp:549",
+          "at": "native/services/world/world.cpp:553",
           "layouts": [
             "keen::ecs::DynamicAggro@size",
             "keen::ecs::SelectedTargets@size"
@@ -139,7 +139,7 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_world.h:48",
-        "native/services/world/world.cpp:508-557"
+        "native/services/world/world.cpp:511-560"
       ],
       "confidence": "checked",
       "note": "The highest class of its table: an available table admits every member; the per-path detail is in the rows (world.programs, world.queue, world.teleport, systems.wraps, world.tracked_writes, world.ecs_write, world.named_write, kiln.internal.world.aitarget). It does not register at all when neither world.entities nor world.programs resolved."
@@ -207,7 +207,7 @@
       ],
       "evidence": [
         "native/services/world/wraps.cpp:941-949",
-        "native/services/world/world.cpp:517",
+        "native/services/world/world.cpp:521",
         "managed/services/Kiln.Systems/Define.cs:155-180"
       ],
       "confidence": "checked"
@@ -1431,7 +1431,7 @@
       "evidence": [
         "native/services/world/area.cpp:280-306",
         "managed/services/Kiln.World/KeepArea.cs:186-231",
-        "managed/services/Kiln.World/WorldRows.cs:36-39"
+        "managed/services/Kiln.World/WorldRows.cs:37-40"
       ],
       "confidence": "checked",
       "note": "Reported by kiln-world.dll at on_ready and whenever a part turns off: available while any of the three parts is (its text lists which); faulted when every part this build had turned off. Kiln.World reports it unavailable when kiln.world.area is not loaded. Town Portals 2.0.4 (GreeneyeDS / Greeneye0, MIT) showed each site; docs/re/world.md 'Keeping a far area'."
@@ -1964,8 +1964,7 @@
       "class": 4,
       "inputs": {
         "capabilities": [
-          "kiln.world",
-          "kiln.world.relevance"
+          "kiln.world"
         ],
         "constants": [
           "world.storage",

@@ -352,6 +352,8 @@ enum: Ordinary, Elite, Boss
 - `State { get; } -> EnemyState` — The enemy AI state (Invalid without enemy AI).
 - `Target { get; } -> EntityId` — The AI's current target (SelectedTargets[0]); None when it has none.
 - `Template { get; } -> CreatureTemplate?` — Its catalog template (null for non-creatures).
+- `VisibilityRange { get; } -> float` `1.0.0` — The live horizontal replication visibility range of this creature on the server, in metres: 100 for a normal...
+- `VisibilityRangeInfo { get; } -> CreatureVisibilityRange?` `1.0.0` — Full live visibility-range details for this creature (effective metres, custom setting, source, template GUID, and...
 - `XpFactor { get; set; } -> float` — XP factor of a kill (ExperienceSource.xpMod; 1 = the template's).
 
 ## CreatureRef.FeatureAccess — The enemy AI feature switches of one creature (`CreatureRef.Features`).

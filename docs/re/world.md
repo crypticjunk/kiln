@@ -1523,20 +1523,20 @@ previous mask, and write `RelMasks.cur_main_inv` (`+0x00`, inverted per-slot mas
 | server `3eda8e4e` (27094742) | `0x6c4720` | `0x6c4950` |
 | server `41bef056` (27235125) | `0x6c45b0` | `0x6c47e0` |
 | server `8fbc801b` (27410843) | `0x6c4610` | `0x6c4840` |
-| client `ce6fdba6` (26430625) | `0xa23e60` | `0xa24090` |
-| client `5d9ef2f1` (27054636) | `0xa23f40` | `0xa24170` |
+| client `ce6fdba6` (26404966) | `0xa23e60` | `0xa24090` |
+| client `5d9ef2f1` (26430625) | `0xa23f40` | `0xa24170` |
+| client `9dc2f50d` (27054636) | `0xa2a5f0` | `0xa2a820` |
 | client `20f1d447` (27063612) | `0xa2a560` | `0xa2a790` |
-| client `9dc2f50d` (27093864) | `0xa2a5f0` | `0xa2a820` |
-| client `12360f80` (27234833) | `0xa2aab0` | `0xa2ace0` |
-| client `598f0973` (27410447) | `0xa2ad20` | `0xa2af50` |
-| client `189a2b13` | `0xa2adf0` | `0xa2b020` |
+| client `12360f80` (27093864) | `0xa2aab0` | `0xa2ace0` |
+| client `598f0973` (27234833) | `0xa2ad20` | `0xa2af50` |
+| client `189a2b13` (27410447) | `0xa2adf0` | `0xa2b020` |
 
 `native/services/world/relevance_range.{cpp,_core.h}` installs hooks lazily on the first non-zero `visibilityRange`
 (`ObserverList` After, `RelevanceScalar` Before/After, `RelevanceAvx2` Before/After; atomic rollback if any subscribe
 fails). In `ObserverList` After (server storage only — a hosted client world is skipped), Kiln refreshes a flat
 `(EntityTrack* -> custom_range_m)` snapshot from the live entity map so entity id reuse is tracked automatically. In
-`RelevanceScalar` / `RelevanceAvx2`, Before saves the pre-call `RelMasks.cur_main_inv` on a thread-local stack (safe
-across worker threads and re-entrancy), and After — only for entities present in the snapshot and with `!(track_flags & 1)` —
+`RelevanceScalar` / `RelevanceAvx2`, Before saves the pre-call `RelMasks.cur_main_inv` in a thread-local slot (safe
+across worker threads), and After — only for entities present in the snapshot and with `!(track_flags & 1)` —
 recomputes `RelMasks.cur_main_inv` using `r = floor(custom_range_m * (normalRadius / 100.0))`, `enter = max(0, r - 2)`,
 `leave = r + 2`, 128-bit squared distance against both `(posX, posZ)` and `(hotX, hotZ)`, preserving the prior bit in
 the hysteresis deadband and leaving `RelMasks.pred_inv` untouched. Every pattern and offset capture is verified across
