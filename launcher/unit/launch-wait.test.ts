@@ -75,6 +75,31 @@ test("the launcher's fire stays off after such a late stop, while Steam starts t
   expect(isGameActive()).toBe(true);
 }, 10_000);
 
+// (33.31) Play waits for a cook that runs already (kiln_manage::cook_turn), minutes maybe, before Steam is asked
+test("the late stop that comes while the start still waits for a cook ends nothing, and this start's own game ends the wait", () => {
+  started();
+  noteGameRunning(GAME, false);
+  const p = press();
+  noteGameStopped(GAME);
+  expect(isGameActive(), "the start's hold keeps the fire off").toBe(true);
+  p.taken();
+  expect(waits()).toBe(true);
+  started();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
+});
+
+test("a game that came and went from Steam while the start waited for a cook leaves the start's own wait", () => {
+  const p = press();
+  started();
+  noteGameStopped(GAME);
+  expect(isGameActive()).toBe(true);
+  p.taken();
+  expect(waits()).toBe(true);
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
+});
+
 test("a run whose stop never came does not make the next start's own stop count as late", () => {
   started();
   useLaunchMemo.setState({ since: { [GAME]: 1 } });
