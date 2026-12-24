@@ -820,8 +820,9 @@ fn a_backup_made_while_the_journal_is_rewritten_is_made_again() {
     assert_eq!(out.stdout, b"generation 2");
 }
 
+/// The server reads a journal in two states (transient_journal.cpp), and a busy server needs its backup most.
 #[test]
-fn a_backup_is_given_up_while_the_journal_keeps_being_rewritten() {
+fn a_backup_is_kept_although_the_journal_is_rewritten_every_time() {
     let s = Server::new();
     s.put(JOURNAL, b"generation 1");
     let journal = s.dir.join(JOURNAL);
@@ -830,9 +831,32 @@ fn a_backup_is_given_up_while_the_journal_keeps_being_rewritten() {
         n += 1;
         std::fs::write(&journal, format!("generation {n}")).unwrap();
     })));
-    let failed = create(&s.instance, &mut crate::task::NoProgress).unwrap_err();
-    assert!(failed.message.contains("kept changing"), "{failed:?}");
-    let left = std::fs::read_dir(s.backups()).unwrap().flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".tar.gz")).count();
-    assert_eq!(left, 0, "a backup with a journal in two states is not kept");
+    let mut lines = Lines::default();
+    let made = create(&s.instance, &mut lines).unwrap();
+    assert!(lines.0.iter().any(|l| l == crate::saves::TRANSIENT_KEPT_CHANGING), "{:?}", lines.0);
+    AFTER_TAR.set(None);
+    s.play_on();
+    s.restore(&made.name).0.unwrap();
+    s.assert_restored();
+}
+
+/// A busy server adds a record to the log all the time.
+#[test]
+fn a_backup_is_made_in_one_try_while_the_journals_log_grows() {
+    let s = Server::new();
+    let log = "kiln/data/kiln.build/transient/3ad85aea.log";
+    s.put(log, b"KLNTRL02generatichecksum");
+    let path = s.dir.join(log);
+    AFTER_TAR.set(Some(Box::new(move || {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"one more record").unwrap();
+    })));
+    let mut lines = Lines::default();
+    let (made, events) = crate::durable::recording(|| create(&s.instance, &mut lines).unwrap());
+    assert!(!lines.0.iter().any(|l| l.contains("journal")), "{:?}", lines.0);
+    // and it is on the disk itself before anything counts on it
+    use crate::durable::Event;
+    let file = s.backups().join(&made.name);
+    let flushed = events.iter().position(|e| *e == Event::File(file.clone())).unwrap_or_else(|| panic!("{events:?}"));
+    assert!(events[flushed..].contains(&Event::Dir(s.backups())), "{events:?}");
 }

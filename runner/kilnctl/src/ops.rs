@@ -553,49 +553,19 @@ pub fn backup(inst: &Instance) -> Result<PathBuf> {
     let with_data = kiln::kiln_dir(inst).join(KILN_DATA).is_dir();
     let args = backup_args(&file, &save, &inst.dir, with_data)?;
     for attempt in 1..=3 {
-        let before_tr = if with_data {
-            match kiln_manage::saves::snapshot_transient_files(&inst.dir) {
-                Ok(s) => Some(s),
-                Err(e) if e.code == kiln_manage::ErrorCode::HashMismatch && attempt < 3 => {
-                    println!("transient journal files changed during the backup; retrying");
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        } else {
-            None
-        };
+        let journal = kiln_manage::saves::transient_state(&inst.dir);
         let st = Command::new("tar").args(&args).status().context("running tar")?;
         match st.code() {
             Some(0) => {
-                if let Some(b_snap) = before_tr {
-                    match kiln_manage::saves::snapshot_transient_files(&inst.dir) {
-                        Ok(a_snap) if a_snap == b_snap => {}
-                        Ok(_) => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                println!("transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            bail!("transient journal files kept changing while creating the backup; try again when the server is idle or stopped");
-                        }
-                        Err(e) if e.code == kiln_manage::ErrorCode::HashMismatch => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                println!("transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            bail!("transient journal files kept changing while creating the backup; try again when the server is idle or stopped");
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&file);
-                            return Err(e.into());
-                        }
+                if with_data && (journal.is_none() || kiln_manage::saves::transient_state(&inst.dir) != journal) {
+                    if attempt < 3 {
+                        println!("Kiln's journal of temporary blocks was rewritten during the backup; retrying");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
                     }
+                    println!("note: {}", kiln_manage::saves::TRANSIENT_KEPT_CHANGING);
                 }
+                kiln_manage::saves::flush_backup(&file)?;
                 let len = file.metadata().map(|m| m.len()).unwrap_or(0);
                 let what = if with_data { "savegame + kiln/data" } else { "savegame" };
                 println!("backup {} ({}, {what})", file.display(), human_size(len));

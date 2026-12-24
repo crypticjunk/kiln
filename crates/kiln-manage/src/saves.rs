@@ -852,53 +852,49 @@ pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// Snapshots active `kiln/data/kiln.build/transient/<world>.bin/.log` files under `server`. Callers wrapping `tar`
-/// compare before/after snapshots to catch concurrent transient compaction that `tar` itself does not detect when
-/// files are replaced atomically. Statically existing files on disk are never refused here; if a file disappears
-/// mid-scan, returns [`ErrorCode::HashMismatch`] so the caller can retry.
-pub fn snapshot_transient_files(server: &Path) -> Result<Vec<(String, u64, String)>> {
+/// The line for a backup that is kept although the journal of temporary blocks was rewritten during every try. The
+/// server reads such a pair (native/services/build/transient_journal.cpp: a log of another generation than its
+/// snapshot's is skipped or replayed on top), and a server that is that busy is the one that needs its backup.
+pub const TRANSIENT_KEPT_CHANGING: &str = "Kiln's journal of temporary blocks was rewritten during every try; the backup is \
+    kept, and in it that journal can be a moment older or newer than the world";
+
+/// What tells a rewritten journal of temporary blocks (`kiln/data/kiln.build/transient/<world>.bin/.log` under `server`)
+/// from an untouched one: the snapshots' sha256 and the logs' first 24 bytes, which name their generation. Callers
+/// wrapping `tar` compare it before and after: a file replaced by a rename is one tar does not notice. A log that only
+/// grew is no change: a busy server appends to it all the time, and its end is skipped when it is torn. None: a file
+/// went away meanwhile or could not be read (tar says so itself, when it is there).
+pub fn transient_state(server: &Path) -> Option<Vec<(String, String)>> {
     let dir = server.join("kiln").join("data").join("kiln.build").join("transient");
-    let rd = match std::fs::read_dir(&dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
     };
     let mut out = Vec::new();
-    for entry in rd {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let low = name.to_ascii_lowercase();
-        if !low.ends_with(".bin") && !low.ends_with(".log") {
+    for entry in entries {
+        let entry = entry.ok()?;
+        let (name, path) = (entry.file_name().to_string_lossy().to_ascii_lowercase(), entry.path());
+        let log = name.ends_with(".log");
+        if !(log || name.ends_with(".bin")) || !path.symlink_metadata().ok()?.is_file() {
             continue;
         }
-        let path = entry.path();
-        let md = match std::fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::new(
-                    ErrorCode::HashMismatch,
-                    format!("{} disappeared while snapshotting transient journal files", path.display()),
-                ));
-            }
-            Err(e) => return Err(e.into()),
+        let mark = if log {
+            let mut head = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(&path).ok()?, 24), &mut head).ok()?;
+            hash::sha256_hex(&head)
+        } else {
+            hash::sha256_file(&path).ok()?.0
         };
-        if !md.is_file() {
-            continue;
-        }
-        let (sha, size) = match hash::sha256_file(&path) {
-            Ok(v) => v,
-            Err(e) if e.code == ErrorCode::NotFound => {
-                return Err(Error::new(
-                    ErrorCode::HashMismatch,
-                    format!("{} disappeared while snapshotting transient journal files", path.display()),
-                ));
-            }
-            Err(e) => return Err(e),
-        };
-        out.push((name, size, sha));
+        out.push((name, mark));
     }
     out.sort();
-    Ok(out)
+    Some(out)
+}
+
+/// Puts a finished backup file and its name on the disk itself: a world reset deletes the world right after it.
+pub fn flush_backup(file: &Path) -> Result<()> {
+    crate::durable::flush_file(file)?;
+    file.parent().map_or(Ok(()), crate::durable::flush_dir)
 }
 
 pub(super) fn kiln_restore_folder(label: &str) -> Option<&'static str> {

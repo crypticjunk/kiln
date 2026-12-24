@@ -239,7 +239,7 @@ pub(super) fn tarball(instance: &ServerInstance, save: &Path, for_reset: bool, p
         return Err(Error::not_found(format!("no savegame folder yet ({})", save.display())));
     }
     let b = backup_dir(instance)?;
-    std::fs::create_dir_all(&b).map_err(crate::util::io_at(&b, "creating"))?;
+    crate::durable::ensure_dir(&b)?;
     let stamp = crate::util::stamp(std::time::SystemTime::now());
     let mut file = b.join(format!("{}-savegame-{stamp}.tar.gz", instance.id));
     let mut n = 1;
@@ -267,57 +267,22 @@ pub(super) fn tarball(instance: &ServerInstance, save: &Path, for_reset: bool, p
     }
     progress.report(None, &format!("tar -czf {}", file.display()));
     for attempt in 1..=3 {
-        let before_tr = if !for_reset && with_data {
-            match crate::saves::snapshot_transient_files(server) {
-                Ok(s) => Some(s),
-                Err(e) if e.code == ErrorCode::HashMismatch && attempt < 3 => {
-                    progress.report(None, "transient journal files changed during the backup; retrying");
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
+        let journal = crate::saves::transient_state(server);
         let out = crate::hostenv::command("tar").args(&args).output().map_err(|e| Error::new(ErrorCode::Io, format!("running tar: {e}")))?;
         #[cfg(test)]
         restore_tests::after_tar();
         match out.status.code() {
             Some(0) => {
-                if let Some(b_snap) = before_tr {
-                    match crate::saves::snapshot_transient_files(server) {
-                        Ok(a_snap) if a_snap == b_snap => {}
-                        Ok(_) => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                progress.report(None, "transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            return Err(Error::new(
-                                ErrorCode::Io,
-                                "transient journal files kept changing while creating the backup; try again when the server is idle or stopped",
-                            ));
-                        }
-                        Err(e) if e.code == ErrorCode::HashMismatch => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                progress.report(None, "transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            return Err(Error::new(
-                                ErrorCode::Io,
-                                "transient journal files kept changing while creating the backup; try again when the server is idle or stopped",
-                            ));
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&file);
-                            return Err(e);
-                        }
+                // a reset's server is stopped, and it needs the files as they are
+                if !for_reset && with_data && (journal.is_none() || crate::saves::transient_state(server) != journal) {
+                    if attempt < 3 {
+                        progress.report(None, "Kiln's journal of temporary blocks was rewritten during the backup; retrying");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
                     }
+                    progress.report(None, crate::saves::TRANSIENT_KEPT_CHANGING);
                 }
+                crate::saves::flush_backup(&file)?;
                 let md = std::fs::metadata(&file)?;
                 progress.report(Some(1.0), &format!("backup {} ({})", file.display(), crate::util::human_size(md.len())));
                 return Ok(ServerBackup { name: file.file_name().unwrap().to_string_lossy().into(), created: crate::util::now_rfc3339(), bytes: md.len(), source: "kilnctl".into() });
