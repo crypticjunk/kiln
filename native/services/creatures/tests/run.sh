@@ -122,4 +122,8 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=address,undefined -fno-s
 g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=thread \
     -I"$here/../../../core/abi" "$here/hit_shapes_test.cpp" \
     -o "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
-TSAN_OPTIONS="halt_on_error=1 ${TSAN_OPTIONS:-}" "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
+if command -v setarch >/dev/null && setarch "$(uname -m)" -R true 2>/dev/null; then
+    TSAN_OPTIONS="halt_on_error=1 ${TSAN_OPTIONS:-}" setarch "$(uname -m)" -R "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
+else
+    TSAN_OPTIONS="halt_on_error=1 ${TSAN_OPTIONS:-}" "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
+fi
