@@ -2103,5 +2103,7 @@ fn a_backup_folder_without_locks_still_gets_the_backup() {
     std::fs::create_dir_all(s.backups()).unwrap();
     std::fs::write(crate::saves::server_store_dir(&s.backups(), "local"), b"a file where the locks go").unwrap();
     let name = s.backup();
-    assert!(listing(&s, &name).iter().any(|l| l.ends_with(SAVE)));
+    let made = std::fs::File::open(s.backups().join(name)).unwrap();
+    // (the world is noise, which gzip does not make smaller)
+    assert!(made.metadata().unwrap().len() > noise(1).len() as u64);
 }
