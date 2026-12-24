@@ -34,6 +34,15 @@ told of a point seat, so it draws the rider behind a moving creature, in the ser
 seat with a [`Slot`](#going-with-the-creatures-back-since-020-dev3328).
 Use the attachment service directly for a cosmetic prop or creature on a qualified server point.
 
+## The rider's size
+
+A root seat hands the body's scale to the rider: the game copies the body's whole transform onto them in every step. Since
+0.2.0-dev.33.31 Kiln gives them their own size back after every ride, however it ends: getting off, death, a lost body, the
+mod unloading. It waits until nothing carries them any more, so a mod that reads the size right after `RideSeats.End`
+still sees the mount's. A size a mod set before the ride comes back as that size, and `World.SetTransformScale` on a rider
+while they ride sets the size they have afterwards. A player who leaves in the middle joins as the game makes them: the
+game keeps no size in a character. A mod that writes the size back itself can stop doing so.
+
 ## Who may ride
 
 The host can use the locally loaded mod. A joined player needs a ready Kiln connection with the same

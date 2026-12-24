@@ -169,6 +169,7 @@ public static unsafe partial class World
         if (!scale.IsValid) throw new ArgumentOutOfRangeException(nameof(scale), scale, "every factor finite and above 0");
         _ = TransformScaleRowsStarted;
         var layout = TransformScale.Require();
+        TransformScale.Asked?.Invoke(entity, scale);
         var modId = ModContext.CurrentMod?.Info.Id;
         var write = WriteAt(entity, TransformScale.Component, layout.Offset, scale);
         return TransformScale.Finish(entity, scale, write, modId);
@@ -190,6 +191,8 @@ internal static class TransformScale
         Node? Inner = null, int ArrayLength = 0);
 
     internal static readonly ServiceCapRows Rows = new("kiln.world transform scale", Report);
+    /// <summary>A mod asks for this size (Kiln's ride seats listen: it is what a rider has after their ride).</summary>
+    internal static Action<EntityId, Scale3>? Asked;
     private static Layout? _layout;
     private static IDisposable? _waiting;  // while the row is Pending: reported again every 25 steps until it is decided
 
