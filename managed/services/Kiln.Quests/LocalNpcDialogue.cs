@@ -167,6 +167,16 @@ public static unsafe class LocalNpcDialogue
     private static bool _tickHooked;
     private static ulong _lastDispatchedRevision;
 
+    // Per-revision managed snapshot cache: keeps per-frame polling (e.g. minimap redrawing 28 NPCs at 60 FPS)
+    // allocation-free whenever native Status/Revision/KnowledgeVersion did not move.
+    private static readonly object CacheLock = new();
+    private const int MaxCachedSnapshots = 2048;
+    private static nint _cacheTable;
+    private static uint _cacheStatus, _cacheWhy, _cacheVersion, _cacheLoadedCount;
+    private static ulong _cacheRevision;
+    private static IReadOnlyList<EntityId>? _cachedLoadedNpcs;
+    private static readonly Dictionary<uint, LocalNpcDialogueSnapshot> _cachedSnapshots = new();
+
     /// <summary>True when <c>kiln.knowledge</c> exposes the 1.0 client NPC dialogue snapshot entry points.</summary>
     [AnyThread]
     public static bool Available => KnowledgeNative.NpcDialogue(KnowledgeNative.T) != null;
@@ -237,30 +247,86 @@ public static unsafe class LocalNpcDialogue
         }
     }
 
+    private static void SyncCacheLocked(nint tablePtr, in KnowledgeNative.NpcDialogueSummary sum)
+    {
+        if (_cacheTable == tablePtr && _cacheStatus == sum.Status && _cacheWhy == sum.Why &&
+            _cacheRevision == sum.Revision && _cacheVersion == sum.KnowledgeVersion &&
+            _cacheLoadedCount == sum.LoadedNpcs)
+            return;
+        _cacheTable = tablePtr;
+        _cacheStatus = sum.Status;
+        _cacheWhy = sum.Why;
+        _cacheRevision = sum.Revision;
+        _cacheVersion = sum.KnowledgeVersion;
+        _cacheLoadedCount = sum.LoadedNpcs;
+        _cachedLoadedNpcs = null;
+        _cachedSnapshots.Clear();
+    }
+
     /// <summary>Client entity ids of every NPC currently held in the game's dialogue record map on this client (bounded
     /// by loaded NPCs; empty when not ready or in no world).</summary>
     [AnyThread]
     public static IReadOnlyList<EntityId> LoadedNpcs()
     {
+        if (ModContext.CurrentMod is { Alive: false }) return [];
         var t = KnowledgeNative.NpcDialogue(KnowledgeNative.T);
         if (t == null) return [];
 
-        var sum = new KnowledgeNative.NpcDialogueSummary { Size = (uint)sizeof(KnowledgeNative.NpcDialogueSummary) };
-        uint count = 0;
-        var cap = 64u;
+        var probe = new KnowledgeNative.NpcDialogueSummary { Size = (uint)sizeof(KnowledgeNative.NpcDialogueSummary) };
+        if (t->LocalNpcDialogueSummary(&probe, null, 0, null) != KnowledgeNative.Ok) return [];
+        if (probe.Status != NativeReady || probe.LoadedNpcs == 0)
+        {
+            lock (CacheLock) SyncCacheLocked((nint)t, in probe);
+            return [];
+        }
+        lock (CacheLock)
+        {
+            SyncCacheLocked((nint)t, in probe);
+            if (_cachedLoadedNpcs is { } hit) return hit;
+        }
+
+        const uint StackCap = 64u;
+        var cap = probe.LoadedNpcs <= StackCap ? StackCap : Math.Min(probe.LoadedNpcs + 16u, 4096u);
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            var buf = new uint[cap];
+            var sum = new KnowledgeNative.NpcDialogueSummary { Size = (uint)sizeof(KnowledgeNative.NpcDialogueSummary) };
+            uint count = 0;
             int rc;
-            fixed (uint* p = buf)
-                rc = t->LocalNpcDialogueSummary(&sum, p, cap, &count);
-            if (rc == KnowledgeNative.Ok)
+            EntityId[]? result = null;
+            if (cap <= StackCap)
             {
-                if (sum.Status != NativeReady || count == 0) return [];
-                var take = (int)Math.Min(count, cap);
-                var result = new EntityId[take];
-                for (var i = 0; i < take; i++) result[i] = new EntityId(buf[i]);
-                return Array.AsReadOnly(result);
+                var stack = stackalloc uint[(int)StackCap];
+                rc = t->LocalNpcDialogueSummary(&sum, stack, StackCap, &count);
+                if (rc == KnowledgeNative.Ok)
+                {
+                    if (sum.Status != NativeReady || count == 0) return [];
+                    var take = (int)Math.Min(count, StackCap);
+                    result = new EntityId[take];
+                    for (var i = 0; i < take; i++) result[i] = new EntityId(stack[i]);
+                }
+            }
+            else
+            {
+                var buf = new uint[cap];
+                fixed (uint* p = buf)
+                    rc = t->LocalNpcDialogueSummary(&sum, p, cap, &count);
+                if (rc == KnowledgeNative.Ok)
+                {
+                    if (sum.Status != NativeReady || count == 0) return [];
+                    var take = (int)Math.Min(count, cap);
+                    result = new EntityId[take];
+                    for (var i = 0; i < take; i++) result[i] = new EntityId(buf[i]);
+                }
+            }
+            if (rc == KnowledgeNative.Ok && result is not null)
+            {
+                var ro = Array.AsReadOnly(result);
+                lock (CacheLock)
+                {
+                    SyncCacheLocked((nint)t, in sum);
+                    _cachedLoadedNpcs = ro;
+                }
+                return ro;
             }
             if (rc == KnowledgeNative.BufferTooSmall && count > cap)
             {
@@ -276,6 +342,12 @@ public static unsafe class LocalNpcDialogue
     [AnyThread]
     public static LocalNpcDialogueSnapshot Read(EntityId npc)
     {
+        if (ModContext.CurrentMod is { Alive: false })
+        {
+            return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Off,
+                "the mod has unloaded", 0, 0,
+                LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
+        }
         var t = KnowledgeNative.NpcDialogue(KnowledgeNative.T);
         if (t == null)
         {
@@ -283,25 +355,64 @@ public static unsafe class LocalNpcDialogue
                 "kiln.knowledge is missing or older than 1.0", 0, 0,
                 LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
         }
+
+        var sum = new KnowledgeNative.NpcDialogueSummary { Size = (uint)sizeof(KnowledgeNative.NpcDialogueSummary) };
+        var sumRc = t->LocalNpcDialogueSummary(&sum, null, 0, null);
+        if (sumRc != KnowledgeNative.Ok)
+        {
+            return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Off,
+                $"kiln.knowledge returned {KnowledgeNative.Code(sumRc)}", 0, 0,
+                LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
+        }
+        if (sum.Status != NativeReady)
+        {
+            lock (CacheLock) SyncCacheLocked((nint)t, in sum);
+            return new LocalNpcDialogueSnapshot(npc, MapStatus(sum.Status), Why(sum.Status, sum.Why),
+                sum.Revision, sum.KnowledgeVersion,
+                LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
+        }
         if (npc.IsNone)
         {
-            var sum = ReadSummary(out _, out _);
             return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Unknown,
                 "entity id is none (0)", sum.Revision, sum.KnowledgeVersion,
                 LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
         }
 
-        var optCap = 32u;
-        var questCap = 64u;
+        lock (CacheLock)
+        {
+            SyncCacheLocked((nint)t, in sum);
+            if (_cachedSnapshots.TryGetValue(npc.Value, out var cached)) return cached;
+        }
+
+        const uint StackOptCap = 32u;
+        const uint StackQuestCap = 64u;
+        var optCap = StackOptCap;
+        var questCap = StackQuestCap;
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            var opts = new KnowledgeNative.NpcDialogueOption[optCap];
-            var quests = new uint[questCap];
             var info = new KnowledgeNative.NpcDialogueInfo { Size = (uint)sizeof(KnowledgeNative.NpcDialogueInfo) };
             int rc;
-            fixed (KnowledgeNative.NpcDialogueOption* op = opts)
-            fixed (uint* qp = quests)
-                rc = t->LocalNpcDialogueRead(npc.Value, op, optCap, qp, questCap, &info);
+            LocalNpcDialogueSnapshot? snap = null;
+            if (optCap <= StackOptCap && questCap <= StackQuestCap)
+            {
+                var opts = stackalloc KnowledgeNative.NpcDialogueOption[(int)StackOptCap];
+                var quests = stackalloc uint[(int)StackQuestCap];
+                rc = t->LocalNpcDialogueRead(npc.Value, opts, StackOptCap, quests, StackQuestCap, &info);
+                if (rc == KnowledgeNative.Ok)
+                    snap = BuildSnapshot(npc, in info, opts, StackOptCap, quests, StackQuestCap);
+            }
+            else
+            {
+                var opts = new KnowledgeNative.NpcDialogueOption[optCap];
+                var quests = new uint[questCap];
+                fixed (KnowledgeNative.NpcDialogueOption* op = opts)
+                fixed (uint* qp = quests)
+                {
+                    rc = t->LocalNpcDialogueRead(npc.Value, op, optCap, qp, questCap, &info);
+                    if (rc == KnowledgeNative.Ok)
+                        snap = BuildSnapshot(npc, in info, op, optCap, qp, questCap);
+                }
+            }
 
             if (rc == KnowledgeNative.BufferTooSmall)
             {
@@ -319,53 +430,71 @@ public static unsafe class LocalNpcDialogue
                     LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
             }
 
-            var status = MapStatus(info.Status);
-            if (status != LocalNpcDialogueStatus.Ready)
+            if (snap is not null)
             {
-                return new LocalNpcDialogueSnapshot(npc, status, Why(info.Status, info.Why),
-                    info.Revision, info.KnowledgeVersion,
-                    LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, info.IsFlame != 0,
-                    false, info.DataIndexed != 0, []);
-            }
-
-            var count = (int)Math.Min(info.OptionCount, optCap);
-            var managed = new LocalNpcDialogueOption[count];
-            for (var i = 0; i < count; i++)
-            {
-                var src = opts[i];
-                LocalNpcDialogueHint? staticHint = src.StaticHint == StaticHintUnknown
-                    ? null
-                    : ClampHint(src.StaticHint);
-                bool? heard = src.Heard switch
+                if (info.Revision == sum.Revision && info.KnowledgeVersion == sum.KnowledgeVersion)
                 {
-                    HeardNo => false,
-                    HeardYes => true,
-                    _ => null,
-                };
-                uint[] qids;
-                if (src.QuestCount == 0 || src.QuestOffset >= questCap)
-                {
-                    qids = [];
+                    lock (CacheLock)
+                    {
+                        if (_cacheTable == (nint)t && _cacheStatus == NativeReady && _cacheRevision == info.Revision &&
+                            _cacheVersion == info.KnowledgeVersion && _cachedSnapshots.Count < MaxCachedSnapshots)
+                            _cachedSnapshots[npc.Value] = snap;
+                    }
                 }
-                else
-                {
-                    var takeQ = (int)Math.Min(src.QuestCount, questCap - src.QuestOffset);
-                    qids = new uint[takeQ];
-                    Array.Copy(quests, (int)src.QuestOffset, qids, 0, takeQ);
-                }
-                managed[i] = new LocalNpcDialogueOption(src.OptionId, ClampHint(src.Hint), staticHint, heard,
-                    (src.Flags & OptQuestFlag) != 0, qids);
+                return snap;
             }
-
-            return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Ready, null,
-                info.Revision, info.KnowledgeVersion, ClampHint(info.OverheadHint),
-                ClampHint(info.StrongestOptionHint), info.EligibleHintMask, info.IsFlame != 0,
-                info.HasQuestConversation != 0, info.DataIndexed != 0, managed);
         }
 
         return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Unknown,
             "dialogue snapshot changed while reading; try again", Revision, 0,
             LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, false, false, false, []);
+    }
+
+    private static LocalNpcDialogueSnapshot BuildSnapshot(EntityId npc, in KnowledgeNative.NpcDialogueInfo info,
+        KnowledgeNative.NpcDialogueOption* opts, uint optCap, uint* quests, uint questCap)
+    {
+        var status = MapStatus(info.Status);
+        if (status != LocalNpcDialogueStatus.Ready)
+        {
+            return new LocalNpcDialogueSnapshot(npc, status, Why(info.Status, info.Why),
+                info.Revision, info.KnowledgeVersion,
+                LocalNpcDialogueHint.None, LocalNpcDialogueHint.None, 0, info.IsFlame != 0,
+                false, info.DataIndexed != 0, []);
+        }
+
+        var count = (int)Math.Min(info.OptionCount, optCap);
+        var managed = count == 0 ? [] : new LocalNpcDialogueOption[count];
+        for (var i = 0; i < count; i++)
+        {
+            var src = opts[i];
+            LocalNpcDialogueHint? staticHint = src.StaticHint == StaticHintUnknown
+                ? null
+                : ClampHint(src.StaticHint);
+            bool? heard = src.Heard switch
+            {
+                HeardNo => false,
+                HeardYes => true,
+                _ => null,
+            };
+            uint[] qids;
+            if (src.QuestCount == 0 || src.QuestOffset >= questCap)
+            {
+                qids = [];
+            }
+            else
+            {
+                var takeQ = (int)Math.Min(src.QuestCount, questCap - src.QuestOffset);
+                qids = new uint[takeQ];
+                for (var k = 0; k < takeQ; k++) qids[k] = quests[src.QuestOffset + (uint)k];
+            }
+            managed[i] = new LocalNpcDialogueOption(src.OptionId, ClampHint(src.Hint), staticHint, heard,
+                (src.Flags & OptQuestFlag) != 0, qids);
+        }
+
+        return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Ready, null,
+            info.Revision, info.KnowledgeVersion, ClampHint(info.OverheadHint),
+            ClampHint(info.StrongestOptionHint), info.EligibleHintMask, info.IsFlame != 0,
+            info.HasQuestConversation != 0, info.DataIndexed != 0, managed);
     }
 
     private static KnowledgeNative.NpcDialogueSummary ReadSummary(out bool available, out int rc)
@@ -465,6 +594,14 @@ public static unsafe class LocalNpcDialogue
                 _tickHooked = false;
                 unhookTick = true;
             }
+        }
+        lock (CacheLock)
+        {
+            _cacheTable = 0;
+            _cacheStatus = _cacheWhy = _cacheVersion = _cacheLoadedCount = 0;
+            _cacheRevision = 0;
+            _cachedLoadedNpcs = null;
+            _cachedSnapshots.Clear();
         }
         if (unhookTick) Client.Tick -= OnClientTick;
     }

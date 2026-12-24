@@ -13,6 +13,8 @@ public sealed unsafe class LocalNpcDialogueTests
 {
     private static uint _summaryStatus = 4, _summaryWhy, _version = 12;
     private static ulong _revision = 3;
+    private static int _readCalls;
+    private static int _summaryListCalls;
     private static uint[] _loadedNpcs = [];
     private static readonly Dictionary<uint, FakeNpc> _npcs = [];
 
@@ -36,6 +38,7 @@ public sealed unsafe class LocalNpcDialogueTests
         if (outCount != null) *outCount = (uint)_loadedNpcs.Length;
         if (cap > 0 && outNpcs != null)
         {
+            _summaryListCalls++;
             var n = (int)Math.Min(cap, (uint)_loadedNpcs.Length);
             for (var i = 0; i < n; i++) outNpcs[i] = _loadedNpcs[i];
             if (cap < _loadedNpcs.Length) return KnowledgeNative.BufferTooSmall;
@@ -47,6 +50,7 @@ public sealed unsafe class LocalNpcDialogueTests
     private static int Read(uint npc, KnowledgeNative.NpcDialogueOption* opts, uint optCap,
         uint* quests, uint questCap, KnowledgeNative.NpcDialogueInfo* outInfo)
     {
+        _readCalls++;
         if (outInfo == null || outInfo->Size < 48 || npc == 0) return KnowledgeNative.InvalidArgument;
         if (_summaryStatus != 4)
         {
@@ -138,6 +142,8 @@ public sealed unsafe class LocalNpcDialogueTests
     private static void Reset(uint status = 4, uint why = 0)
     {
         (_summaryStatus, _summaryWhy, _version, _revision) = (status, why, 12, 3);
+        _readCalls = 0;
+        _summaryListCalls = 0;
         _loadedNpcs = [];
         _npcs.Clear();
     }
@@ -298,6 +304,94 @@ public sealed unsafe class LocalNpcDialogueTests
             _revision = 5;
             LocalNpcDialogue.PollChanged();
             Assert.Equal([4ul], seen);
+            return 0;
+        });
+    }
+
+    [Fact]
+    public void Per_frame_read_and_loaded_npcs_cache_by_revision_and_invalidate_on_change()
+    {
+        Reset();
+        _loadedNpcs = [101u];
+        _npcs[101u] = new FakeNpc(4, 0, 1, 1, 2, false, true, true, [
+            new FakeOption(0x4001u, Hint: 1, StaticHint: 1, Heard: 1, Flags: 1, QuestIds: [0x1001u]),
+        ]);
+        With(Full, () =>
+        {
+            var first = LocalNpcDialogue.Read(new EntityId(101u));
+            var second = LocalNpcDialogue.Read(new EntityId(101u));
+            var third = LocalNpcDialogue.Read(new EntityId(101u));
+            Assert.Same(first, second);
+            Assert.Same(first, third);
+            Assert.Equal(1, _readCalls);
+
+            var list1 = LocalNpcDialogue.LoadedNpcs();
+            var list2 = LocalNpcDialogue.LoadedNpcs();
+            Assert.Same(list1, list2);
+            Assert.Equal(1, _summaryListCalls);
+
+            // Revision advances -> cache refreshes immediately.
+            _revision = 4;
+            _npcs[101u] = new FakeNpc(4, 0, 0, 0, 1, false, false, true, [
+                new FakeOption(0x4005u, Hint: 0, StaticHint: 0, Heard: 2, Flags: 0, QuestIds: []),
+            ]);
+            var updated = LocalNpcDialogue.Read(new EntityId(101u));
+            Assert.NotSame(first, updated);
+            Assert.False(updated.HasQuestConversation);
+            Assert.Equal(2, _readCalls);
+
+            // Leaving world without changing revision invalidates cached snapshots immediately.
+            _summaryStatus = 1;
+            var noWorld = LocalNpcDialogue.Read(new EntityId(101u));
+            Assert.Equal(LocalNpcDialogueStatus.NoWorld, noWorld.Status);
+            Assert.Empty(LocalNpcDialogue.LoadedNpcs());
+            return 0;
+        });
+    }
+
+    [Fact]
+    public void Asker_scenarios_crafting_only_and_multiple_quest_options_with_heard_actionable()
+    {
+        Reset();
+        _loadedNpcs = [10u, 20u];
+        // Ordinary / crafting-only NPC with an unrelated Hint option -> HasQuestConversation is false.
+        _npcs[10u] = new FakeNpc(4, 0, 1, 1, 2, false, false, true, [
+            new FakeOption(0x5001u, Hint: 1, StaticHint: 1, Heard: 1, Flags: 0, QuestIds: []),
+        ]);
+        // Survivor with two quest topics: one unheard Barber Hint, one already-heard MainQuest that stays actionable.
+        _npcs[20u] = new FakeNpc(4, 0, 1, 1, (1 << 0) | (1 << 1), false, true, true, [
+            new FakeOption(0x4001u, Hint: 1, StaticHint: 1, Heard: 1, Flags: 1, QuestIds: [0x1001u]),
+            new FakeOption(0x4002u, Hint: 0, StaticHint: 3, Heard: 2, Flags: 1, QuestIds: [0x1002u]),
+        ]);
+        With(Full, () =>
+        {
+            var plain = LocalNpcDialogue.Read(new EntityId(10u));
+            Assert.True(plain.IsReady);
+            Assert.False(plain.HasQuestConversation);
+            Assert.False(plain.HasUnheardQuestConversation);
+
+            var both = LocalNpcDialogue.Read(new EntityId(20u));
+            Assert.True(both.IsReady);
+            Assert.True(both.HasQuestConversation);
+            Assert.True(both.HasUnheardQuestConversation);
+
+            // Complete/remove the first quest topic; the heard actionable quest topic keeps HasQuestConversation true.
+            _revision = 4;
+            _npcs[20u] = new FakeNpc(4, 0, 0, 0, 1, false, true, true, [
+                new FakeOption(0x4002u, Hint: 0, StaticHint: 3, Heard: 2, Flags: 1, QuestIds: [0x1002u]),
+            ]);
+            var remaining = LocalNpcDialogue.Read(new EntityId(20u));
+            Assert.True(remaining.IsReady);
+            Assert.True(remaining.HasQuestConversation);
+            Assert.False(remaining.HasUnheardQuestConversation);
+
+            // Clear the last qualifying topic -> HasQuestConversation clears without relog.
+            _revision = 5;
+            _npcs[20u] = new FakeNpc(4, 0, 0, 0, 0, false, false, true, []);
+            var cleared = LocalNpcDialogue.Read(new EntityId(20u));
+            Assert.True(cleared.IsReady);
+            Assert.False(cleared.HasQuestConversation);
+            Assert.False(cleared.HasUnheardQuestConversation);
             return 0;
         });
     }

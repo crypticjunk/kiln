@@ -235,12 +235,20 @@ struct FakeWorld {
     int read_map_calls = 0;
     int eval_heard_calls = 0;
     bool fault_map = false;
+    bool retry_map = false;
     bool fault_eval = false;
+    nd::Store* stop_during_read = nullptr;
+    uint32_t stop_session = 0;
 };
 
 nd::ReadMapStatus fake_read_map(uintptr_t, std::vector<nd::RawNpcRecord>& out, void* user) {
     auto* w = static_cast<FakeWorld*>(user);
     ++w->read_map_calls;
+    if (w->stop_during_read) {
+        w->stop_during_read->world_stopped(w->stop_session);
+        w->stop_during_read = nullptr;
+    }
+    if (w->retry_map) return nd::ReadMapStatus::Retry;
     if (w->fault_map) return nd::ReadMapStatus::Fault;
     out = w->records;
     return nd::ReadMapStatus::Ok;
@@ -417,6 +425,57 @@ void test_fault_latch() {
     assert(sum.status == KILN_NPC_DLG_OFF && sum.why == KILN_NPC_DLG_WHY_FAULTED);
 }
 
+void test_retry_and_mid_read_world_stop() {
+    nd::Store store;
+    FakeWorld w;
+    w.index = make_fixture_index();
+    nd::RawNpcRecord npc101{};
+    npc101.entity_id = 101;
+    npc101.status = nd::kRecordReadyStatus;
+    npc101.max_hint = 1;
+    npc101.options = {{kOptBarber, 1}};
+    w.records = {npc101};
+
+    nd::Frame f{};
+    f.world = 0x1000;
+    f.ui_play = 0x2000;
+    f.knowledge = 0x3000;
+    f.session = 1;
+    f.local_player = 7;
+    f.version_ok = true;
+    f.version = 10;
+
+    store.world_started(1);
+    store.step(f, &fake_read_map, &fake_eval_heard, &fake_ensure_index, &w);
+    KilnNpcDialogueSummary sum{};
+    sum.size = sizeof sum;
+    assert(store.summary(&sum, nullptr, 0, nullptr) == KILN_OK);
+    assert(sum.status == KILN_NPC_DLG_READY && sum.loaded_npcs == 1 && sum.revision == 1);
+
+    // Transient mid-read map mutation returns Retry: must NOT latch faulted, must keep prior snapshot intact.
+    w.retry_map = true;
+    store.step(f, &fake_read_map, &fake_eval_heard, &fake_ensure_index, &w);
+    assert(!store.faulted());
+    assert(store.summary(&sum, nullptr, 0, nullptr) == KILN_OK);
+    assert(sum.status == KILN_NPC_DLG_READY && sum.loaded_npcs == 1 && sum.revision == 1);
+
+    // Next clean pass recovers immediately and publishes updated options.
+    w.retry_map = false;
+    w.records[0].options.push_back({kOptFlavor, 0});
+    store.step(f, &fake_read_map, &fake_eval_heard, &fake_ensure_index, &w);
+    assert(store.summary(&sum, nullptr, 0, nullptr) == KILN_OK);
+    assert(sum.status == KILN_NPC_DLG_READY && sum.revision == 2);
+
+    // World stops in the middle of read_map: torn snapshot must be discarded and NO_WORLD reported.
+    w.stop_during_read = &store;
+    w.stop_session = 1;
+    f.version = 11;
+    store.step(f, &fake_read_map, &fake_eval_heard, &fake_ensure_index, &w);
+    assert(!store.faulted());
+    assert(store.summary(&sum, nullptr, 0, nullptr) == KILN_OK);
+    assert(sum.status == KILN_NPC_DLG_NO_WORLD && sum.loaded_npcs == 0);
+}
+
 void test_concurrent_reads_and_steps() {
     nd::Store store;
     FakeWorld w;
@@ -466,6 +525,7 @@ int main() {
     test_data_index();
     test_store_lifecycle_and_reads();
     test_fault_latch();
+    test_retry_and_mid_read_world_stop();
     test_concurrent_reads_and_steps();
     std::printf("local_npc_dialogue_test: PASS\n");
     return 0;

@@ -57,6 +57,7 @@ std::mutex g_index_mu;
 std::shared_ptr<const nd::DialogueDataIndex> g_index;
 const void* g_index_journal_ptr = nullptr;
 size_t g_index_journal_len = 0;
+std::atomic<uint64_t> g_index_epoch{0};
 
 bool read_const(const char* name, int64_t* out) { return g_api->constant && g_api->constant(kstr(name), out) == KILN_OK; }
 
@@ -69,14 +70,23 @@ void report_fault(const char* what, int status) {
         c->report(g_owner, kstr(kFeature), KILN_CAP_UNAVAILABLE, KILN_CAP_REASON_FAULTED, KilnStr{kWhy, sizeof kWhy - 1});
 }
 
-// Reflects GameKnowledgeQueryResource(.actions) -> element struct -> { type (enum Knowledge/Query), query }
+// Reflects GameKnowledgeQueryResource(.actions) -> element struct -> { type (enum Knowledge/Query/Dialog), query }
 // by name from kiln.types, with zero compiled-in offsets or enum numbers.
 nd::QueryActionLayout reflect_query_actions(const KilnTypesApi* T, const qb::Layout& L) {
     nd::QueryActionLayout out{};
     if (!T || !T->type_by_name || !T->type_info || !T->type_field || !T->type_enum) return out;
+    auto unwrap = [&](const KilnType* ty) -> const KilnType* {
+        for (int i = 0; ty && i < 8; ++i) {
+            KilnTypeInfo ti{};
+            ti.size = sizeof ti;
+            if (T->type_info(ty, &ti) != KILN_OK || ti.kind != KILN_TYPE_TYPEDEF || !ti.inner) return ty;
+            ty = ti.inner;
+        }
+        return ty;
+    };
     const KilnType* action_elem = nullptr;
     for (const char* owner_name : {"keen::GameKnowledgeQueryResource", "keen::GameKnowledgeQueryResourceBase"}) {
-        const KilnType* owner = T->type_by_name(kstr(owner_name));
+        const KilnType* owner = unwrap(T->type_by_name(kstr(owner_name)));
         if (!owner) continue;
         KilnTypeInfo bi{};
         bi.size = sizeof bi;
@@ -88,7 +98,8 @@ nd::QueryActionLayout reflect_query_actions(const KilnTypesApi* T, const qb::Lay
                 out.actions_off = static_cast<uint32_t>(f.offset);
                 KilnTypeInfo ai{};
                 ai.size = sizeof ai;
-                if (f.type && T->type_info(f.type, &ai) == KILN_OK) action_elem = ai.inner;
+                const KilnType* ft = unwrap(f.type);
+                if (ft && T->type_info(ft, &ai) == KILN_OK) action_elem = unwrap(ai.inner);
                 break;
             }
         }
@@ -107,7 +118,7 @@ nd::QueryActionLayout reflect_query_actions(const KilnTypesApi* T, const qb::Lay
         const std::string_view n(f.name.ptr, f.name.len);
         if (n == "type") {
             out.action_type = static_cast<uint32_t>(f.offset);
-            kind_enum = f.type;
+            kind_enum = unwrap(f.type);
             got_type = true;
         } else if (n == "query") {
             out.action_query = static_cast<uint32_t>(f.offset);
@@ -129,6 +140,9 @@ nd::QueryActionLayout reflect_query_actions(const KilnTypesApi* T, const qb::Lay
         } else if (sv == "Query" || sv == "query") {
             out.kind_query = static_cast<uint8_t>(val);
             out.has_kind_query = true;
+        } else if (sv == "Dialog" || sv == "dialog") {
+            out.kind_dialog = static_cast<uint8_t>(val);
+            out.has_kind_dialog = true;
         }
     }
     (void)L;
@@ -153,8 +167,15 @@ bool pick_game_resource(const KilnAssetsApi* A, uint32_t type, KilnAssetKey* out
 }
 
 // Lazily builds the static journal + query db + NpcDialog template index via kiln.assets (includes mods' native quests
-// and dialogues served through kiln.assets). Rebuilds automatically if the journal resource bytes moved.
+// and dialogues served through kiln.assets). Verified once per world epoch so steady-state client ticks make zero
+// kiln.assets lookups or allocations; rebuilds automatically if the journal resource bytes moved across worlds.
 std::shared_ptr<const nd::DialogueDataIndex> ensure_data_index(void*) {
+    const uint64_t cur_epoch = store().world_epoch();
+    if (g_index_epoch.load(std::memory_order_acquire) == cur_epoch) {
+        std::lock_guard lk(g_index_mu);
+        if (g_index) return g_index;
+    }
+
     if (!qb::layout_set()) ensure_layout();
     const qb::Layout& L = qb::layout();
     if (!L.has(qb::kPartJournal | qb::kPartTemplates | qb::kPartLines) || !L.blob_count) return nullptr;
@@ -172,7 +193,10 @@ std::shared_ptr<const nd::DialogueDataIndex> ensure_data_index(void*) {
 
     {
         std::lock_guard lk(g_index_mu);
-        if (g_index && g_index_journal_ptr == jptr && g_index_journal_len == jlen) return g_index;
+        if (g_index && g_index_journal_ptr == jptr && g_index_journal_len == jlen) {
+            g_index_epoch.store(cur_epoch, std::memory_order_release);
+            return g_index;
+        }
     }
 
     auto idx = std::make_shared<nd::DialogueDataIndex>();
@@ -213,6 +237,7 @@ std::shared_ptr<const nd::DialogueDataIndex> ensure_data_index(void*) {
     g_index = idx;
     g_index_journal_ptr = jptr;
     g_index_journal_len = jlen;
+    g_index_epoch.store(cur_epoch, std::memory_order_release);
     KI("client NPC dialogue data index built (%zu options indexed)", idx->option_count());
     return g_index;
 }
@@ -275,63 +300,81 @@ nd::Frame sample_frame(void*) {
     return f;
 }
 
+struct MapHeader {
+    uint32_t count = 0;
+    uint64_t cap = 0;
+    uintptr_t bits = 0;
+    uintptr_t keys = 0;
+    uintptr_t values = 0;
+    bool operator==(const MapHeader&) const = default;
+};
+
+bool read_map_header(uintptr_t map, const nd::MapLayout& L, MapHeader& h) {
+    h = {};
+    if (!rd(map + L.map_count, &h.count) || !rd(map + L.map_cap, &h.cap)) return false;
+    if (h.count == 0 || h.cap == 0) return true;
+    return rd(map + L.map_bits, &h.bits) && rd(map + L.map_keys, &h.keys) && rd(map + L.map_values, &h.values);
+}
+
+bool header_sane(const MapHeader& h) {
+    if (h.cap == 0) return h.count == 0;
+    if (h.cap > nd::kMaxMapCap || (h.cap & (h.cap - 1u)) != 0 || h.count > h.cap) return false;
+    return h.count == 0 || (h.bits && h.keys && h.values);
+}
+
 // Reads occupied slots of G38UiPlayData + play_map under SEH (through rd / copy_guarded). Bounded by kMaxLoadedNpcs
-// and kMaxOptionsPerNpc; returns Fault on unreadable/corrupt pointers.
+// and kMaxOptionsPerNpc; re-checks the map header after scanning so a concurrent mutation/rehash returns Retry rather
+// than publishing torn data or latching a permanent fault. Only real faults or impossible layouts return Fault.
 nd::ReadMapStatus read_dialog_map(uintptr_t ui_play, std::vector<nd::RawNpcRecord>& out, void*) {
     out.clear();
     const nd::MapLayout& L = g_map_layout;
     const uintptr_t map = ui_play + static_cast<uintptr_t>(L.play_map);
 
-    uint32_t count = 0;
-    uint64_t cap = 0;
-    uintptr_t bits_ptr = 0, keys_ptr = 0, values_ptr = 0;
-    if (!rd(map + L.map_count, &count) || !rd(map + L.map_cap, &cap)) {
+    MapHeader h1{};
+    if (!read_map_header(map, L, h1)) {
         report_fault("dialog map header", 0);
         return nd::ReadMapStatus::Fault;
     }
-    if (count == 0 || cap == 0) return nd::ReadMapStatus::Ok;
-    if (cap > nd::kMaxMapCap || count > cap) {
-        report_fault("dialog map bounds", 0);
+    auto fault_or_retry = [&](const char* what) -> nd::ReadMapStatus {
+        MapHeader h2{};
+        if (read_map_header(map, L, h2) && h2 != h1) return nd::ReadMapStatus::Retry;
+        report_fault(what, 0);
         return nd::ReadMapStatus::Fault;
-    }
-    if (!rd(map + L.map_bits, &bits_ptr) || !rd(map + L.map_keys, &keys_ptr) || !rd(map + L.map_values, &values_ptr) ||
-        !bits_ptr || !keys_ptr || !values_ptr) {
-        report_fault("dialog map pointers", 0);
-        return nd::ReadMapStatus::Fault;
-    }
+    };
+    if (!header_sane(h1)) return fault_or_retry("dialog map bounds");
+    if (h1.count == 0 || h1.cap == 0) return nd::ReadMapStatus::Ok;
 
-    const uint64_t words = (cap + 63u) / 64u;
-    std::vector<uint64_t> bits(static_cast<size_t>(words));
-    if (!copy_guarded(bits.data(), reinterpret_cast<const void*>(bits_ptr), bits.size() * sizeof(uint64_t))) {
-        report_fault("dialog map bitmap", 0);
-        return nd::ReadMapStatus::Fault;
-    }
+    // Post-thread-only reusable bitmap buffer (read_dialog_map runs strictly inside Store::stepping_ guard).
+    static std::vector<uint64_t> bits;
+    const uint64_t words = (h1.cap + 63u) / 64u;
+    bits.resize(static_cast<size_t>(words));
+    if (!copy_guarded(bits.data(), reinterpret_cast<const void*>(h1.bits), bits.size() * sizeof(uint64_t)))
+        return fault_or_retry("dialog map bitmap");
 
-    out.reserve(std::min<uint32_t>(count, nd::kMaxLoadedNpcs));
+    out.reserve(std::min<uint32_t>(h1.count, nd::kMaxLoadedNpcs));
     uint32_t seen = 0;
-    for (uint64_t w = 0; w < words && seen < count && seen < nd::kMaxLoadedNpcs; ++w) {
+    for (uint64_t w = 0; w < words && seen < h1.count && seen < nd::kMaxLoadedNpcs; ++w) {
         uint64_t mask = bits[static_cast<size_t>(w)];
-        while (mask && seen < count && seen < nd::kMaxLoadedNpcs) {
+        while (mask && seen < h1.count && seen < nd::kMaxLoadedNpcs) {
             const uint32_t bit = static_cast<uint32_t>(std::countr_zero(mask));
             mask &= mask - 1u;
             const uint64_t slot = w * 64u + bit;
-            if (slot >= cap) break;
+            if (slot >= h1.cap) break;
 
             uint32_t entity_id = 0;
-            if (!rd(keys_ptr + static_cast<uintptr_t>(slot * sizeof(uint32_t)), &entity_id)) {
-                report_fault("dialog map key", 0);
-                return nd::ReadMapStatus::Fault;
-            }
+            if (!rd(h1.keys + static_cast<uintptr_t>(slot * sizeof(uint32_t)), &entity_id))
+                return fault_or_retry("dialog map key");
             if (!entity_id) continue;
 
-            const uintptr_t rec = values_ptr + static_cast<uintptr_t>(slot * static_cast<uint64_t>(L.rec_size));
+            const uintptr_t rec = h1.values + static_cast<uintptr_t>(slot * static_cast<uint64_t>(L.rec_size));
             uint32_t status = 0;
             uint8_t is_flame = 0, max_hint = 0;
             if (!rd(rec + L.rec_status, &status) || !rd(rec + L.rec_is_flame, &is_flame) ||
-                !rd(rec + L.rec_max_hint, &max_hint)) {
-                report_fault("dialog record fields", 0);
-                return nd::ReadMapStatus::Fault;
-            }
+                !rd(rec + L.rec_max_hint, &max_hint))
+                return fault_or_retry("dialog record fields");
+            // kiln-game-value: not a game value: sanity guard against struct drift on a new build (status is 0..2, hint 0..3)
+            if (status > 16 || (status == nd::kRecordReadyStatus && (is_flame > 1 || max_hint > 16)))
+                return fault_or_retry("dialog record layout");
 
             nd::RawNpcRecord row;
             row.entity_id = entity_id;
@@ -342,21 +385,20 @@ nd::ReadMapStatus read_dialog_map(uintptr_t ui_play, std::vector<nd::RawNpcRecor
             if (status == nd::kRecordReadyStatus) {
                 uintptr_t opt_list = 0;
                 uint64_t opt_count = 0;
-                if (!rd(rec + L.rec_options_list, &opt_list) || !rd(rec + L.rec_options_count, &opt_count)) {
-                    report_fault("dialog record options header", 0);
-                    return nd::ReadMapStatus::Fault;
-                }
+                if (!rd(rec + L.rec_options_list, &opt_list) || !rd(rec + L.rec_options_count, &opt_count))
+                    return fault_or_retry("dialog record options header");
+                if (opt_count > 4096 || (opt_count > 0 && !opt_list))
+                    return fault_or_retry("dialog record options bounds");
                 const uint64_t take = std::min<uint64_t>(opt_count, nd::kMaxOptionsPerNpc);
-                if (take > 0 && opt_list) {
+                if (take > 0) {
                     row.options.reserve(static_cast<size_t>(take));
                     for (uint64_t i = 0; i < take; ++i) {
                         const uintptr_t entry = opt_list + static_cast<uintptr_t>(i * static_cast<uint64_t>(L.entry_size));
                         uint32_t opt_id = 0;
                         uint8_t opt_hint = 0;
-                        if (!rd(entry + L.entry_line, &opt_id) || !rd(entry + L.entry_hint, &opt_hint)) {
-                            report_fault("dialog option entry", 0);
-                            return nd::ReadMapStatus::Fault;
-                        }
+                        if (!rd(entry + L.entry_line, &opt_id) || !rd(entry + L.entry_hint, &opt_hint))
+                            return fault_or_retry("dialog option entry");
+                        if (opt_hint > 16) return fault_or_retry("dialog option layout");
                         if (opt_id) row.options.push_back(nd::RawOption{opt_id, opt_hint});
                     }
                 }
@@ -364,6 +406,17 @@ nd::ReadMapStatus read_dialog_map(uintptr_t ui_play, std::vector<nd::RawNpcRecor
             out.push_back(std::move(row));
             ++seen;
         }
+    }
+
+    // Confirm the map header did not move or rehash while scanning slots.
+    MapHeader h2{};
+    if (!read_map_header(map, L, h2)) {
+        report_fault("dialog map tail check", 0);
+        return nd::ReadMapStatus::Fault;
+    }
+    if (h2 != h1) {
+        out.clear();
+        return nd::ReadMapStatus::Retry;
     }
     return nd::ReadMapStatus::Ok;
 }

@@ -80,8 +80,10 @@ struct QueryActionLayout {
     uint32_t action_query = 0; // offset of Action.query (KnowledgeQueryData)
     uint8_t kind_knowledge = 0;
     uint8_t kind_query = 0;
+    uint8_t kind_dialog = 0;
     bool has_kind_knowledge = false;
     bool has_kind_query = false;
+    bool has_kind_dialog = false;
 
     bool valid(const qb::Layout& L) const {
         return L.has(qb::kPartQueries) && L.query_ok() && actions_off > 0 && action_size > 0 &&
@@ -136,7 +138,7 @@ public:
                 const uint8_t kind = bytes[ae + A.action_type];
                 qb::Query q{};
                 if (!qb::decode_query(L, bytes + ae + A.action_query, &q) || !q.id) continue;
-                if (kind == A.kind_knowledge) {
+                if (kind == A.kind_knowledge || (A.has_kind_dialog && kind == A.kind_dialog)) {
                     if (q.type == qb::kQueryExtern) query_nested_[qid].push_back(q.id);
                     else query_knowledge_[qid].push_back(q.id);
                 } else if (kind == A.kind_query) {
@@ -356,6 +358,8 @@ struct RawNpcRecord {
     uint8_t is_flame = 0;
     uint8_t max_hint = 0;
     std::vector<RawOption> options;
+
+    bool operator==(const RawNpcRecord&) const = default;
 };
 
 struct PublishedOption {
@@ -385,6 +389,7 @@ struct PublishedNpc {
 enum class ReadMapStatus : uint8_t {
     Ok = 0,
     Fault = 1,
+    Retry = 2,
 };
 
 class Store {
@@ -401,6 +406,7 @@ public:
 
     bool active() const { return active_.load(std::memory_order_acquire); }
     bool faulted() const { return faulted_.load(std::memory_order_acquire); }
+    uint64_t world_epoch() const { return world_epoch_.load(std::memory_order_acquire); }
 
     void world_started(uint32_t session) {
         std::lock_guard lk(mu_);
@@ -427,8 +433,15 @@ public:
     }
 
     void refresh_session(Frame (*poll)() noexcept) {
+        const uintptr_t pub_world = published_world_.load(std::memory_order_acquire);
+        if (!pub_world) return;
         const auto epoch = world_epoch_.load(std::memory_order_acquire);
+        const uint32_t pub_session = published_session_.load(std::memory_order_acquire);
+        const uint32_t pub_player = published_player_.load(std::memory_order_acquire);
         const auto now = poll();
+        if (pub_world == now.world && pub_session == now.session &&
+            (!now.local_player || !pub_player || pub_player == now.local_player))
+            return;
         std::lock_guard lk(mu_);
         if (epoch == world_epoch_.load(std::memory_order_relaxed) && frame_.world &&
             (frame_.world != now.world || frame_.session != now.session ||
@@ -579,9 +592,11 @@ private:
             index.reset();
         }
 
-        std::vector<RawNpcRecord> raw;
+        scratch_raw_.clear();
         try {
-            if (read_map(f.ui_play, raw, user) != ReadMapStatus::Ok) {
+            const ReadMapStatus st = read_map(f.ui_play, scratch_raw_, user);
+            if (st == ReadMapStatus::Retry) return;
+            if (st != ReadMapStatus::Ok) {
                 set_off(KILN_NPC_DLG_WHY_FAULTED);
                 return;
             }
@@ -592,6 +607,22 @@ private:
 
         if (world_epoch_.load(std::memory_order_acquire) != epoch) return;
 
+        const bool indexed = index && index->built();
+        // Steady-state fast path: when the dialog map records, knowledge version, index availability, and world epoch
+        // are identical to the last committed pass, verify post-read world consistency and skip rebuilding the map.
+        if (has_last_raw_ && last_epoch_ == epoch && last_version_ == f.version && last_indexed_ == indexed &&
+            scratch_raw_ == last_raw_) {
+            if (sample) {
+                try {
+                    const Frame after = sample(user);
+                    if (after.why_off == KILN_NPC_DLG_WHY_FAULTED) set_off(KILN_NPC_DLG_WHY_FAULTED);
+                } catch (...) {
+                    set_off(KILN_NPC_DLG_WHY_FAULTED);
+                }
+            }
+            return;
+        }
+
         // Refresh heard cache only when knowledge_version or world epoch moved.
         if (heard_cache_epoch_ != epoch || heard_cache_version_ != f.version) {
             heard_cache_.clear();
@@ -601,7 +632,7 @@ private:
 
         std::map<uint32_t, PublishedNpc> next;
         try {
-            for (const RawNpcRecord& r : raw) {
+            for (const RawNpcRecord& r : scratch_raw_) {
                 if (!r.entity_id) continue;
                 PublishedNpc pn;
                 pn.entity_id = r.entity_id;
@@ -664,28 +695,37 @@ private:
             }
         }
 
-        std::lock_guard lk(mu_);
-        if (after.why_off == KILN_NPC_DLG_WHY_FAULTED) {
-            off_locked(KILN_NPC_DLG_WHY_FAULTED);
-            return;
-        }
-        if (world_epoch_.load(std::memory_order_relaxed) != epoch || !after.same_world(f) ||
-            after.version != f.version || !after.version_ok)
-            return;
+        {
+            std::lock_guard lk(mu_);
+            if (after.why_off == KILN_NPC_DLG_WHY_FAULTED) {
+                off_locked(KILN_NPC_DLG_WHY_FAULTED);
+                return;
+            }
+            if (world_epoch_.load(std::memory_order_relaxed) != epoch || !after.same_world(f) ||
+                after.version != f.version || !after.version_ok)
+                return;
 
-        const bool indexed = index && index->built();
-        const bool changed = !has_pass_ || data_indexed_ != indexed || npcs_ != next;
-        has_pass_ = true;
-        data_indexed_ = indexed;
-        published_version_ = f.version;
-        if (changed) {
-            npcs_ = std::move(next);
-            ++revision_;
+            const bool changed = !has_pass_ || data_indexed_ != indexed || npcs_ != next;
+            has_pass_ = true;
+            data_indexed_ = indexed;
+            published_version_ = f.version;
+            if (changed) {
+                npcs_ = std::move(next);
+                ++revision_;
+            }
         }
+        last_raw_.swap(scratch_raw_);
+        last_epoch_ = epoch;
+        last_version_ = f.version;
+        last_indexed_ = indexed;
+        has_last_raw_ = true;
     }
 
     void reset_world_locked() {
         frame_ = {};
+        published_world_.store(0, std::memory_order_release);
+        published_session_.store(0, std::memory_order_release);
+        published_player_.store(0, std::memory_order_release);
         world_epoch_.fetch_add(1, std::memory_order_acq_rel);
         const bool had_data = has_pass_ || !npcs_.empty();
         npcs_.clear();
@@ -709,6 +749,9 @@ private:
         stopped_ = false;
         if (!frame_.same_world(f) || frame_.version_ok != f.version_ok) reset_world_locked();
         frame_ = f;
+        published_world_.store(f.world, std::memory_order_release);
+        published_session_.store(f.session, std::memory_order_release);
+        published_player_.store(f.local_player, std::memory_order_release);
         return f.world && f.ui_play && f.knowledge && f.version_ok;
     }
 
@@ -724,6 +767,9 @@ private:
     std::atomic<bool> faulted_{false};
     std::atomic<bool> stepping_{false};
     std::atomic<uint64_t> world_epoch_{1};
+    std::atomic<uintptr_t> published_world_{0};
+    std::atomic<uint32_t> published_session_{0};
+    std::atomic<uint32_t> published_player_{0};
 
     uint32_t why_off_ = KILN_NPC_DLG_WHY_NONE;
     uint32_t lifecycle_session_ = 0;
@@ -736,10 +782,16 @@ private:
     Frame frame_{};
     std::map<uint32_t, PublishedNpc> npcs_;
 
-    // Post-thread-only per-version heard cache (only touched inside stepping_ guard).
+    // Post-thread-only scratch & per-version heard cache (only touched inside stepping_ guard).
     uint64_t heard_cache_epoch_ = 0;
     uint32_t heard_cache_version_ = 0;
     std::unordered_map<uint32_t, uint8_t> heard_cache_;
+    std::vector<RawNpcRecord> scratch_raw_;
+    std::vector<RawNpcRecord> last_raw_;
+    uint64_t last_epoch_ = 0;
+    uint32_t last_version_ = 0;
+    bool last_indexed_ = false;
+    bool has_last_raw_ = false;
 };
 
 }  // namespace kiln::knowledge::npc_dialogue
