@@ -163,6 +163,38 @@ void State::refuse(const std::string& why) {
     reason = "mod " + mod + ", state " + name + ": " + why;
 }
 
+std::vector<std::string> refusal_lines(const std::vector<State>& states) {
+    constexpr size_t kNamed = 5;
+    std::vector<std::pair<std::string, std::vector<const State*>>> same;  // by what they were refused for, in order of first appearance
+    for (const State& st : states) {
+        if ((st.status && *st.status == "live") || st.merge_unavailable) continue;
+        const std::string own = "mod " + st.mod + ", state " + st.name + ": ", why = st.reason.value_or("refused");
+        const std::string key = !st.log_as.empty() ? st.log_as : why.starts_with(own) ? why.substr(own.size()) : why;
+        auto f = std::find_if(same.begin(), same.end(), [&](const auto& x) { return x.first == key; });
+        if (f == same.end()) same.push_back({key, {&st}});
+        else f->second.push_back(&st);
+    }
+    std::vector<std::string> out;
+    for (const auto& [key, held] : same) {
+        if (held.size() == 1) {
+            out.push_back(held[0]->reason.value_or("refused"));
+            continue;
+        }
+        std::vector<std::pair<std::string, size_t>> mods;
+        std::string named, per_mod;
+        for (const State* st : held) {
+            auto m = std::find_if(mods.begin(), mods.end(), [&](const auto& x) { return x.first == st->mod; });
+            if (m == mods.end()) mods.push_back({st->mod, 1});
+            else ++m->second;
+        }
+        for (const auto& [mod, n] : mods) per_mod += (per_mod.empty() ? "mod " : ", mod ") + mod + ": " + std::to_string(n);
+        for (size_t i = 0; i < std::min(held.size(), kNamed); ++i) named += (i ? ", " : "") + held[i]->mod + "/" + held[i]->name;
+        out.push_back(std::to_string(held.size()) + " player states refused (" + per_mod + "; " + (held.size() > kNamed ? "first " : "") + named + "): " + key +
+                      ". Each has its own reason in kiln/data/playeranim/status.json");
+    }
+    return out;
+}
+
 void State::mark_unavailable(const std::string& why) {
     if (status && *status == "refused") return;  // preserve the definition's own refusal
     refuse("the merge is off: " + why);  // the reference merge report still uses "refused"

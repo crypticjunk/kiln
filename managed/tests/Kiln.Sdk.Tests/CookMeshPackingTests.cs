@@ -121,6 +121,7 @@ public sealed class CookMeshPackingTests : IDisposable
     [Theory]
     [InlineData("""{ "format": 1, "entries": [ { "kind": "blob", "kind": "blob", "file": "cooked/a.blob" } ] }""")]
     [InlineData("""{ "format": 1, "entries": [ """)]
+    [InlineData("""{ "format": 1, "entries": [ { "kind": "resource", "file": "cooked/\uD800.bin" } ] }""")]
     public void A_manifest_that_does_not_read_is_packed_as_it_is(string text)
     {
         Write("mod/assets/assets.json", text);

@@ -291,6 +291,11 @@ any path (`"Faction.faction": "Vukah"`, `"LifeTime.lifeTime": ">2"`, a list = an
 | arsenal attacks and rules | by the AI while choosing | next decision | server-only | same |
 | skill node costs | at unlock | next unlock | the client's skill-tree UI checks its own costs [client checklist] | right |
 
+Entities of templates only Kiln has (clones) reach a joining Kiln client after its content answer. Entities of the game's own
+templates are not held back, so one can reach a client before a changed value does. A value the server wrote into the template
+and also set on the living entity is not sent at all: the client takes it from its own template. For an NPC's look, set it on
+the NPC ([appearance.md](appearance.md)), not on the template too.
+
 ### Global edits vs one creature
 A `templates` / `arsenals` change is **global**: template data is one shared, read-only copy per template, so every
 entity of that template, now and later, sees it. Per-creature changes are kiln.creatures': its per-entity setters

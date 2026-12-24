@@ -56,6 +56,7 @@ native/services/players/player_input.cpp	raw_hook 1, symbol_lookup 1
 native/services/queries/cells.cpp	fn_cast 4, symbol_lookup 1
 native/services/queries/queries.cpp	symbol_lookup 1
 native/services/queries/water.cpp	symbol_lookup 1
+native/services/recipe_list.h	symbol_lookup 1
 native/services/repl/messages.cpp	symbol_lookup 5
 native/services/rules/base_count.cpp	symbol_lookup 4
 native/services/rules/creative.cpp	symbol_lookup 5
@@ -94,6 +95,7 @@ native/services/vfx/data_store_hook.cpp	raw_hook 1, symbol_lookup 4
 native/services/vfx/expand.cpp	symbol_lookup 1
 native/services/vfx/expand_runtime.cpp	raw_hook 1, symbol_lookup 2
 native/services/vfx/texture_pool_hook.cpp	raw_hook 1, symbol_lookup 2
+native/services/visuals/body_masks.cpp	raw_hook 2, symbol_lookup 2
 native/services/visuals/creature_model.cpp	symbol_lookup 1
 native/services/world/area.cpp	symbol_lookup 2
 native/services/world/teleport.cpp	symbol_lookup 1

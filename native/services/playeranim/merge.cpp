@@ -211,6 +211,20 @@ Value& list_of(Value& v) {
     return v;
 }
 const Value& list_of(const Value& v) { return list_of(const_cast<Value&>(v)); }
+// playergraph.counted_nodes: how many of the wrapped nodes the game counts for its places for kept poses (client 0x94c5f6, server 0x785e76).
+size_t counted_nodes(const std::vector<Value>& wrapped) {
+    size_t n = 0;
+    for (const Value& w : wrapped) {
+        const Value& v = wrapped_value(w);
+        if (type_is(v, "StateMachine") || type_is(v, "SaveCachedPose")) ++n;
+        else if (type_is(v, "BlendSpace_1D")) {
+            const Value* direct = v.get("allowDirectBlending");
+            n += direct && direct->u;
+        }
+    }
+    return n;
+}
+
 Value wrap(std::string_view kind, Value v) {
     Value w;
     w.k = VK::Variant;
@@ -725,6 +739,13 @@ void validate(const TypeDb& types, const Value& pristine, const Value& merged, c
             const Id r = s.at(f).id();
             if (r && !pos.count(r)) off(std::string("syncNodes: ") + f + " = " + hex8(r) + " is no node");
         }
+    const std::vector<Value>& game = list_of(pristine.at("nodeDefinitions")).items;
+    const struct {
+        const char* what;
+        size_t have, was, most;
+    } held[] = {{"state machines and saved poses", counted_nodes(wrapped), counted_nodes(game), kMaxCounted}, {"nodes", nodes.size(), game.size(), kMaxNodes}};
+    for (const auto& h : held)
+        if (h.have > std::max(h.was, h.most)) off(std::to_string(h.have) + " " + h.what + ", the game holds " + std::to_string(h.most));
     const Type* gtt = types.get(kGtType);
     if (!gtt) throw PyError("TypeError", "'NoneType' object is not subscriptable");
     const Bytes zeros(gtt->size, 0);
@@ -1117,6 +1138,16 @@ struct Item {
     Work* w;
     Neighbour* nb;
 };
+// playergraph._two_levels: the most nested machines two levels make when `counted` more machines fit.
+int64_t two_levels(int64_t counted) {
+    const int64_t c = std::max<int64_t>(counted, 0), per = static_cast<int64_t>(kMaxGlobal) + 1;
+    return c / per * static_cast<int64_t>(kMaxGlobal) + std::max<int64_t>(0, c % per - 1);
+}
+// playergraph._nodes_of: one node per role, a nested state none of the local transitions'.
+int64_t nodes_of(const Work& w, bool local) {
+    return std::count_if(w.rids.begin(), w.rids.end(),
+                         [&](const auto& r) { return local || !(r.first.starts_with("out.") || r.first.starts_with("in.")); });
+}
 struct Group {
     size_t gi;
     std::vector<Item> items;
@@ -1127,6 +1158,7 @@ struct MachinePlan {
     Id mid;
     std::vector<Item> items;
     std::optional<std::vector<Group>> groups;
+    std::map<size_t, std::array<Id, 5>> outers;  // a second level's machines by number (same roles); empty with one level
 };
 
 ojson new_report() {
@@ -1292,7 +1324,10 @@ private:
     std::optional<std::string> check_clip(Work& w, const Neighbour& nb, const std::string& ref, const std::string& guid) const {
         const std::string clip = "clip " + py_repr(std::string_view(ref)) + " (" + guid + ")";
         const std::optional<ClipFacts> facts = facts_(guid);
-        if (!facts) return clip + " is not served: no " + kJointAnim + " under that GUID in the mods' assets or the game";
+        if (!facts) {
+            w.st.log_as = "machine " + w.st.machine.value_or("") + ": their clips are not served (no " + kJointAnim + " under those GUIDs in the mods' assets or the game)";
+            return clip + " is not served: no " + kJointAnim + " under that GUID in the mods' assets or the game";
+        }
         if (!facts->fps) return clip + " has 0 frames a second";
         if (w.st.pose && facts->root_motion) return "a player pose cannot have root motion";
         const std::string own_guid = py_str(nb.clip->at("animation"));
@@ -1432,39 +1467,61 @@ private:
             else f->second.push_back(it);
         }
         std::vector<MachinePlan> out;
+        constexpr int64_t kMost = static_cast<int64_t>(kMaxGlobal);
+        int64_t counted = static_cast<int64_t>(kMaxCounted) - static_cast<int64_t>(counted_nodes(*g.wrapped));  // what the graph has left,
+        int64_t room = static_cast<int64_t>(kMaxNodes) - static_cast<int64_t>(g.wrapped->size());               // for the machines in graph order
         for (Value* M : g.machines) {
             const Id mid = id_of(*M);
             auto f = std::find_if(by_machine.begin(), by_machine.end(), [&](const auto& x) { return x.first == mid; });
             if (f == by_machine.end()) continue;
             const std::vector<Item>& items = f->second;
-            const int64_t num = sint_of(M->at("numGlobalTransitions"));
-            if (num + static_cast<int64_t>(items.size()) <= static_cast<int64_t>(kMaxGlobal)) {
-                out.push_back({M, mid, items, std::nullopt});
-                continue;
-            }
-            const int64_t free = static_cast<int64_t>(kMaxGlobal) - num;
             const std::string mname = py_str(M->at("debugName"));
-            if (!entry_of(items[0].nb->kind).nests) {
-                // items[free:] refused (a Python slice: a negative start counts from the end), items[:free] kept when free > 0
-                const int64_t n = static_cast<int64_t>(items.size());
-                const size_t from = static_cast<size_t>(free >= 0 ? std::min(free, n) : std::max<int64_t>(0, n + free));
-                for (size_t i = from; i < items.size(); ++i)
-                    items[i].w->st.refuse("machine " + mname + " has room for " + std::to_string(free) + " new states across all mods (" + std::to_string(kMaxGlobal) +
-                                          " global transitions, " + std::to_string(num) + " its own) and an overlay machine does not nest: the states before this one in "
-                                          "mod and name order take them");
-                if (free > 0) out.push_back({M, mid, std::vector<Item>(items.begin(), items.begin() + static_cast<ptrdiff_t>(std::min(free, n))), std::nullopt});
+            const int64_t num = sint_of(M->at("numGlobalTransitions"));
+            const int64_t free = kMost - num, count = static_cast<int64_t>(items.size());
+            const bool nests = entry_of(items[0].nb->kind).nests;
+            const int64_t want = (count + kMost - 1) / kMost;  // nested machines of all of them
+            const int64_t one = std::max<int64_t>(0, std::min({want, free, counted}));
+            const int64_t two = want > free && free > 0 ? std::min({want, free * kMost, two_levels(counted)}) : 0;
+            const std::string full = "machine " + mname + " is full: " + std::to_string(num) + " global transitions of its own, " + std::to_string(free) +
+                                     " left, each for up to " + std::to_string(kMost) + " nested machines of " + std::to_string(kMost) + " states (" +
+                                     std::to_string(free * kMost * kMost) + " states), and the states before this one in mod and name order fill them";
+            const std::string crowded = "machine " + mname + ": the player's graph is full: the game counts its state machines and saved poses in 8 bits (" +
+                                        std::to_string(kMaxCounted) + " at most), and the states before this one in mod and name order take what was left";
+            const std::string numbered = "machine " + mname + ": the player's graph is full: the game numbers its nodes in 16 bits (" +
+                                         std::to_string(kMaxNodes) + " at most), and the states before this one in mod and name order take what was left";
+            if (count <= free || !nests || (!one && !two)) {  // straight into M
+                const int64_t take = std::clamp<int64_t>(free, 0, count);
+                const std::string why =
+                    !nests ? "machine " + mname + " has room for " + std::to_string(free) + " new states across all mods (" + std::to_string(kMaxGlobal) +
+                                 " global transitions, " + std::to_string(num) + " its own) and an overlay machine does not nest: the states before this one in "
+                                 "mod and name order take them"
+                    : free > 0 ? crowded
+                               : full;
+                for (int64_t i = take; i < count; ++i) items[static_cast<size_t>(i)].w->st.refuse(why);
+                std::vector<Item> kept;
+                for (int64_t i = 0; i < take; ++i) {
+                    const Item& it = items[static_cast<size_t>(i)];
+                    const int64_t cost = nodes_of(*it.w, true);
+                    if (cost > room) {
+                        it.w->st.refuse(numbered);
+                        continue;
+                    }
+                    room -= cost;
+                    kept.push_back(it);
+                }
+                if (!kept.empty()) out.push_back({M, mid, std::move(kept), std::nullopt, {}});
                 continue;
             }
+            const bool deep = two > one;
+            const int64_t n_groups = deep ? two : one;
             std::vector<Group> kept;
+            std::map<size_t, std::array<Id, 5>> outers;
             for (size_t gi = 0; gi * kMaxGlobal < items.size(); ++gi) {
                 Group group{gi, std::vector<Item>(items.begin() + static_cast<ptrdiff_t>(gi * kMaxGlobal),
                                                   items.begin() + static_cast<ptrdiff_t>(std::min(items.size(), (gi + 1) * kMaxGlobal))),
                             {}};
-                if (static_cast<int64_t>(gi) >= free) {
-                    for (const Item& it : group.items)
-                        it.w->st.refuse("machine " + mname + " is full: " + std::to_string(num) + " global transitions of its own, " + std::to_string(free) +
-                                        " left for nested machines of " + std::to_string(kMaxGlobal) +
-                                        " states each, and the states before this one in mod and name order fill them");
+                if (static_cast<int64_t>(gi) >= n_groups) {
+                    for (const Item& it : group.items) it.w->st.refuse(deep && n_groups == free * kMost ? full : crowded);
                     continue;
                 }
                 const char* multi = entry_of(group.items[0].nb->kind).multi;
@@ -1475,19 +1532,43 @@ private:
                 }
                 const char* roles[5] = {"machine", "pose", "wrapper", "list", "global"};
                 for (int r = 0; r < 5; ++r) group.nids[r] = nid({"nest", mname, std::to_string(gi), roles[r]});
-                const std::unordered_set<Id> uniq(group.nids.begin(), group.nids.end());
-                if (uniq.size() != 5 || std::any_of(group.nids.begin(), group.nids.end(), [&](Id r) { return g.ids.count(r) || taken.count(r); })) {
+                const size_t k = gi / kMaxGlobal;
+                std::vector<Id> ids(group.nids.begin(), group.nids.end());
+                std::optional<std::array<Id, 5>> onids;
+                if (deep && !outers.count(k)) {
+                    onids.emplace();
+                    for (int r = 0; r < 5; ++r) (*onids)[r] = nid({"nest", mname, "outer", std::to_string(k), roles[r]});
+                    ids.insert(ids.end(), onids->begin(), onids->end());
+                }
+                const std::unordered_set<Id> uniq(ids.begin(), ids.end());
+                if (uniq.size() != ids.size() || std::any_of(ids.begin(), ids.end(), [&](Id r) { return g.ids.count(r) || taken.count(r); })) {
                     for (const Item& it : group.items)
                         it.w->st.refuse("the node ids of nested machine " + std::to_string(gi) + " of " + mname + " are taken in the game's graph");
                     continue;
                 }
-                taken.insert(group.nids.begin(), group.nids.end());
+                int64_t over = onids ? 8 : 4;  // its pose, wrapper, list and itself, and an outer machine's
+                std::vector<Item> fit;
+                for (const Item& it : group.items) {
+                    const int64_t cost = nodes_of(*it.w, false);
+                    if (over + cost > room) {
+                        it.w->st.refuse(numbered);
+                        continue;
+                    }
+                    over += cost;
+                    fit.push_back(it);
+                }
+                if (fit.empty()) continue;
+                room -= over;
+                taken.insert(ids.begin(), ids.end());
+                if (onids) outers[k] = *onids;
+                group.items = std::move(fit);
                 kept.push_back(std::move(group));
             }
+            counted -= static_cast<int64_t>(kept.size() + outers.size());
             if (!kept.empty()) {
                 std::vector<Item> flat;
                 for (const Group& gr : kept) flat.insert(flat.end(), gr.items.begin(), gr.items.end());
-                out.push_back({M, mid, std::move(flat), std::move(kept)});
+                out.push_back({M, mid, std::move(flat), std::move(kept), deep ? std::move(outers) : std::map<size_t, std::array<Id, 5>>{}});
             }
         }
         return out;
@@ -1654,6 +1735,52 @@ private:
         }
     }
 
+    // playergraph._nest: a copy of M named `name` holding `states`, entered by the global transitions `entries`, behind a wrapper state of
+    // the machine `parent` that is entered when the state input is one of `ids`. Appends its nodes; -> the wrapper's global transition.
+    Value nest(Graph& g, const Value& M, const Value& blank, Id parent, const std::string& name, const std::array<Id, 5>& nids,
+               const std::vector<Id>& states, std::vector<Value> entries, const Neighbour& first_nb, const std::vector<Id>& ids, std::vector<Value>* block) {
+        const auto [inner_id, pose_id, wrapper_id, list_id, global_id] = nids;
+        Value ref = M.at("transitionRefInfo");
+        ref.set("fromState", Value::list());
+        ref.set("toState", Value::list());
+        ref.set("duration", Value::list());
+        Value inner = M;
+        inner.set("id", Value::hk(inner_id));
+        Value held = Value::list();
+        for (Id x : states) held.items.push_back(Value::hk(x));
+        inner.set("states", std::move(held));
+        inner.set("transitions", Value::list());
+        inner.set("transitionRefInfo", std::move(ref));
+        inner.set("entryState", Value::hk(states[0]));
+        inner.set("parentStateMachineStateId", Value::hk(wrapper_id));
+        const size_t n = entries.size();
+        Value all = Value::list(std::move(entries));
+        for (size_t k = n; k < kMaxGlobal; ++k) all.items.push_back(blank);
+        inner.set("globalTransitions", std::move(all));
+        inner.set("numGlobalTransitions", Value::integer(n));
+        inner.set("globalTransitionNodeId", Value::hk(global_id));
+        inner.set("debugName", Value::text(name));
+        Value wgt = first_nb.entry_fields();
+        wgt.set("toState", Value::hk(wrapper_id));
+        wgt.set("conditionNode", Value::hk(list_id));
+        Value wrapper = *first_nb.state;
+        wrapper.set("id", Value::hk(wrapper_id));
+        wrapper.set("debugName", Value::text(name));
+        wrapper.set("poseResult", Value::hk(pose_id));
+        wrapper.set("parentStateMachineId", Value::hk(parent));
+        wrapper.set("retriggerBlendDuration", wgt.at("duration"));
+        wrapper.set("restartOnRetrigger", Value::boolean(false));
+        Value pose = *first_nb.pose;
+        pose.set("id", Value::hk(pose_id));
+        pose.set("input", Value::hk(inner_id));
+        const Entry& entry = entry_of(first_nb.kind);
+        block->push_back(wrap("StateMachine", std::move(inner)));
+        block->push_back(wrap("PoseResult", std::move(pose)));
+        block->push_back(wrap("StateMachineState", std::move(wrapper)));
+        block->push_back(entry.make_list(*g.first.at(entry.multi), list_id, ids));
+        return wgt;
+    }
+
     // Writes the accepted states into the graph.
     void build(Graph& g, std::vector<MachinePlan>& plan, std::set<Id>* new_ids, std::set<Id>* tm, std::set<Id>* tl, std::set<Id>* ts) {
         const Type* gtt = types_.get(kGtType);
@@ -1702,62 +1829,49 @@ private:
                     take_ids(*it.w, *it.nb);
                 }
             } else {
-                for (const Group& gr : *mp.groups) {
-                    const auto [inner_id, pose_id, wrapper_id, list_id, global_id] = gr.nids;
+                struct Below {  // a nested machine of the outer one being filled
+                    Id wrapper;
+                    Value wgt;
+                    const Neighbour* first;
+                    std::vector<Id> ids;
+                };
+                std::vector<Below> below;
+                const std::vector<Group>& groups = *mp.groups;
+                const std::string mname = py_str(M->at("debugName"));
+                for (size_t at = 0; at < groups.size(); ++at) {
+                    const Group& gr = groups[at];
+                    const size_t k = gr.gi / kMaxGlobal;
+                    const Id parent = mp.outers.empty() ? mid : mp.outers.at(k)[0];
                     std::vector<Value> inner_gts;
-                    std::vector<Id> inner_states, unused;
+                    std::vector<Id> inner_states, unused, ids;
                     for (const Item& it : gr.items) {
                         Value gt;
-                        state_nodes(g, *it.w, *it.nb, inner_id, false, &block, &gt, &unused);
+                        state_nodes(g, *it.w, *it.nb, gr.nids[0], false, &block, &gt, &unused);
                         inner_gts.push_back(std::move(gt));
                         inner_states.push_back(it.w->rid("state"));
+                        ids.push_back(it.w->st.id);
                         take_ids(*it.w, *it.nb);
                     }
-                    const Neighbour& first_nb = *gr.items[0].nb;
-                    const std::string mname = py_str(M->at("debugName"));
-                    const std::string name = "kiln.nest." + mname + "." + std::to_string(gr.gi);
-                    Value ref = M->at("transitionRefInfo");
-                    ref.set("fromState", Value::list());
-                    ref.set("toState", Value::list());
-                    ref.set("duration", Value::list());
-                    Value inner = *M;
-                    inner.set("id", Value::hk(inner_id));
-                    Value states = Value::list();
-                    for (Id x : inner_states) states.items.push_back(Value::hk(x));
-                    inner.set("states", std::move(states));
-                    inner.set("transitions", Value::list());
-                    inner.set("transitionRefInfo", std::move(ref));
-                    inner.set("entryState", Value::hk(inner_states[0]));
-                    inner.set("parentStateMachineStateId", Value::hk(wrapper_id));
-                    const size_t n_inner = inner_gts.size();
-                    Value all = Value::list(std::move(inner_gts));
-                    for (size_t k = n_inner; k < kMaxGlobal; ++k) all.items.push_back(blank);
-                    inner.set("globalTransitions", std::move(all));
-                    inner.set("numGlobalTransitions", Value::integer(n_inner));
-                    inner.set("globalTransitionNodeId", Value::hk(global_id));
-                    inner.set("debugName", Value::text(name));
-                    Value wgt = first_nb.entry_fields();
-                    wgt.set("toState", Value::hk(wrapper_id));
-                    wgt.set("conditionNode", Value::hk(list_id));
-                    Value wrapper = *first_nb.state;
-                    wrapper.set("id", Value::hk(wrapper_id));
-                    wrapper.set("debugName", Value::text(name));
-                    wrapper.set("poseResult", Value::hk(pose_id));
-                    wrapper.set("parentStateMachineId", Value::hk(mid));
-                    wrapper.set("retriggerBlendDuration", wgt.at("duration"));
-                    wrapper.set("restartOnRetrigger", Value::boolean(false));
-                    Value pose = *first_nb.pose;
-                    pose.set("id", Value::hk(pose_id));
-                    pose.set("input", Value::hk(inner_id));
-                    const Entry& entry = entry_of(first_nb.kind);
-                    std::vector<Id> ids;
-                    for (const Item& it : gr.items) ids.push_back(it.w->st.id);
-                    block.push_back(wrap("StateMachine", std::move(inner)));
-                    block.push_back(wrap("PoseResult", std::move(pose)));
-                    block.push_back(wrap("StateMachineState", std::move(wrapper)));
-                    block.push_back(entry.make_list(*g.first.at(entry.multi), list_id, ids));
-                    gts.push_back(std::move(wgt));
-                    new_states.push_back(wrapper_id);
+                    Value wgt = nest(g, *M, blank, parent, "kiln.nest." + mname + "." + std::to_string(gr.gi), gr.nids, inner_states, std::move(inner_gts),
+                                     *gr.items[0].nb, ids, &block);
+                    if (mp.outers.empty()) {
+                        gts.push_back(std::move(wgt));
+                        new_states.push_back(gr.nids[2]);
+                        continue;
+                    }
+                    below.push_back({gr.nids[2], std::move(wgt), gr.items[0].nb, std::move(ids)});
+                    if (at + 1 < groups.size() && groups[at + 1].gi / kMaxGlobal == k) continue;
+                    std::vector<Id> states, all;
+                    std::vector<Value> entries;
+                    for (Below& b : below) {
+                        states.push_back(b.wrapper);
+                        entries.push_back(std::move(b.wgt));
+                        all.insert(all.end(), b.ids.begin(), b.ids.end());
+                    }
+                    gts.push_back(nest(g, *M, blank, mid, "kiln.nest." + mname + ".outer." + std::to_string(k), mp.outers.at(k), states, std::move(entries),
+                                       *below[0].first, all, &block));
+                    new_states.push_back(mp.outers.at(k)[2]);
+                    below.clear();
                 }
             }
             const int64_t num = sint_of(M->at("numGlobalTransitions"));
@@ -1778,6 +1892,7 @@ private:
             row["machine"] = py_str(M->at("debugName"));
             row["states"] = mp.items.size();
             row["nested"] = mp.groups ? mp.groups->size() : 0;
+            if (!mp.outers.empty()) row["outer"] = mp.outers.size();
             row["globalTransitions"] = {num, num + static_cast<int64_t>(gts.size())};
             row["nodesAdded"] = block.size();
             report_["machines"].push_back(std::move(row));

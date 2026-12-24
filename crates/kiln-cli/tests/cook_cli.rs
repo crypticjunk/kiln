@@ -253,7 +253,6 @@ fn kiln_cook_cooks_again_what_no_receipt_of_the_game_lists() {
     assert_eq!((code, out.trim()), (0, format!("{r}: up to date").as_str()));
     let _ = std::fs::remove_dir_all(&root);
 }
-
 /// When a recipe's top tool has no steps of its own (empty steps, or every step belongs to a dispatched tool), a
 /// second plain `kiln cook` does nothing — even when the target game has `kiln/` and checks receipts. A changed file,
 /// option, tool, missing receipt or newer Kiln floor still cooks.
@@ -560,5 +559,44 @@ fn kiln_cook_never_skips_when_dependencies_or_state_change() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(!out.contains("from cache"), "--no-cache must disable model cache: {out}");
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 33.31: a cook that was owed and skipped. A new assets/physics.json changes no file the last cook recorded, so the
+/// tool's own `--check`, which `kiln cook` asks, said "up to date"; and a second cook after it must be up to date again.
+#[test]
+fn kiln_cook_cooks_again_after_a_new_physics_json() {
+    let root = std::env::temp_dir().join(format!("kiln-cook-physics-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let sword = root.join("mods/sword");
+    let mut c = Command::new("python3");
+    c.arg(repo().join("tools/modelcook/tests/fakegame.py")).arg(root.join("client")).args(["--side", "client", "--mod"]).arg(&sword)
+        .arg("--kiln-out").arg(root.join("out"));
+    match scratch_env(&mut c, &root).output() {
+        Ok(o) if o.status.success() => {}
+        other => {
+            eprintln!("skipped: the made-up game could not be built: {other:?}");
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(sword.join("CMakeLists.txt"));
+    std::fs::write(sword.join("kiln.mod.json"), r#"{ "id": "sword", "version": "1.0.0", "apiVersion": "0.2", "entryAssembly": "M.dll" }"#).unwrap();
+    std::fs::create_dir_all(root.join("client/kiln")).unwrap();
+    let r = sword.join("assets/cook.json").display().to_string();
+    let (code, out, err) = run(&root, &[], &sword);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, _) = run(&root, &["--check"], &sword);
+    assert_eq!((code, out.trim()), (0, format!("{r}: up to date").as_str()));
+
+    std::fs::write(sword.join("assets/physics.json"), r#"{ "format": 1, "models": {} }"#).unwrap();
+    let (code, out, _) = run(&root, &["--check"], &sword);
+    assert_eq!((code, out.trim()), (1, format!("{r}: cook needed").as_str()), "a new assets/physics.json");
+    let (code, out, err) = run(&root, &[], &sword);
+    assert_eq!(code, 0, "{out}{err}");
+    let (code, out, _) = run(&root, &["--check"], &sword);
+    assert_eq!((code, out.trim()), (0, format!("{r}: up to date").as_str()), "cooked once, then up to date");
     let _ = std::fs::remove_dir_all(&root);
 }

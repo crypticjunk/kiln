@@ -3738,4 +3738,83 @@ mod tests {
         };
         assert_eq!(local_settings_dirs(&g), vec![base.join("keen games").join("Enshrouded"), base.join("Enshrouded")]);
     }
+
+    #[test]
+    fn a_backup_is_on_disk_before_it_gets_its_name() {
+        let (root, _, backups, saves) = server_fixture("backup-flush");
+        let store = server_store(&backups, "lab");
+        let (made, events) = crate::durable::recording(|| backup_into(&store, &saves, BackupReason::Manual, None, None, None));
+        let folder = store.write.join(made.unwrap().id);
+        let published = events.iter()
+            .position(|e| matches!(e, crate::durable::Event::Rename { to, .. } if *to == folder))
+            .unwrap_or_else(|| panic!("published durably: {events:?}"));
+        for name in ["3ad85aea", "3ad85aea_info", "world.json", BACKUP_JSON] {
+            assert!(events[..published].iter().any(|e| matches!(e, crate::durable::Event::File(p)
+                if p.file_name() == Some(std::ffi::OsStr::new(name)))), "{name} not flushed: {events:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_backup_removes_the_half_copy_a_power_cut_left() {
+        let (root, _, backups, saves) = server_fixture("backup-partial");
+        let store = server_store(&backups, "lab");
+        let half = store.write.join(".20200101-000000.partial");
+        std::fs::create_dir_all(half.join("savegame")).unwrap();
+        std::fs::write(half.join("savegame/3ad85aea"), b"half").unwrap();
+        for other in [".partial", "mine.partial", ".keep"] { std::fs::create_dir_all(store.write.join(other)).unwrap(); }
+        backup_into(&store, &saves, BackupReason::Manual, None, None, None).unwrap();
+        assert!(!half.exists());
+        for other in [".partial", "mine.partial", ".keep"] { assert!(store.write.join(other).is_dir(), "{other}"); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_restore_that_cannot_roll_back_keeps_the_replaced_file() {
+        let root = std::env::temp_dir().join(format!("kiln-saves-restore-stuck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        let (world, info) = (root.join("world0.ksd"), root.join("world0_info"));
+        std::fs::write(&world, b"current world").unwrap();
+        std::fs::write(&info, b"current info").unwrap();
+        let plan: Vec<_> = [&world, &info].into_iter()
+            .map(|p| (src.clone(), p.clone(), hash::sha256_hex(b"restored"), 8)).collect();
+        RESTORE_FAIL_AT.with(|n| n.set(Some(1)));
+        ROLLBACK_FAILS.with(|f| f.set(true));
+        let failed = restore_files(&plan).unwrap_err();
+        RESTORE_FAIL_AT.with(|n| n.set(None));
+        ROLLBACK_FAILS.with(|f| f.set(false));
+        assert!(failed.message.contains("needs recovery"), "{failed:?}");
+        let kept = std::fs::read_dir(&root).unwrap().flatten()
+            .any(|e| std::fs::read(e.path()).ok().as_deref() == Some(b"current world"));
+        assert!(kept, "the replaced world is still beside its file");
+        assert_eq!(std::fs::read(&info).unwrap(), b"current info");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Windows: an antivirus reading the world for a moment lets nobody rename over it.
+    #[cfg(windows)]
+    #[test]
+    fn a_restore_waits_for_a_file_held_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("kiln-saves-restore-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        let world = root.join("world0.ksd");
+        std::fs::write(&world, b"current world").unwrap();
+        // FILE_SHARE_READ only: no rename or delete while it is open
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&world).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        restore_files(&[(src, world.clone(), hash::sha256_hex(b"restored"), 8)]).unwrap();
+        reader.join().unwrap();
+        assert_eq!(std::fs::read(&world).unwrap(), b"restored");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

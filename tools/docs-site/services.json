@@ -349,7 +349,7 @@
         },
         {
           "name": "stationmenus.store",
-          "members": 2
+          "members": 3
         },
         {
           "name": "stations.client_view",
@@ -1233,6 +1233,10 @@
           "members": 3
         },
         {
+          "name": "markers.compass",
+          "members": 2
+        },
+        {
           "name": "markers.local",
           "members": 3
         },
@@ -1901,7 +1905,7 @@
         },
         {
           "name": "kiln.skills",
-          "members": 8
+          "members": 10
         },
         {
           "name": "skills.canvas",

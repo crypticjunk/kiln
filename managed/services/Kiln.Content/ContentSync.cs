@@ -1427,6 +1427,8 @@ public static unsafe class ContentSync
         {
             // held at the join: its world cannot run before it is let in, nor its registries load. Its apply then decides.
             if (ContentHolds.Remove(ctx.Sender.Id, out var held)) held.End();
+            // and the entities held back from it wait for that answer, for longer than definitionsWaitSeconds
+            NetEngine.PeerDefersDefinitions(ctx.Sender);
             return;
         }
         if (a.Result is not (0 or 2))
@@ -1437,6 +1439,10 @@ public static unsafe class ContentSync
                 if (required) refused.Refuse(a.Detail); else refused.End();
             }
             else if (required) NetAdmission.RefusePeer(ctx.Sender, a.Detail, "kiln.content");
+            // One that stays does so without this state: no reason left for the longer wait, but none to end the short one early
+            // either (a game that takes no server content refuses it while it still loads, before its own mods' template values
+            // are in).
+            NetEngine.PeerDefersNoMore(ctx.Sender);
             return;
         }
         if (ContentHolds.Remove(ctx.Sender.Id, out var accepted)) accepted.End();

@@ -1064,6 +1064,7 @@ struct Runner::Impl {
             if (x.field == "game_texts") out->refused.push_back(x);
         return out;
     }
+    // keep_live_lore: a lore note's texts change while the game runs (sync_live_lore_texts), so a later report keeps next's.
     static void apply_game_texts(Result& next, const GameTextsSnap& s, bool keep_live_lore = false) {
         if (keep_live_lore) {
             std::erase_if(next.game_texts, [](const auto& row) { return row.first.registry != "lore"; });
@@ -4168,7 +4169,7 @@ void Runner::finish(const std::vector<BootOutcome>& outcomes, const std::vector<
                             if (edits.is_null()) edits = json::array();
                             edits.push_back({"gameTexts", 1, ref.registry, ref.id, stage_name(stage), edit.texts});
                             for (const auto& [slot, texts] : edit.texts) {
-                                if (texts.count("*")) shared[ref][slot].clear();
+                                if (texts.count("*")) shared[ref][slot].clear();  // a plain string takes every language over
                                 for (const auto& [lang, text] : texts) shared[ref][slot][lang] = text;
                             }
                         }

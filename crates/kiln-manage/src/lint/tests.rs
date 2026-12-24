@@ -560,27 +560,34 @@ fn registry_clients_knows_every_shipped_registry() {
 }
 
 #[test]
-fn registry_clients_knows_lore_game_texts_packs() {
+fn registry_clients_knows_game_texts_packs() {
     use serde_json::json;
-    for (clients, want_advice) in [("none", true), ("kiln", false)] {
-        let dir = std::env::temp_dir().join(format!("kiln-lint-lore-clients-{clients}-{}", std::process::id()));
+    let edit = |registry: &str, select: &str, text: &str| {
+        let mut e = json!({"registry": registry, "select": select, "gameTexts": true});
+        e[text] = json!("New");
+        e
+    };
+    let cases = [
+        ("lore", "none", edit("lore", "game:lore_1a2b3c4d", "name"), Some("kiln")),
+        ("lore-said", "kiln", edit("lore", "game:lore_1a2b3c4d", "description"), None),
+        ("items", "none", edit("items", "game:plank", "name"), Some("kiln")),
+        ("no-text", "none", json!({"registry": "lore", "select": "game:lore_1a2b3c4d", "gameTexts": true}), None),
+    ];
+    for (case, clients, change, want) in cases {
+        let dir = std::env::temp_dir().join(format!("kiln-lint-game-texts-{case}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("content")).unwrap();
-        std::fs::write(
-            dir.join("kiln.mod.json"),
-            json!({"id":"lore-pack","name":"Lore Pack","version":"1.0.0","apiVersion":"0.2","side":"server","clients":clients,"license":"MIT"}).to_string(),
-        ).unwrap();
-        std::fs::write(
-            dir.join("content/notes.json"),
-            json!({"format":1,"registry":{"alter":[{"registry":"lore","select":"game:lore_1a2b3c4d","gameTexts":true,"name":"New title"}]}}).to_string(),
-        ).unwrap();
-        let r = lint_paths(&[dir.clone()], &LintOptions { no_catalog: true, ..Default::default() });
+        let manifest = json!({"id":"text-pack","name":"Text Pack","version":"1.0.0","apiVersion":"0.2","side":"server","clients":clients,"license":"MIT"});
+        std::fs::write(dir.join("kiln.mod.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("content/notes.json"), json!({"format":1,"registry":{"alter":[change]}}).to_string()).unwrap();
+        let r = lint_paths(std::slice::from_ref(&dir), &LintOptions { no_catalog: true, ..Default::default() });
         let advice: Vec<_> = r.diagnostics.iter().filter(|d| d.code == "KL213").collect();
-        if want_advice {
-            assert_eq!(advice.len(), 1, "{clients}: {:?}", r.diagnostics);
-            assert!(advice[0].message.contains("\"clients\": \"kiln\""), "{advice:?}");
-        } else {
-            assert!(advice.is_empty(), "{clients}: {advice:?}");
+        match want {
+            Some(value) => {
+                assert_eq!(advice.len(), 1, "{case}: {:?}", r.diagnostics);
+                assert!(advice[0].message.contains(&format!("\"clients\": \"{value}\"")), "{case}: {advice:?}");
+            }
+            None => assert!(advice.is_empty(), "{case}: {advice:?}"),
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -756,4 +763,53 @@ fn locale_keys_allows_config_keys_without_english_entries() {
     assert_eq!(typo.len(), 1, "{typo:?}");
     assert_eq!(typo[0].0, Severity::Hint);
     assert!(typo[0].1.contains("\"hii\""), "{typo:?}");
+}
+
+#[test]
+fn blocks_recipe_station_allows_npc_block_with_own_workshop() {
+    let dir = std::env::temp_dir().join(format!("kiln-lint-npc-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("blocks")).unwrap();
+    std::fs::write(
+        dir.join("kiln.mod.json"),
+        r#"{"id":"bakery","name":"Bakery","version":"1.0.0","apiVersion":"1.0","clients":"mod","license":"MIT"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("blocks/bakery.json"),
+        r#"{
+            "format": 1,
+            "npcs": {
+                "baker": {
+                    "name": "Bram",
+                    "body": "fisher",
+                    "roster": {
+                        "ownWorkshop": true,
+                        "profession": { "en": "Baker", "de": "Bäcker" },
+                        "menu": { "workshop": "0x07ce61f0" },
+                        "previewModel": "item:NPC_Townsfolk_Male_Villager_01_Blacksmith"
+                    }
+                }
+            },
+            "items": {
+                "loaf": {
+                    "name": "Loaf",
+                    "recipe": {
+                        "station": "baker",
+                        "needs": { "Material_T1_Wood_Logs": 1 }
+                    }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    let r = lint_paths(std::slice::from_ref(&dir), &LintOptions { no_catalog: true, ..Default::default() });
+    let _ = std::fs::remove_dir_all(&dir);
+    let errs: Vec<_> = r
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| format!("{}: {} ({})", d.code, d.message, d.file))
+        .collect();
+    assert!(errs.is_empty(), "expected no lint errors for NPC ownWorkshop recipe station, got: {errs:?}");
 }

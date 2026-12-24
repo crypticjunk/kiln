@@ -315,6 +315,22 @@ public sealed unsafe class DataPassProgressTests : IDisposable
         Assert.True(_ready);
     }
 
+    [Fact]
+    public void The_content_step_ends_though_a_compile_from_inside_OnLoad_left_the_pass_nothing_to_do()
+    {
+        FakeCore(marked: true);
+        string a = Uid("early-a"), b = Uid("early-b");
+        ModsBackend.Current = new ListedMods(Mod(a, ("a.json", $$"""{ "format": 1, "affixes": { "keen": {{Keen}} } }""")));
+        Lifecycle.ModsLoaded = false;
+        BlocksStartup.CompileLoaded(except: b);  // b has no blocks of its own: everything is compiled here
+        Assert.Equal("mods", _running);
+
+        StartProgress.Step("content");
+        Lifecycle.ModsLoaded = true;
+        Pass();
+        Assert.Equal("game", _running);
+        Assert.True(_ready);
+    }
     private sealed class ListedMods(params ModEntry[] entries) : IModsBackend
     {
         public IReadOnlyList<ModEntry> All => entries;

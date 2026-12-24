@@ -78,7 +78,8 @@ internal static class CharacterSync
     private static bool _started;
     private static ulong _ticks;
     private static CharacterSettings _settings = new();
-    private static Guid _clientCharacter;
+    private sealed record ClientHelloState(NetPeer Server, Guid Character, string? World);
+    private static ClientHelloState? _clientHello;
     private static long _imports, _refused, _kept, _dropped, _updates, _updateBytes, _sidecarWrites;
     private static readonly Dictionary<uint, Session> Sessions = new();
     private static readonly Dictionary<uint, Session> LabSessions = new();
@@ -86,7 +87,22 @@ internal static class CharacterSync
     /// <summary>Closed sessions whose character's last storage pair may still commit: the game's leave save (and a closing
     /// hosted world's final save) is written after Kiln saw the player leave. Storage only, never progress.</summary>
     private static readonly List<Session> Leaving = new();
-    internal const ulong LeavingSteps = 120 * 25;
+    internal static readonly TimeSpan LeavingTime = TimeSpan.FromSeconds(120);
+
+    /// <summary>How long a restore waits before its cause is said.</summary>
+    internal static readonly TimeSpan StorageWaitReport = TimeSpan.FromSeconds(30);
+
+    /// <summary>How often a hello is sent again while the client's offer is awaited. Longer than the 2 s after which
+    /// kiln.net drops a queued message, so one waits at a time.</summary>
+    internal static readonly TimeSpan HelloRepeat = TimeSpan.FromSeconds(3);
+
+    /// <summary>The monotonic clock of the time limits here (the offer window, <see cref="HelloRepeat"/>, <see cref="LeavingTime"/>,
+    /// <see cref="StorageWaitReport"/>): a count of steps is not one, a server runs more than a hosted game's 25 a second.
+    /// Tests set their own, so no test waits.</summary>
+    internal static Func<TimeSpan> Clock { get; set; } = InstanceStore.SystemClock;
+
+    /// <summary>Puts a hello on the wire; false when it did not go out. Tests set their own.</summary>
+    internal static Func<NetPeer, CharHello, bool> HelloSender { get; set; } = static (peer, hello) => _channel!.SendTo(peer, hello);
 
     private sealed class Session(CharacterKey key, EntityId entity, string name)
     {
@@ -94,26 +110,27 @@ internal static class CharacterSync
         public readonly EntityId Entity = entity;
         public readonly string Name = name;
         public NetPeer? Peer;
-        public bool Local, HelloSent, Speaks, Offered;
+        public bool Local, HelloTried, HelloSent, Speaks, Offered;
         public uint Handle;
         public ulong Visit;
         public bool ServerOwned, ValuesOffered;
         public PartRule? ImportRule;
         public bool ProgressAllowed = true, StorageTrusted = true, StorageJoined;
-
         /// <summary>Why a <see cref="CharacterImportingEvent"/> handler refused this session's progress import (null: none
         /// did). Decided once per session: a later handler change or a resent offer does not undo it.</summary>
         public string? Veto;
-        public readonly StorageOfferWindow StorageWindow = new(_ticks);
+        public readonly StorageOfferWindow StorageWindow = new(Clock());
+        public TimeSpan? HelloAgain;  // when a hello that went out is sent again; null: it asks for no answer
+        public readonly StorageOfferWindow HelloWindow = new(Clock());  // server-owned: its StorageWindow is decided at the join; stops during a freeze
         public string? StorageOffer;
-        public ulong? StorageWaitSince;
+        public TimeSpan? StorageWaitSince;
         public HashSet<string>? StorageWaitSaid;
 
         /// <summary>What the client has (per its last ack), what went out last.</summary>
         public Dictionary<(string Mod, string Key), string> Acked = new();
         public Dictionary<(string Mod, string Key), string>? Sent;
         public long SentRevision;
-        public ulong LeavingUntil;
+        public TimeSpan LeavingUntil;
         public override string ToString() => $"{Name} character {Key}";
     }
 
@@ -220,8 +237,46 @@ internal static class CharacterSync
         return !s.StorageWindow.TimedOut && !(Network.PeerOf(s.Entity) is { State: NetPeerState.Ready } peer && !peer.HasChannel(ChannelName));
     }
 
-    /// <summary>Client side: the character the server said this player joined with (empty before its hello).</summary>
-    internal static Guid ClientCharacter => _clientCharacter;
+    private static ClientHelloState? ActiveClientHello()
+    {
+        var h = Volatile.Read(ref _clientHello);
+        if (h is null) return null;
+        if (h.Server.State == NetPeerState.Closed)
+        {
+            Interlocked.CompareExchange(ref _clientHello, null, h);
+            return null;
+        }
+        if (Network.Available && !ReferenceEquals(Network.Server, h.Server))
+        {
+            Interlocked.CompareExchange(ref _clientHello, null, h);
+            return null;
+        }
+        return h;
+    }
+
+    /// <summary>Client side: the character the server said this player joined with (empty before its hello or after leaving that server).</summary>
+    internal static Guid ClientCharacter => ActiveClientHello()?.Character ?? Guid.Empty;
+
+    /// <summary>Client side: the world id the server sent in its hello (null when unknown, before hello, or after leaving that server).</summary>
+    internal static string? ClientWorld => ActiveClientHello()?.World;
+
+    /// <summary>Client side (main thread only): reads the local player's character display name from the client world's
+    /// <c>CustomPlayerStringsSystem</c> via <c>kiln.items.client</c>, or null when unavailable or absent.</summary>
+    internal static string? ReadClientCharacterName(EntityId entity)
+    {
+        if (entity.IsNone || !Client.Available || !Client.IsClientThread || !ClientItems.ReadsAvailable) return null;
+        try
+        {
+            var name = ClientItems.ContainerName(entity);
+            return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        }
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal static void ResetClientHelloForTests() => Volatile.Write(ref _clientHello, null);
 
     // ---------------------------------------------------------------------------------------------- server side ----
     private static void Tick(in TickInfo tick)
@@ -257,7 +312,7 @@ internal static class CharacterSync
                 s.ImportRule = ServerCharacters.TakeImportRule(p.Handle, key);
                 s.ProgressAllowed &= s.ImportRule != null;
                 s.StorageTrusted = false;
-                s.StorageWindow.Poll(_ticks, true);  // server storage only, no client decision to wait for
+                s.StorageWindow.Poll(Clock(), true);  // server storage only, no client decision to wait for
             }
             s.Local = !s.ServerOwned && Client.Available && Client.IsHosting && (p.Slot == 0 || Client.LocalPlayer == p.Entity);
             SavesRuntime.Log(LogLevel.Info, $"characters: {s} in game{(s.Local ? " (this machine's player)" : "")}; imports {(s.ProgressAllowed ? "allowed" : "refused here")}");
@@ -268,24 +323,23 @@ internal static class CharacterSync
             Close(Sessions[gone]);
             Sessions.Remove(gone);
         }
-        Leaving.RemoveAll(l => _ticks > l.LeavingUntil);
+        DropExpiredLeaving();
         foreach (var s in Sessions.Values)
         {
             if (!s.Local)
             {
                 var peer = Network.PeerOf(s.Entity);
                 var vanilla = peer is { State: NetPeerState.Ready } && !peer.HasChannel(ChannelName);
-                if (s.StorageWindow.Poll(_ticks, vanilla) && s.StorageWindow.TimedOut)
+                if (s.StorageWindow.Poll(Clock(), vanilla) && s.StorageWindow.TimedOut)
                     SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: client offer late (15 second timeout); using server candidates, late storage offers ignored this session");
-                if (!s.HelloSent && _channel is not null && peer is { State: NetPeerState.Ready } && !vanilla)
-                {
-                    s.Peer = peer;
-                    SendHello(s);
-                }
+                if (s.ServerOwned) s.HelloWindow.Poll(Clock(), vanilla);
+                if (_channel is not null && peer is { State: NetPeerState.Ready } && !vanilla) Greet(s, peer);
             }
             RestoreStorage(s);
         }
     }
+
+    internal static void DropExpiredLeaving() => Leaving.RemoveAll(l => Clock() > l.LeavingUntil);
 
     /// <summary>A hosted game: this machine's player. Client and server are one process, so the sidecar is read directly.</summary>
     private static void OfferSidecar(Session s)
@@ -295,15 +349,30 @@ internal static class CharacterSync
         SavesRuntime.Log(LogLevel.Info, $"characters: {s}: its sidecar (revision {file.Revision}): {r.Reason}");
     }
 
+    /// <summary>Says hello to a ready Kiln peer: without it the client offers nothing. While the offer window is open (a
+    /// character this server owns: for the same fifteen seconds after the join, its profile's kept mod data is asked for
+    /// at this one join only), a hello that did not go out is tried again at the next check, and one that asks for the
+    /// offer is sent again every <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and
+    /// still drop it. After that nothing is repeated; a peer that is ready only then gets one try.</summary>
+    private static void Greet(Session s, NetPeer peer)
+    {
+        var over = (s.ServerOwned ? s.HelloWindow : s.StorageWindow).Decided;
+        if (s.HelloTried && (s.Offered || over)) return;
+        if (s.HelloSent && (s.HelloAgain is not { } again || Clock() < again)) return;
+        s.Peer = peer;
+        SendHello(s);
+    }
+
     private static void SendHello(Session s)
     {
-        s.HelloSent = true;
+        s.HelloTried = true;
         // Even an untrusted copy may withhold stale server storage, but can never add records here.
         var imports = s.ProgressAllowed || (!s.ServerOwned && SavesRuntime.Store.Storage.Native is not null);
-        _channel!.SendTo(s.Peer!, new CharHello(s.Key.Id, SavesRuntime.WorldId, imports, _settings.MaxImportBytes, CharacterStore.RevisionOf(s.Key))
+        s.HelloSent = HelloSender(s.Peer!, new CharHello(s.Key.Id, SavesRuntime.WorldId, imports, _settings.MaxImportBytes, CharacterStore.RevisionOf(s.Key))
         {
             ImportMods = s.ServerOwned && imports ? ServerModData.OfferMods(s.ImportRule) : null,
         });
+        s.HelloAgain = imports ? Clock() + HelloRepeat : null;
     }
 
     private static void Close(Session s)
@@ -319,7 +388,7 @@ internal static class CharacterSync
         if (s.Speaks && s.StorageTrusted && SavesRuntime.Store.Storage.Native is not null)
         {
             Leaving.RemoveAll(l => l.Key == s.Key);
-            s.LeavingUntil = _ticks + LeavingSteps;
+            s.LeavingUntil = Clock() + LeavingTime;
             Leaving.Add(s);
         }
         SavesRuntime.Log(LogLevel.Info, $"characters: {s} left");
@@ -438,8 +507,9 @@ internal static class CharacterSync
         {
             // A short wait is normal: a new character joins from a world save, while the writer is busy with that save.
             // After 30 s each cause is said once (kiln.items' line names the storages that are not ready).
-            s.StorageWaitSince ??= _ticks;
-            if (_ticks - s.StorageWaitSince >= 30 * 25 && (s.StorageWaitSaid ??= []).Count < 6 && s.StorageWaitSaid.Add(e.Message))
+            var now = Clock();
+            s.StorageWaitSince ??= now;
+            if (now - s.StorageWaitSince >= StorageWaitReport && (s.StorageWaitSaid ??= []).Count < 6 && s.StorageWaitSaid.Add(e.Message))
                 SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: the stored copy is still not restored: {e.Message}");
             return; // the next service step tries again
         }
@@ -736,7 +806,7 @@ internal static class CharacterSync
     // ---------------------------------------------------------------------------------------------- client side ----
     private static void OnHello(CharHello m, NetContext ctx)
     {
-        _clientCharacter = m.Character;
+        Volatile.Write(ref _clientHello, new ClientHelloState(ctx.Sender, m.Character, string.IsNullOrWhiteSpace(m.World) ? null : m.World.Trim()));
         if (!m.Imports)
         {
             SavesRuntime.Log(LogLevel.Info, $"characters: this server keeps its own copy of character {m.Character}'s progress; your sidecar stays as it is");
@@ -809,7 +879,7 @@ internal static class CharacterSync
 
     private static void OnUpdate(CharUpdate m, NetContext ctx)
     {
-        if (m.Character != _clientCharacter || m.Changes is null) return;
+        if (ActiveClientHello() is not { } h || !ReferenceEquals(ctx.Sender, h.Server) || m.Character != h.Character || m.Changes is null) return;
         CharacterSidecar.Apply(m.Character, m.Revision, m.Changes, null);
         _sidecarWrites++;
         ctx.Reply(new CharAck(m.Character, m.Revision));

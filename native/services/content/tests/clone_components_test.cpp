@@ -517,6 +517,7 @@ uintptr_t active_world() { return fake::world_ptr; }
 uint32_t active_kind() { return KILN_WORLD_SERVER; }
 bool map_read(uintptr_t, std::vector<uint32_t>*, std::vector<uint64_t>*) { return false; }
 void* near_alloc(uintptr_t, size_t) { return nullptr; }
+void* near_alloc_between(uintptr_t, uintptr_t, uintptr_t, size_t) { return nullptr; }
 void near_alloc_add(uintptr_t addr, size_t n) {
     fake::last_near_room_addr = addr;
     fake::last_near_room_size = n;

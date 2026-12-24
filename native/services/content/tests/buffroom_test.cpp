@@ -4,6 +4,7 @@
 // offset reaches), with a near allocator that can refuse: the 4,096-clone reservation, its 1,024 fallback, a refusal
 // of both, the checked sizes, the map the game's own lookup reads (an emulation of getBuffType, server 0x933700), the
 // slot checks (full, id 0, a game buff's id, two clones with one id) and a header that cannot be allocated.
+// Where the copy and its header land is tested on the real near allocator (near_real.h).
 // Game-memory paths this test does not take are discarded at link time (buffroom_test.sh).
 #include <windows.h>
 #include <algorithm>
@@ -23,6 +24,7 @@
 inline long long _InterlockedOr64(volatile long long* p, long long v) { auto old = *p; *p = old | v; return old; }
 inline long long _InterlockedExchange64(volatile long long* p, long long v) { auto old = *p; *p = v; return old; }
 #include "../gamedata_clones.cpp"
+#include "near_real.h"
 
 #include <cstdarg>
 #include <stdexcept>
@@ -31,16 +33,19 @@ inline long long _InterlockedExchange64(volatile long long* p, long long v) { au
 namespace {
 // One arena for the made-up game data and everything the near allocator hands out: offsets between them stay small.
 alignas(64) uint8_t g_arena[48u << 20];
+uint8_t* g_arena_at = g_arena;  // where arena() takes from: the tests about placement put the game data elsewhere
+size_t g_arena_size = sizeof g_arena;
+fake::RealNear* g_near_real = nullptr;  // set where a test is about where memory lands: the real allocator
 size_t g_arena_used = 0;
 size_t g_alloc_limit = SIZE_MAX;  // near_alloc refuses a request larger than this
 uint32_t g_alloc_fail_after = UINT32_MAX;  // ... and every request after this many
 uint32_t g_allocs = 0;
 uint8_t* arena(size_t n) {
     const size_t at = (g_arena_used + 15) & ~size_t(15);
-    if (at + n > sizeof g_arena) throw std::runtime_error("test arena full");
+    if (at + n > g_arena_size) throw std::runtime_error("test arena full");
     g_arena_used = at + n;
-    std::memset(g_arena + at, 0, n);
-    return g_arena + at;
+    std::memset(g_arena_at + at, 0, n);
+    return g_arena_at + at;
 }
 std::string g_last_log;
 std::string g_last_error;
@@ -83,15 +88,19 @@ void logf(int level, const char* fmt, ...) {
     }
     if (std::getenv("BUFFROOM_LOG")) std::fprintf(stderr, "log: %s\n", b);
 }
-void* near_alloc(uintptr_t, size_t n) {
+void* near_alloc(uintptr_t target, size_t n) {
+    if (g_near_real) return g_near_real->alloc(target, n);
     if (n > g_alloc_limit || ++g_allocs > g_alloc_fail_after) return nullptr;
     return arena(n);
 }
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
+}
 void near_alloc_add(uintptr_t, size_t) {}
 namespace gd {
-TType coll_type, map_type, buff_type, perk_type, buff_id, text_ref, record_array, bucket_array, key_array, value_array;
+TType coll_type, map_type, buff_type, perk_type, buff_id, text_ref, record_array, bucket_array, key_array, value_array, list_type;
 const TType* TField::type() const {
-    const TType* types[] = {nullptr, &map_type, &buff_id, &text_ref, &record_array, &bucket_array, &key_array, &value_array};
+    const TType* types[] = {nullptr, &map_type, &buff_id, &text_ref, &record_array, &bucket_array, &key_array, &value_array, &list_type};
     return type_rec < std::size(types) ? types[type_rec] : nullptr;
 }
 const TType* TType::resolved() const { return this; }
@@ -287,10 +296,76 @@ void test_room() {
     check(!mirror_init(&err), "no reservation at all: no copy");
     check(err.find("no memory near the buff collection") != std::string::npos, "and the reason says so: " + err);
 }
+void use_real_near(fake::RealNear* real) {  // make_game's data at fake::kGameData; null: back to the arena
+    g_near_real = real;
+    g_arena_at = real ? reinterpret_cast<uint8_t*>(fake::kGameData) : g_arena;
+    g_arena_size = real ? size_t{1} << 20 : sizeof g_arena;
+}
+
+uintptr_t game_lookup(uintptr_t coll, uint32_t id, uint32_t stride, bool* index_eq_count = nullptr);
+
+// Lab 67 (a Windows server start, 33.30): the copy of the records was in the piece below the game's data, 1.7 GB away, and its
+// header, placed near the game's data as well, more than 2 GB from the records it points at. Here it would go to the piece above.
+void test_header_reaches_the_records() {
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, below = g - fake::kBelow;
+    const size_t records = size_t(kGameBuffs + kBuffRoomExpanded) * kStride;
+    // a piece above the data, a piece below holding exactly the records, and more room beside that one
+    if (!real.map(g, 1 << 20) || !real.map(below, 1 << 20) || !real.map_piece(g + fake::kAbove, 1 << 18) ||
+        !real.map_piece(g - 0x78000000, 1 << 18))
+        return;
+    real.piece(below, records);
+    use_real_near(&real);
+    make_game();
+    std::string err;
+    check(mirror_init(&err) && BM.array == below, "lab 67: the copy of the records is in the lower piece: " + err);
+    const bool built = BM.ok && build_header(&err);
+    check(built, "lab 67: the header reaches the records: " + err);
+    if (built)
+        check(fake::rel32_holds(BM.header + BM.f_buffs, BM.array) && game_lookup(BM.header, BM.ids[7], kStride) == BM.array + 7 * uintptr_t{kStride},
+              "lab 67: the game's lookup reads a record through the header");
+    use_real_near(nullptr);
+}
+
+// A list Kiln put into a buff record before the copy was made can lie far from the game's data: the copy goes where it
+// reaches that list too.
+void test_records_reach_their_lists() {
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow;
+    if (!real.map(g, 1 << 20) || !real.map(above, 1 << 21) || !real.map_piece(below, 1 << 21))
+        return;
+    real.piece(above + 0x10000, (1 << 21) - 0x10000);  // the list itself lies in the first 64 KB
+    use_real_near(&real);
+    make_game();
+    list_type = TType{};
+    list_type.kind = K_BLOBARRAY;
+    buff_type.fields.push_back(TField{"impactValues", 8, 8});
+    uintptr_t recs = 0;
+    uint32_t count = 0;
+    blob_array(g_coll + 0x18, &recs, &count);
+    const uintptr_t field = recs + 5 * uintptr_t{kStride} + 8, list = above + 64;
+    const int32_t rel = static_cast<int32_t>(list - field);
+    const uint32_t one = 1;
+    std::memcpy(reinterpret_cast<void*>(field), &rel, 4);
+    std::memcpy(reinterpret_cast<void*>(field + 4), &one, 4);
+    std::string err;
+    const bool ok = mirror_init(&err);
+    check(ok, "a far list: the copy of the records is made: " + err);
+    if (ok) {
+        const uintptr_t copied = BM.array + 5 * uintptr_t{kStride} + 8;
+        int32_t r = 0;
+        std::memcpy(&r, reinterpret_cast<void*>(copied), 4);
+        check(copied + static_cast<intptr_t>(r) == list, "a far list: the copy's record points at the same list");
+        check(kc::g_buff_copy_of && kc::g_buff_copy_of(field) == copied && kc::g_buff_copy_of(g_coll) == g_coll,
+              "a list put into a record later is placed by the record's copy too (content.h g_buff_copy_of)");
+    }
+    use_real_near(nullptr);
+}
+
 // The game's getBuffType over a header (server 0x933700, docs/re/gamedata.md "Buffs"): bucket = id & (entries.count - 1),
 // entries[bucket] one u64 {start, count}, keys[start..start+count), index = values[k], refused only when index > buffs.count
 // (`ja`), record = buffs + index * stride. 0 = not found.
-uintptr_t game_lookup(uintptr_t coll, uint32_t id, uint32_t stride, bool* index_eq_count = nullptr) {
+uintptr_t game_lookup(uintptr_t coll, uint32_t id, uint32_t stride, bool* index_eq_count) {
     auto u32 = [](uintptr_t a) { uint32_t v; std::memcpy(&v, reinterpret_cast<void*>(a), 4); return v; };
     auto rel = [&](uintptr_t a) { int32_t r; std::memcpy(&r, reinterpret_cast<void*>(a), 4); return r ? a + r : uintptr_t{0}; };
     if (!id || !coll) return 0;
@@ -1057,6 +1132,8 @@ void test_stock_text_records() {
 int main() {
     try {
         test_room();
+        test_header_reaches_the_records();
+        test_records_reach_their_lists();
         test_sizes();
         test_slots_and_map();
         test_batches();

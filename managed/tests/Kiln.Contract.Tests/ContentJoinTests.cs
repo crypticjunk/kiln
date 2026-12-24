@@ -38,6 +38,7 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
     private sealed class Gate : NetAdmission.IGate
     {
         public uint Mode = uint.MaxValue;
+        public uint KilnTemplates;  // the templates only Kiln has, as kiln.net counts them
         public readonly List<uint> Released = new();
         public int Set(uint mode)
         {
@@ -49,7 +50,7 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
             Released.Add(peer);
             return NetNative.Ok;
         }
-        public NetNative.GateInfo Read() => new() { Caps = NetNative.GateCanHold | NetAdmission.GateCanHoldAll, Mode = Mode };
+        public NetNative.GateInfo Read() => new() { Caps = NetNative.GateCanHold | NetNative.GateCanWithhold | NetAdmission.GateCanHoldAll, Mode = Mode, KilnTemplates = KilnTemplates };
         public int Kick(uint peer, uint reason) => NetNative.Ok;
     }
 
@@ -228,6 +229,7 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
         NetAdmission.ResetForTests();
         NetAdmission.TestGate = null;
         NetEngine.UseConfigForTests(new NetworkConfig());
+        NetEngine.DefinitionsClock = NetEngine.SteadyNow;
         NetNative.TestTransport = null;
         NetEngine.TestServerRole = null;
         Lifecycle.ModsLoaded = _modsLoaded;
@@ -883,5 +885,213 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
         Assert.False(ContentSync.RequiresBuffAdmission());
         _reserved = 2;  // the removed mod's placeholders
         Assert.True(ContentSync.RequiresBuffAdmission());
+    }
+
+    // ---- kiln#438: entities of templates only Kiln has, and a client that is still loading ----
+
+    private DateTime _now = DateTime.UtcNow;  // what the wait for a content answer is measured with
+
+    /// <summary>A server with one template only Kiln has, and a client whose entities of it wait for its content answer. Its
+    /// world does not run yet, so it can only defer.</summary>
+    private NetPeer JoinWithKilnTemplate()
+    {
+        _gate.KilnTemplates = 1;
+        NetEngine.DefinitionsClock = () => _now;
+        var p = Join();
+        Assert.False(p.Cleared);
+        Assert.NotNull(p.DefinitionsSince);
+        return p;
+    }
+
+    /// <summary><paramref name="seconds"/> later, Kiln.Network's check of its peers.</summary>
+    private void Later(double seconds)
+    {
+        _now = _now.AddSeconds(seconds);
+        typeof(NetEngine).GetMethod("ServerTick", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [new TickInfo()]);
+    }
+
+    /// <summary>The client's final answer to a state: 0 applied, 1 failed, 3 refused.</summary>
+    private void FinalAnswer(uint state, byte result)
+    {
+        ContentChannel.SendToServer(new ContentSync.AckMsg(state, result, result == 0 ? 1u : 0, 0, result == 0 ? 0u : 1, 3, result == 0 ? "" : "client: no"));
+        _loop.Pump();
+    }
+
+    private bool Logged(string text)
+    {
+        lock (Backend.Lines) return Backend.Lines.Any(l => l.Contains(text, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_deferred_client_is_still_held_after_the_short_wait_and_its_final_answer_releases_it()
+    {
+        var p = JoinWithKilnTemplate();
+        var id = SendPlaceholderState(p);
+        Assert.Equal(ContentSync.AckDeferred, Assert.Single(Acks()).Result);
+
+        Later(6);  // past definitionsWaitSeconds: before kiln#438 the entities went out here
+        Assert.False(p.Cleared);
+        Assert.NotNull(p.DefinitionsSince);
+
+        FinalAnswer(id, 0);
+        Assert.True(p.Cleared);
+        Assert.Null(p.DefinitionsSince);
+        Assert.Null(p.DefinitionsDeferred);
+        Assert.True(Logged("(0x81): has the server's definitions after 6000 ms (it was still loading at first)"));
+
+        // a template added afterwards: the short wait again, nothing left of the deferral
+        _gate.KilnTemplates = 2;
+        Later(0);
+        Assert.NotNull(p.DefinitionsSince);
+        Assert.Null(p.DefinitionsDeferred);
+        Later(5);
+        Assert.Null(p.DefinitionsSince);
+        Assert.Equal(2u, p.ClearedTemplates);
+    }
+
+    [Theory]
+    [InlineData((byte)1)]  // failed
+    [InlineData((byte)3)]  // refused
+    public void A_deferred_client_whose_game_then_fails_or_refuses_and_stays_waits_no_longer(byte result)
+    {
+        _reserved = 0;  // no added buffs: the server refuses nobody for them
+        var p = JoinWithKilnTemplate();
+        var id = SendPlaceholderState(p);
+        Later(6);
+        Assert.False(p.Cleared);
+
+        FinalAnswer(id, result);
+        Later(0);  // the next check: its 5 s are over
+        Assert.True(p.Cleared);
+        Assert.Null(p.DefinitionsSince);
+        Assert.Null(p.DefinitionsDeferred);
+        Assert.Equal(NetPeerState.Ready, p.State);
+        Assert.Null(RejectTo(Peer));
+    }
+
+    [Theory]
+    [InlineData((byte)1, true)]
+    [InlineData((byte)3, true)]
+    [InlineData((byte)1, false)]
+    [InlineData((byte)3, false)]  // a game that takes no server content says so while it still loads: its own mods' values are not in yet
+    public void A_failed_or_refused_state_never_ends_the_short_wait_early(byte result, bool deferredFirst)
+    {
+        _reserved = 0;
+        if (!deferredFirst)
+        {
+            HostAccess.Current = null;
+            Network.SetHandshakeProperty(HeldAnswer, static () => "0");
+            HostAccess.Current = Mod;
+        }
+        var p = JoinWithKilnTemplate();
+        var id = SendPlaceholderState(p);
+        Assert.Equal(deferredFirst, p.DefinitionsDeferred != null);
+        Later(1);
+        FinalAnswer(id, result);
+        Later(3.9);
+        Assert.False(p.Cleared);  // as before kiln#438
+        Later(0.1);
+        Assert.True(p.Cleared);
+        Assert.Null(RejectTo(Peer));
+    }
+
+    [Fact]
+    public void The_wait_is_measured_with_a_clock_that_only_runs_forward()
+    {
+        Assert.Equal((Func<DateTime>)NetEngine.SteadyNow, NetEngine.DefinitionsClock);
+        var a = NetEngine.SteadyNow();
+        Thread.Sleep(20);
+        Assert.InRange((NetEngine.SteadyNow() - a).TotalMilliseconds, 15, 10_000);
+    }
+
+    [Fact]
+    public void A_client_whose_state_is_never_answered_is_released_after_definitionsWaitSeconds_as_before()
+    {
+        var p = JoinWithKilnTemplate();  // no state reaches it: no answer
+        Later(4.9);
+        Assert.False(p.Cleared);
+        Later(0.1);
+        Assert.True(p.Cleared);
+        Assert.True(Logged("(0x81): no content ack in 5 s: sending its Kiln-only entities anyway"));
+    }
+
+    [Fact]
+    public void An_older_client_that_never_defers_is_released_after_definitionsWaitSeconds_as_before()
+    {
+        HostAccess.Current = null;
+        Network.SetHandshakeProperty(HeldAnswer, static () => "0");
+        HostAccess.Current = Mod;
+        var p = JoinWithKilnTemplate();
+        SendPlaceholderState(p);
+        Assert.Empty(Acks());
+        Later(5);
+        Assert.True(p.Cleared);
+        Assert.True(Logged("(0x81): no content ack in 5 s"));
+    }
+
+    [Fact]
+    public void A_client_that_defers_and_never_confirms_is_released_after_the_long_wait_with_a_warning_that_says_so()
+    {
+        var p = JoinWithKilnTemplate();
+        SendPlaceholderState(p);
+        Later(119);
+        Assert.False(p.Cleared);
+        Later(1);
+        Assert.True(p.Cleared);
+        Assert.Null(p.DefinitionsDeferred);
+        Assert.True(Logged("(0x81): its game said it was still loading and never confirmed the server's content in the 120 s since"));
+    }
+
+    [Fact]
+    public void A_newer_state_deferred_while_the_game_still_loads_neither_ends_the_long_wait_early_nor_starts_it_again()
+    {
+        var p = JoinWithKilnTemplate();
+        var first = SendPlaceholderState(p);
+        Later(60);
+
+        _registryExport = "{\"format\":1,\"@fields\":1,\"items\":{\"0x00000111\":{\"maxStackSize\":90}}}";
+        ++_registryGeneration;
+        _ready = 1;  // for the server's export only
+        typeof(ContentSync).GetMethod("ServerTick", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [25UL]);
+        _ready = 0;
+        _loop.Pump();
+        var second = ContentSync.Serving!.Value.StateId;
+        Assert.NotEqual(first, second);
+        Assert.Equal([first, second], Acks().Where(a => a.Result == ContentSync.AckDeferred).Select(a => a.StateId));
+
+        Later(6);
+        Assert.False(p.Cleared);
+        Later(53);  // 119 s after the first deferral
+        Assert.False(p.Cleared);
+        Later(1);
+        Assert.True(p.Cleared);
+    }
+
+    [Fact]
+    public void A_deferral_that_comes_after_the_short_wait_ran_out_starts_no_new_wait()
+    {
+        var p = JoinWithKilnTemplate();
+        Later(5);
+        Assert.True(p.Cleared);
+        SendPlaceholderState(p);
+        Assert.Equal(ContentSync.AckDeferred, Assert.Single(Acks()).Result);
+        Assert.Null(p.DefinitionsSince);
+        Assert.Null(p.DefinitionsDeferred);
+    }
+
+    [Fact]
+    public void A_rejoin_starts_with_the_short_wait_again()
+    {
+        var p = JoinWithKilnTemplate();
+        SendPlaceholderState(p);
+        Assert.NotNull(p.DefinitionsDeferred);
+        NetEngine.OnPeer(NetNative.PeerServer, false);
+        NetEngine.OnPeer(Peer, false);
+
+        var again = JoinWithKilnTemplate();
+        Assert.NotSame(p, again);
+        Assert.Null(again.DefinitionsDeferred);
+        Later(5);  // nothing answered on this connection
+        Assert.True(again.Cleared);
     }
 }

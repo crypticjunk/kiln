@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "visibility.h"
+#include <algorithm>
 #include <climits>
 #include <cstring>
 #include <limits>
@@ -20,7 +21,20 @@ std::optional<FilteredArray> filter_array(uintptr_t data, size_t count, uint32_t
         if (!hidden.count(id)) source.push_back(at);
     }
     if (source.empty()) return FilteredArray{};
-    auto* out = static_cast<uint8_t*>(io.allocate(data, source.size() * stride));
+    // The view has to reach what its records point at: the game's data, and for records of Kiln's own their blocks and the
+    // lists rules gave a recipe, which can lie far from it.
+    uintptr_t lo = data, hi = data;
+    std::vector<uint8_t> probe(stride);
+    for (const uintptr_t at : source) {
+        if (!io.read(at, probe.data(), stride)) return fail("entry view is unreadable");
+        for (auto offset : relocs) {
+            int32_t old = 0; std::memcpy(&old, probe.data() + offset, sizeof old);
+            if (!old) continue;
+            const uintptr_t target = at + offset + static_cast<intptr_t>(old);
+            lo = std::min(lo, target), hi = std::max(hi, target);
+        }
+    }
+    auto* out = static_cast<uint8_t*>(io.allocate(data, lo, hi, source.size() * stride));
     if (!out) return fail("no memory for the filtered entry view");
     for (size_t i = 0; i < source.size(); ++i) {
         auto* record = out + i * stride;

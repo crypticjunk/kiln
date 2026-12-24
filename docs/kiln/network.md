@@ -451,8 +451,19 @@ works and it's treated like the Kiln client below. Not run on a real older clien
 
 **A Kiln client that lacks a template.** The same crash would hit it, in two ways. Both are covered:
 1. *A `clients: "kiln"` clone already live when it joins.* Its definition comes over the content sync, after replication
-   has started. So Kiln-only entities are held back from every Kiln client too, until it acknowledges its content state
-   (or `definitionsWaitSeconds`, default 5, runs out). Then what was held goes out, and the entity arrives after its template.
+   has started. So Kiln-only entities are held back from every Kiln client too, until it has applied its content state. Then
+   what was held goes out, and the entity arrives after its template. The wait is limited:
+   - A client that answers nothing, or that failed or refused the state and stays connected, gets them after
+     `definitionsWaitSeconds` (default 5).
+   - A client whose world doesn't run yet answers "deferred": it has the state and applies it once its world runs. From that
+     answer it has 120 s, so a slow load doesn't build the entity with the client's own template values, which it would
+     keep. A newer state deferred too doesn't restart the 120 s. If it then fails or refuses the state, the 5 s count again
+     (from the join, so they are usually over). A "deferred" that only comes after the 5 s changes nothing.
+
+   Nothing on the client waits for what is held: kiln.net queues nothing for a held entity, it only keeps the entity's id and
+   sends it whole later, so the loading screen ends as usual. Entities of the game's own templates are not held back, even
+   when the server changed a template's values. A held entity lives on the server all the same: a hostile one could reach the
+   player before they see it. While the game loads there is nothing to see anyway, and it answers right after its world starts.
    Why this and not asking again afterwards: nothing reaches the client early, so there's nothing to undo. Asking again would need
    the server to forget, for one entity, that it had already sent it, and the game has no such step.
 
@@ -461,7 +472,8 @@ works and it's treated like the Kiln client below. Not run on a real older clien
    spawned in the first step the template exists. Entities of the templates it already had keep going out. The server builds a content state with the
    new template within a second. Only an ack of the state it serves now clears the client again; an ack of an older state, from
    before the template, doesn't. Then the kept entities go out. Without the content channel (an older Kiln) there's nothing to
-   wait for, and they go out at Kiln.Network's next tick. A client that doesn't ack gets them after `definitionsWaitSeconds`.
+   wait for, and they go out at Kiln.Network's next tick. A client that doesn't ack gets them after `definitionsWaitSeconds`
+   (120 s after a "deferred" answer).
    kiln.log: `net: peer 0x.. (slot N): entity E of the Kiln template <guid>, added after its last content ack, waits for its next
    one`, then `net: peer 0x.. cleared again: ... 1 kept-back entity goes out`.
 2. *A template it won't ever have*: a `clients: "mod"` mod it lacks, let in by a `modSync` set to `warn` or `off`. The client's guard drops the create
@@ -817,7 +829,8 @@ client's store, the table on the core's seams). Not shown in a real game yet.
   "kickReason": 1,            // the game's login error shown to refused players (1 Version, 5 Generic)
   "handshakeTimeoutSeconds": 20,  // in game without a HELLO, only on a build without the gate
   "vanillaHoldSeconds": 5,        // finished loading without proof of Kiln: how long it waits to be judged (1..20)
-  "definitionsWaitSeconds": 5,    // Kiln-only entities wait this long for a Kiln client's content ack (1..30)
+  "definitionsWaitSeconds": 5,    // Kiln-only entities wait this long for a Kiln client's content answer (1..30);
+                                  // 120 s, fixed, for one that answered "deferred" (its world doesn't run yet)
   "maxMessageBytes": 262144,
   "messagesPerSecond": 200,
   "bytesPerSecond": 524288,
