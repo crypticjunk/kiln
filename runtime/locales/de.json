@@ -722,7 +722,7 @@
       "aside_why": "Zurückgetreten: Ein anderer {engine}-Loader führt diese Mods aus ({reason}).",
       "hosted_by": "Ausgeführt von {host}.",
       "aside_host": "Zurückgetreten: {host} führt die Greeneye-Mods aus.",
-      "host_failed": "{host} sollte die Greeneye-Mods ausführen und ist fehlgeschlagen.",
+      "host_failed": "{host} sollte die Greeneye-Mods ausführen, ist aber fehlgeschlagen.",
       "emf_idle": "EMF ruht auf dieser Spielversion: {reason}",
       "eml_patched": {
         "one": "Spieldaten vor dem Spielstart angepasst ({count} Änderung).",
