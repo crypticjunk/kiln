@@ -2428,7 +2428,8 @@ static void test_colliders_by() {
     };
     collider_collect_result = {true, false, true, nullptr, {10, 20, 30}};
     collider_collect_calls = 0;
-    fake_gate.frame_charge = nullptr;
+    const auto old_charge = fake_gate.frame_charge;
+    fake_gate.frame_charge = [](KilnOwner, uint32_t, uint32_t) -> KilnResult { return KILN_OK; };
 
     KilnQueryEntityRequest req{};
     req.size = sizeof req;
@@ -2486,6 +2487,7 @@ static void test_colliders_by() {
     reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_UNAVAILABLE);
     collider_collect_result = {true, false, true, nullptr, {}};
+    fake_gate.frame_charge = old_charge;
 }
 
 int main() {

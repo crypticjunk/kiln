@@ -61,7 +61,7 @@ public sealed class ColliderOverlapTests
         kiln.Entities.SetBytes(wolf, "Movement", new byte[80]);
         var trap = kiln.Entities.Create(new WorldPosition(103, 10, 100));
         kiln.Entities.SetBytes(trap, "Faction", new byte[4]);
-        var player = kiln.AddPlayer("TestPlayer", new WorldPosition(100.5, 10, 100));
+        var player = kiln.Players.Join("TestPlayer", 76561198000000701, position: new WorldPosition(100.5, 10, 100));
 
         var allColliders = kiln.Run(() => Queries.CollidersInSphere(center, 10));
         Assert.Contains(crate, allColliders.Entities);

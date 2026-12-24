@@ -105,8 +105,7 @@ public sealed class HitTargetFilterTests : IDisposable
             OnKill = new OnHitBlock { Effects = [RestoreMana(15)], Targets = TriggerTargets.Creatures },
             OnHit = new OnHitBlock { Effects = [RestoreMana(2)], Targets = TriggerTargets.Creatures },
         };
-        Compiler.Lower(talentMod, "reaper", reaper);
-        Compiler.Lower(talentMod, "reaper-tree", new TalentTreeBlock { Name = "Reaper Tree", Nodes = new Dictionary<string, PartRef<TalentBlock>> { ["reaper"] = "reaper" } });
+        Compiler.Lower(talentMod, "reaper-tree", new TalentTreeBlock { Name = "Reaper Tree", Nodes = new Dictionary<string, PartRef<TalentBlock>> { ["reaper"] = reaper } });
         var talentListing = ProgramListing(talentMod);
         // When OnHit and OnKill share the same filter, kiln.HasMovement is emitted once.
         Assert.Equal(1, talentListing.Split("kiln.HasMovement(target)").Length - 1);
