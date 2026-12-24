@@ -62,7 +62,7 @@ An effect is what happens. It has no resource of its own: it becomes statements 
 |---|---|
 | `Chance` | 0..1: the whole effect happens this often |
 | `On` | Who it is for: `EffectOn.Target` (what the trigger gives it), or `EffectOn.Caster` (who cast the spell, who wields the weapon) |
-| `Area` | Everyone in `Radius` metres who is an enemy (or a friend, with `Affects`) gets `Effects`. Hits through walls, like the game's sphere |
+| `Area` | Everyone in `Radius` metres who is an enemy (or a friend, with `Affects`) gets `Effects`. Hits through walls, like the game's sphere. Set `HitProps` (since 1.0) to also hit breakable props ([Area effects hitting props](#area-effects-hitting-props-since-10)) |
 | `Spawns` | Spawns a `GameTemplates` constant or a template's GUID there, as a child of what spawned it, at its level and faction |
 | `Vfx` | A VFX there: see [VFX](#vfx) |
 | `Sound` | A sound there, for everyone near who has Kiln: a cue of this mod (needs `clients: mod`), `"other-mod:name"`, or a cue's GUID |
@@ -199,6 +199,7 @@ A debuff also shows on the health bar over a creature that has it, in white like
 
 `OnHitDealt` (since 0.2.0-dev.32.37) runs effects on what whoever has the status hits: the next `Hits` hits they deal
 (every hit without it), only of the kinds `Attacks` names (`AttackCategories.Melee`, `Melee | Magic`; JSON `"melee, magic"`),
+optionally narrowed by `Targets` (`TriggerTargets`: `All`, `Creatures`, `Objects`, since 1.0; [Choosing what hit and kill triggers count](#choosing-what-hit-and-kill-triggers-count-since-10)),
 and with `Consume` the status ends with the last one (the game's buffs have no stacks, so it goes whole). Each application
 counts on its own: applied again, or refreshed with more time, it starts over. A hit counts when it is the game's (a
 weapon, a spell, a creature's attack) and takes health from another entity, once per creature (a hit on a weak spot is
@@ -356,6 +357,45 @@ var thirst = Blocks.Define("thirst", new PerkBlock { Name = "Thirst", Value = "1
 Blocks.Define("thirsting-staff", new WeaponBlock { Name = "Thirsting Staff", Class = WeaponClass.Staff, Perks = [thirst] });
 ```
 
+### Choosing what hit and kill triggers count (since 1.0)
+The game's own `isEnemy` check returns true for anything without a side, including chests, chairs and barrels, so an
+`OnHit` or `OnKill` perk also fires when a player smashes furniture. Set `Targets` (`TriggerTargets`) on an `OnHitBlock`
+(for `PerkBlock`, `WeaponBlock`, `WandBlock`, `ArmorBlock` and `TalentBlock` `OnHit`/`OnKill`/`OnHitTaken`) or on
+`HitsDealtBlock` (`StatusBlock.OnHitDealt` and `HitDealtOptions.Targets` in `Abilities.OnHitDealtWhile`) to choose what
+counts:
+
+| Value (JSON) | Counts |
+|---|---|
+| `TriggerTargets.All` (`"all"`, default) | Everything the trigger reaches, as before |
+| `TriggerTargets.Creatures` (`"creatures"`) | Creatures, NPCs and players only: entities that carry the game's `Movement` component |
+| `TriggerTargets.Objects` (`"objects"`) | Props and objects only: entities without `Movement` |
+
+Kiln checks `Movement` rather than `Faction`, because traps, nests and training dummies carry a faction even though they
+are not creatures. When `Targets` is `All`, programs compile byte-identically to before; when `Creatures` or `Objects`
+is set, generated `OnHit`/`OnKill` programs call Kiln's synchronous native [`kiln.HasMovement`](../services/abilities.md#kilnhasmovement-since-10)
+and `OnHitDealt` checks the same component on the server. It holds across melee swings, projectiles, spells, zone ticks
+and abilities alike.
+
+```csharp
+var siphon = Blocks.Define("soul-siphon", new PerkBlock
+{
+    Name = "Soul Siphon", Value = "+30 Mana",
+    OnKill = new OnHitBlock
+    {
+        Targets = TriggerTargets.Creatures,
+        Effects = [new EffectBlock { On = EffectOn.Caster, Restores = Restore.Mana(30) }],
+    },
+});
+```
+```jsonc
+"perks": { "soul-siphon": { "name": "Soul Siphon", "value": "+30 Mana",
+  "onKill": { "targets": "creatures", "effects": [ { "on": "caster", "restores": { "mana": 30 } } ] } } }
+```
+
+**Older Kiln and clients.** Trigger evaluation runs on the server, so vanilla and 0.2.0-dev.33.x clients work unchanged
+against a 1.0 server. A 0.2.0-dev.33.x server refuses `"targets"` in JSON as an unknown field; without `abilities.natives.sync`
+on an older native runtime, `kiln.HasMovement` cannot register and the filter returns no match.
+
 ### Ground-aimed spells (`cast.aim`)
 Since 0.2.0-dev.32.37 `Cast.Aim = CastAim.Ground` (JSON `"cast": { "aim": "ground" }`) gives a spell the game's ground ring, the
 one Pillar of Flames shows while the staff aims. By default, a creature in front of the ring takes priority for
@@ -429,6 +469,50 @@ How a spell, a wand's attack or an ability gets there. A spell's staff and a wan
 | `SummonBlock` | `Count` of a `GameTemplates` template in front of the caster, or with `At = PlaceAt.Aim` (since 0.2.0-dev.32.37) side by side at the point the caster aims at, as its children; they go with their caster and `Max` caps them ([Summons: caster, cap and lifetime](#summons-caster-cap-and-lifetime)). `Side` and `Style` ([Summons](#summons-side-and-look)) | `summon` |
 
 All but the projectile find who they reach by a query, as an area does: through walls, with or without a player near. `Affects` picks enemies or friends. `Vfx` shows where it happens. `Homing` (`TurnSpeed`, `SeekRange`, `Delay`) is the game's own homing projectile: it turns toward the enemy an ability aimed at, or what it finds along its aim.
+
+### Area effects hitting props (since 1.0)
+The game's area queries only return entities with a faction, so `AreaBlock`, `AroundBlock`, `ConeBlock`, `ZoneBlock` and
+`BeamBlock` (including channeled beams and eternal twins) leave barrels, crates and furniture untouched by default. Set
+`HitProps` (`PropTargets`) on any of those blocks to also apply its `Effects` to breakable props inside the shape:
+
+| Value (JSON) | Hits |
+|---|---|
+| `PropTargets.None` (`"none"`, default) | Creatures and players only, unchanged |
+| `PropTargets.Props` (`"props"`) | Breakable props (`Destructible` template) without `SpawnTime`; leaves crops and wild plants alone |
+| `PropTargets.PropsAndPlants` (`"propsAndPlants"`) | Breakable props and breakable `SpawnTime` plants/crops |
+
+```csharp
+Blocks.Define("shatter-nova", new SpellBlock
+{
+    Name = "Shatter Nova",
+    Cast = new CastBlock { ManaCost = 25 },
+    Delivery = new AroundBlock
+    {
+        Radius = 6, HitProps = PropTargets.Props,
+        Effects = [new EffectBlock { Damage = Damage.Blunt(35) + Damage.Wood(40) + Damage.Stone(40) }],
+    },
+});
+```
+```jsonc
+"delivery": { "type": "around", "radius": 6, "hitProps": "props",
+  "effects": [ { "damage": { "blunt": 35, "wood": 40, "stone": 40 } } ] }
+```
+
+- **What counts as a prop.** Kiln checks each candidate's template once and caches it: templates with `Destructible` and
+  none of `DamageSusceptibility`, `Faction`, `MiningNode`, `DynamicUpgrade` or `BaseIdComponent`. Harvestable trees,
+  rocks and ore nodes carry `MiningNode` and stay out of area `HitProps` (use `Harvesting` for mining nodes).
+  Breakable plants whose template carries `SpawnTime` are skipped under `PropTargets.Props` and hit under
+  `PropTargets.PropsAndPlants`.
+- **How hits are dealt.** Programs call [`kiln.AreaProps` and `kiln.AreaPropNext`](../services/abilities.md#kilnareaprops-and-kilnareapropnext-since-10),
+  backed by [`Queries.CollidersInBox`](../services/queries.md#colliders-and-props-since-10) (`queries.collider_volume`)
+  and exact shape filtering (circle, ring, cone, line, ground-following line, beam). Each prop takes at most one hit per
+  server step; extra hits in the same step defer to the next step and skip props that moved or broke. Damage runs
+  through the game's own `applyDamage` with the caster as root, so Flame Altar base permissions, destructibility and
+  protected zones follow the same rules as a player's own melee swing.
+- **Older Kiln and clients.** Prop breaking happens on the server; vanilla and 0.2.0-dev.33.x clients see broken props
+  and drops replicate normally. A 0.2.0-dev.33.x server refuses `"hitProps"` in JSON as an unknown field. When
+  `queries.collider_volume` or `abilities.natives.sync` is unavailable, `HitProps` hits no props and leaves creature
+  targeting unaffected.
 
 ### Zones
 **What a zone's ticks deal.** Every tick runs the zone's `Effects` again with the same numbers: lab (server 27235125, a
