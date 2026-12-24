@@ -328,7 +328,7 @@ public sealed class HitShapesLabMod : Mod
                 await Steps(12);
                 var after = Combat.GetHealth(target)?.Current ?? 0;
                 Log.Info($"[{Tag}] blast target={target.Value} at=({at.X:F2},{at.Y:F2},{at.Z:F2}) look={look} r={radius:F1} " +
-                         $"ok={res.Ok} hurts={_hurts.Count(h => h.Target == target)} dmg={_damaged.Count(d => d.RootTarget == target || d.Target == target)} hp={before}->{after}");
+                         $"exploded={res.Exploded} carrier={res.Carrier} hurts={_hurts.Count(h => h.Target == target)} dmg={_damaged.Count(d => d.RootTarget == target || d.Target == target)} hp={before}->{after}");
                 return (
                     _hurts.Where(h => h.Target == target).ToList(),
                     _kbs.Where(k => k.Target == target).ToList(),
