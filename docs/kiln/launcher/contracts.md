@@ -1352,6 +1352,12 @@ Kiln runs EML mods", once per text). The launcher shows one short toast (names a
 `unrar`, 7-Zip, or `bsdtar`/Windows' `tar.exe`; without one the reason says to extract it and drop the folder) are
 unpacked into a private folder under the same limits.
 
+A few mods change the game directly, in places Kiln and its mods use too (`kiln_manage::outside_mods`, a table: Rusty
+Core, Rusty City, World Edit, Wayfarer), recognised by their manifest id, their DLLs and the Nexus Mods page they were
+installed from; Kiln mods and plugins never. It is a warning only. `ImportReport.outside?: string[]` names them in an add,
+`LibraryVersion.outside?: string` on the entry, Kiln Doctor's finding is `outside-mods` (`args {mods, count}`, no fix) and
+the support report has the same line. The launcher links <https://frostdev.io/kiln/why#share-author>.
+
 ### Launch (`launch_play`)
 Before `launch_play` the launcher runs, by mode (`shell/play.ts` `beforeStart`): `profile`, `cook_run` (the cook, then
 the boot game-data step); `once`, `boot_snapshot_run` for that profile (the boot game-data step only: a single start
@@ -1786,7 +1792,7 @@ or emits `kiln://update`; its UI calls none of these commands.
 | updates | `updates_check` | request?: `{offline?, refresh?, automatic?, providers?, source?}`; `providers`: the providers asked (`"github"`, `"nexus"`, `"crucible"`; absent: all), the others answer from what is remembered with no request; `source`: `{action: "map", kind, id, spec, confirm?}` (spec: the manifest's `updates` shape), `{action: "confirm", kind, id}` or `{action: "unmap", kind, id}` | `CheckReport {format, checkedAt, offline, mods: ModUpdateStatus[]}` (dev.28; the document of `kiln updates check --json`, [../modding/updates.md](../modding/updates.md)); also emitted as `kiln://mod-updates`. The source change is applied first: a mapping to another place than the mod is checked against is `conflict` without `confirm`, a spec the manifest's rules refuse is `invalid_argument`. `offline`: no request to any provider. Nothing is downloaded, installed or switched |
 | updates | `updates_crucible_install` | request: `{kind, id, versionId, sha256, acceptAuthors?}` (the Crucible candidate a status names: `source.crucible.versionId`, `candidateIdentity.artifactSha256`) | `TaskId`; result `{from, libraryRef, imported, downloaded, authorsChanged}` (0.2.0-dev.32.37). Reads the pack version's signed index again, downloads the archive (size and sha256 checked) and imports it into the Library (kdh1 checked); no profile change. `refused`: the mod has a source of its own, or the version is not newer; `not_found`: the index no longer names that archive; `conflict` with `detail: {installed, candidate, reason}` (author lists; `reason` `authors`, `unknown` or `not-installed`) unless `acceptAuthors` is set, whenever the candidate is not from a pack the player installed (decided here, never from the request) or either author list is unknown or they differ (manifest authors are self-declared, so only an installed pack with matching authors skips the second yes); `unsupported`: Crucible off |
 `ImportReport {imported: LibraryRef[], existing: LibraryRef[], skipped: {path, reason}[], notes: {path, text}[], names:
-{"<kind>/<id>": string}}`, `AddReport {import: ImportReport, profileId, profileName, created (My mods made now), added:
+{"<kind>/<id>": string}, outside?: string[]}`, `AddReport {import: ImportReport, profileId, profileName, created (My mods made now), added:
 AddedMod[], already: AddedMod[], changes: ProfileChange[], applied (profile.json written now), running (the game runs:
 applies at the next start), activation, missing: {id, range, by}[], modpacks: string[], resumed (the profile the game had
 before Kiln was reinstalled is active again), libraryOnly: string | null (why the mods are in the Library only)}`, `AddedMod {kind, id, version, hash, name}`,
