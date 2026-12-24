@@ -33,6 +33,7 @@ public sealed partial class PlayerStorageStoreTests
             Sessions[1u] = Session;
             // closed sessions of earlier tests have this same character: a world save would still send to them
             ((System.Collections.IList)typeof(CharacterSync).GetField("Leaving", Hidden)!.GetValue(null)!).Clear();
+            ((System.Collections.IList)typeof(CharacterSync).GetField("Closed", Hidden)!.GetValue(null)!).Clear();
         }
 
         internal static System.Collections.IDictionary Sessions =>

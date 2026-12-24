@@ -89,6 +89,12 @@ internal static class CharacterSync
     private static readonly List<Session> Leaving = new();
     internal static readonly TimeSpan LeavingTime = TimeSpan.FromSeconds(120);
 
+    /// <summary>What a closed visit's acknowledgements are matched to, also after this server stopped sending to it: the
+    /// newest 32. <see cref="Waiting"/> is the session's own list, so what goes out after the close is in it.</summary>
+    private sealed record ClosedVisit(int Number, string Who, Guid Character, uint Peer, List<long> Waiting);
+    private static readonly List<ClosedVisit> Closed = new();
+    private static int _visits;
+
     /// <summary>How long a restore waits before its cause is said.</summary>
     internal static readonly TimeSpan StorageWaitReport = TimeSpan.FromSeconds(30);
 
@@ -137,6 +143,10 @@ internal static class CharacterSync
         public string? LateCopy;      // a late offer's storage that waits for it
         /// <summary>The revision of the last update that went out, and the one the client said it has written (0: none).</summary>
         public long LastSent, Confirmed;
+        /// <summary>Which visit this is since Kiln started: kiln.log tells a closed one from the next by it.</summary>
+        public readonly int Visit = ++_visits;
+        /// <summary>The revisions sent to a remote player that no acknowledgement has named yet (the newest 8).</summary>
+        public readonly List<long> Waiting = new();
         public readonly TimeSpan HelloUntil = Clock() + StorageOfferWindow.Timeout;  // server-owned: its StorageWindow is decided at the join
         public string? StorageOffer;
         public TimeSpan? StorageWaitSince;
@@ -242,7 +252,7 @@ internal static class CharacterSync
             CharacterStore.RememberLast(key, CharacterStore.LegacyIds(p));
             if (key.IsAccountOnly) continue;  // no character id on this build: nothing can travel
             _settings = CharacterSettings.Load();
-            Leaving.RemoveAll(l => l.Key == key);  // the character is back: its new session carries storage from now on
+            Returned(key);
             s = Sessions[p.Entity.Value] = new Session(key, p.Entity, p.Name)
             { ProgressAllowed = _settings.ImportProgress, StorageTrusted = _settings.Storage?.TrustClient ?? false };
             if (ServerCharacters.Enabled)
@@ -255,7 +265,7 @@ internal static class CharacterSync
                 s.StorageWindow.Poll(Clock(), true);  // server storage only, no client decision to wait for
             }
             s.Local = !s.ServerOwned && Client.Available && Client.IsHosting && (p.Slot == 0 || Client.LocalPlayer == p.Entity);
-            SavesRuntime.Log(LogLevel.Info, $"characters: {s} in game{(s.Local ? " (this machine's player)" : "")}; imports {(s.ProgressAllowed ? "allowed" : "refused here")}");
+            SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}) in game{(s.Local ? " (this machine's player)" : "")}; imports {(s.ProgressAllowed ? "allowed" : "refused here")}");
             if (s.Local) OfferSidecar(s);
         }
         foreach (var gone in Sessions.Keys.Where(e => !present.Contains(e)).ToArray())
@@ -278,7 +288,20 @@ internal static class CharacterSync
         }
     }
 
-    internal static void DropExpiredLeaving() => Leaving.RemoveAll(l => Clock() > l.LeavingUntil);
+    internal static void DropExpiredLeaving() => Retire(l => Clock() > l.LeavingUntil);
+
+    /// <summary>The character is back: its new session carries storage from now on.</summary>
+    internal static void Returned(CharacterKey key) => Retire(l => l.Key == key);
+
+    /// <summary>Stops sending to closed visits. Which of their updates no acknowledgement has named is said; one that
+    /// comes later is still matched to its visit (<see cref="Closed"/>).</summary>
+    private static void Retire(Predicate<Session> which)
+    {
+        foreach (var s in Leaving)
+            if (which(s) && s.Waiting.Count > 0)
+                SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}): no acknowledgement from its game for revision {string.Join(", ", s.Waiting)} so far; whether it wrote that is not known here");
+        Leaving.RemoveAll(which);
+    }
 
     /// <summary>A hosted game: this machine's player. Client and server are one process, so the sidecar is read directly.</summary>
     private static void OfferSidecar(Session s)
@@ -338,15 +361,20 @@ internal static class CharacterSync
         // (a session that sent something is kept for its acknowledgements, too)
         if (s.Speaks && (s.LastSent > 0 || (s.StorageTrusted && SavesRuntime.Store.Storage.Native is not null)))
         {
-            Leaving.RemoveAll(l => l.Key == s.Key);
+            Returned(s.Key);  // an earlier visit of the same character that is still kept
             s.LeavingUntil = Clock() + LeavingTime;
             Leaving.Add(s);
+            if (!s.Local && s.Peer is { } peer)
+            {
+                Closed.Add(new ClosedVisit(s.Visit, s.ToString(), s.Key.Id, peer.Id, s.Waiting));
+                if (Closed.Count > 32) Closed.RemoveAt(0);
+            }
         }
         // one line a visit: how far the player's copy got
         var sent = s.LastSent > 0 ? $"; the last revision sent to its copy: {s.LastSent}{(s.Confirmed == s.LastSent ? "" : " (not confirmed yet)")}"
             : !s.ServerOwned && (s.HelloTried || s.Local) ? $"; its copy was never updated in this visit{(s.Offered || s.Local ? "" : " (its game offered nothing)")}"
             : "";
-        SavesRuntime.Log(LogLevel.Info, $"characters: {s} left{sent}");
+        SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}) left{sent}");
     }
 
     /// <summary>An update went out: what the end of the visit, a late acknowledgement and the next join go by.</summary>
@@ -354,6 +382,11 @@ internal static class CharacterSync
     {
         s.LastSent = revision;
         if (s.Local) s.Confirmed = revision;  // written here, no acknowledgement comes
+        else if (!s.Waiting.Contains(revision))
+        {
+            s.Waiting.Add(revision);
+            if (s.Waiting.Count > 8) s.Waiting.RemoveAt(0);
+        }
         CharacterStore.SetSent(s.Key, revision);
     }
 
@@ -377,7 +410,7 @@ internal static class CharacterSync
             _sidecarWrites++;
             s.Acked[at] = storage;
             Went(s, revision);
-            SavesRuntime.Log(LogLevel.Info, $"characters: {s}: its leave save's storage written to the sidecar (revision {revision})");
+            SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}): its leave save's storage written to the sidecar (revision {revision})");
             return;
         }
         if (s.Peer is null) return;
@@ -388,7 +421,7 @@ internal static class CharacterSync
         if (delivered && s.KeptRevision is null) CharacterStore.SetRevision(s.Key, revision);
         if (delivered) Went(s, revision);
         SavesRuntime.Log(delivered ? LogLevel.Info : LogLevel.Warn,
-            $"characters: {s}: its leave save's storage (revision {revision}) {(delivered ? "sent after the session closed" : "could not be sent: the player is gone; the server keeps its copy")}");
+            $"characters: {s} (visit {s.Visit}): its leave save's storage (revision {revision}) {(delivered ? "sent after the session closed" : "could not be sent: the player is gone; the server keeps its copy")}");
     }
 
     /// <summary>The character left and has not joined again.</summary>
@@ -803,19 +836,18 @@ internal static class CharacterSync
 
     private static void OnAck(CharAck m, NetContext ctx)
     {
-        if (SessionOf(ctx) is { } s)
+        if (SessionOf(ctx) is { } s && m.Character == s.Key.Id)
         {
-            if (m.Character != s.Key.Id) return;
             if (m.Revision == s.LastSent) s.Confirmed = m.Revision;
             // (a kept number: every update has it, so an ack says nothing about which one; what differs from the offer goes again)
             if (s.KeptRevision is null && s.Sent is not null && m.Revision == s.SentRevision) s.Acked = s.Sent;
-            return;
+            if (s.Waiting.Remove(m.Revision) || m.Revision == s.LastSent) return;
         }
-        // the leave's updates are confirmed after the session closed: said once, so the log shows the copy got them
-        if (Leaving.FirstOrDefault(l => l.Key.Id == m.Character && l.Peer?.Id == ctx.Sender.Id) is not { } gone
-            || m.Revision != gone.LastSent || gone.Confirmed == m.Revision) return;
-        gone.Confirmed = m.Revision;
-        SavesRuntime.Log(LogLevel.Info, $"characters: {gone}: the player's game confirmed revision {m.Revision} after the session closed");
+        // Not this session's: a closed visit's, matched by character, connection and revision, each exactly. Said once, and
+        // nothing else follows from it: a late acknowledgement changes no storage.
+        if (Closed.FindLast(v => v.Character == m.Character && v.Peer == ctx.Sender.Id && v.Waiting.Contains(m.Revision)) is not { } gone) return;
+        gone.Waiting.Remove(m.Revision);
+        SavesRuntime.Log(LogLevel.Info, $"characters: {gone.Who} (visit {gone.Number}): the player's game confirmed revision {m.Revision} after the session closed");
     }
 
     private static void OnLabJoin(CharLabJoin m, NetContext ctx)
@@ -915,7 +947,16 @@ internal static class CharacterSync
     private static void OnUpdate(CharUpdate m, NetContext ctx)
     {
         if (m.Character != _clientCharacter || m.Changes is null) return;
-        CharacterSidecar.Apply(m.Character, m.Revision, m.Changes, null);
+        try
+        {
+            CharacterSidecar.Apply(m.Character, m.Revision, m.Changes, null);
+        }
+        catch (Exception e)
+        {
+            // no acknowledgement: the server's log then says it had none
+            SavesRuntime.Log(LogLevel.Error, $"characters: character {m.Character}: revision {m.Revision} from the server could not be written ({e.GetType().Name}: {e.Message}); not acknowledged");
+            return;
+        }
         _sidecarWrites++;
         // the first and the last update of a visit are said, so a log tells how far this copy got; the saves between go at Debug
         SavesRuntime.Log(!_clientSaid || m.Final ? LogLevel.Info : LogLevel.Debug,
