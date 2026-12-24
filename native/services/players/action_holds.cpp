@@ -174,7 +174,7 @@ bool enum_value(const KilnTypesApi& types, const KilnType* type, uint32_t count,
 template <class Int>
 bool enum_entry(const KilnTypesApi& types, const KilnType* type, uint32_t count, const char* name, Int& out) {
     int64_t v = -1;
-    if (!enum_value(types, type, count, name, v) || v < 0 || v > static_cast<int64_t>(~Int{0})) return false;
+    if (!enum_value(types, type, count, name, v) || v < 0 || v > int64_t{static_cast<Int>(~Int{0})}) return false;
     out = static_cast<Int>(v);
     return true;
 }
