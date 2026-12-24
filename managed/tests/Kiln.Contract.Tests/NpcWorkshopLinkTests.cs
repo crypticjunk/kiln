@@ -62,6 +62,31 @@ public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
         return 0;
     }
 
+    private const int Many = 700;
+
+    /// <summary>Like the native read: fills what fits, says how many there are, BUFFER_TOO_SMALL (5) when not all do.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int LongList(uint workshop, uint* ids, uint cap, uint* n)
+    {
+        for (var i = 0; i < Many && i < cap; i++) ids[i] = 0x3000u + (uint)i;
+        *n = Many;
+        return Many > cap ? 5 : 0;
+    }
+
+    [Fact]
+    public void A_workshop_list_longer_than_512_recipes_comes_whole()
+    {
+        var g = Alloc<GameplayNative.Table>();
+        g->Header = new ServiceHeader { Size = (uint)sizeof(GameplayNative.Table), Version = 1 };
+        g->WorkshopRecipes = &LongList;
+        Serve("kiln.gameplay", g, typeof(GameplayNative), "_table");
+        Swap(typeof(Gameplay), "_listening", 1);
+
+        var ids = Gameplay.WorkshopRecipes(Forge);
+        Assert.Equal(Many, ids.Count);
+        Assert.Equal(0x3000u + Many - 1, ids[^1]);
+    }
+
     [Fact]
     public void An_npcs_workshop_id_leads_to_the_recipes_it_runs_and_back()
     {
