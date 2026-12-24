@@ -192,7 +192,8 @@ void on_export_joints_after(gf::creatures::exportJoints::AfterEvent& ev) {
 
     if (g_reg.update_pose_mats(parent, t_mats[0].v, t_joints.size(), g_pose_step.load(std::memory_order_relaxed))) {
         const uint64_t n = g_exports.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (n == 1 || !g_logged_first_export.exchange(true, std::memory_order_relaxed)) {
+        if (!g_logged_first_export.load(std::memory_order_relaxed) &&
+            !g_logged_first_export.exchange(true, std::memory_order_relaxed)) {
             KC_I("hit_shapes: live anim/ExportJoints active (parent=%u joints=%zu pose_joints=%llu exports=%llu)",
                  parent, t_joints.size(), static_cast<unsigned long long>(pose_joint_count),
                  static_cast<unsigned long long>(n));
