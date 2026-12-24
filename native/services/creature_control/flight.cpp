@@ -148,6 +148,7 @@ struct Frame {
     bool enter = false;    // the start event is the engine's EnterFlyingStateEvent: no sequence, no waiting
     bool quiet = false;    // no ActorInput: the ground drive writes it until the engine flies
     FlightVector turn{};   // the part of `velocity` that keeps the order's point of the body where it is
+    float seconds = 0;     // how long the engine moves the body by `velocity`: the step, at most kEdgeStep
     bool input_written = false, start_enqueued = false;
     mutable bool stop_enqueued = false;
     mutable uint32_t stores_observed = 0;
@@ -1868,6 +1869,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
             Frame frame{f.owner, f.authority, move, has_command || ordered ? f.look : FlightVector{}, given,
                 start, stop, steer, controlled || as_is, as_is};
             frame.turn = {given.x - f.velocity.x, given.y - f.velocity.y, given.z - f.velocity.z};
+            frame.seconds = static_cast<float>(std::min(double{dt}, kEdgeStep));
             frames.push_back(frame);
         }
         look_once();
@@ -2130,6 +2132,29 @@ void tell_contact(const Flight& f, KilnFlightReading* out) {
     out->flags |= KILN_FLIGHT_READING_CONTACT;
 }
 
+// Where the body will be once the engine has moved it by what this step's frame gives it. Kiln's Pre built the frame and
+// the movement runs after the mods. A body the game holds stays, and so does one that no step is left to move. With
+// flights_mu held.
+void tell_ahead(const Flight& f, KilnFlightReading* out) {
+    const KilnEntity entity = f.authority.body.entity;
+    const auto frame = std::find_if(frames.begin(), frames.end(), [&](const Frame& x) {
+        return x.authority.body.entity == entity && x.flying && !x.quiet;
+    });
+    KilnVec3 p{};
+    if ((!f.waits && frame == frames.end()) || !position_of(entity, p)) return;
+    float seconds = 0;
+    if (!f.waits && !std::atomic_ref(frame->stores_observed).load(std::memory_order_relaxed)) {
+        seconds = frame->seconds;
+        p = {p.x + double{frame->velocity.x} * seconds, p.y + double{frame->velocity.y} * seconds,
+             p.z + double{frame->velocity.z} * seconds};
+    }
+    out->ahead = p;
+    out->ahead_seconds = seconds;
+    if (seconds > 0) attitude_next(entity, out->ahead_attitude);
+    else attitude_read(entity, out->ahead_attitude);
+    out->flags |= KILN_FLIGHT_READING_AHEAD;
+}
+
 // Into a whole KilnFlightReading, whatever size the caller has: flight_read cuts it.
 KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightReading* out) {
     // Kiln's own followers (the phase event, the gaits) read flights of mods that never made a call of 33.28.
@@ -2250,6 +2275,7 @@ KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightR
         if (flying) {
             out->ground = f->ground;
             out->height = f->height;
+            tell_ahead(*f, out);
         }
     }
     return KILN_OK;
@@ -2267,9 +2293,11 @@ KilnResult flight_read(KilnOwner owner, const KilnFlightAuthority* a, KilnFlight
     const KilnResult rc = read_whole(owner, a, &whole);
     if (rc != KILN_OK) return rc;
     const uint32_t size = out->size >= sizeof whole                         ? uint32_t{sizeof whole}
+                          : out->size >= offsetof(KilnFlightReading, ahead) ? uint32_t{offsetof(KilnFlightReading, ahead)}
                           : out->size >= offsetof(KilnFlightReading, pivot) ? uint32_t{offsetof(KilnFlightReading, pivot)}
                                                                             : uint32_t{offsetof(KilnFlightReading, body)};
-    if (size < sizeof whole) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_PIVOT};
+    if (size < sizeof whole) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_AHEAD};
+    if (size < offsetof(KilnFlightReading, ahead)) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_PIVOT};
     if (size <= offsetof(KilnFlightReading, body))
         whole.flags &= ~uint32_t{KILN_FLIGHT_READING_BODY | KILN_FLIGHT_READING_CONTACT};
     whole.size = size;
