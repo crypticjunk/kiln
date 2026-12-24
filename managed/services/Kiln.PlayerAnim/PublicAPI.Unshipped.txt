@@ -24,7 +24,3 @@ override Kiln.ActorSequenceInfo.ToString() -> string!
 static Kiln.ActorAnimations.FindSequence(string! mod, string! name) -> Kiln.ActorSequenceInfo?
 static Kiln.ActorSequenceInfo.operator !=(Kiln.ActorSequenceInfo? left, Kiln.ActorSequenceInfo? right) -> bool
 static Kiln.ActorSequenceInfo.operator ==(Kiln.ActorSequenceInfo? left, Kiln.ActorSequenceInfo? right) -> bool
-Kiln.PlayerAnimPose.Sync.get -> bool
-Kiln.PlayerAnimPose.Sync.init -> void
-Kiln.PlayerAnimStateInfo.Sync.get -> bool
-Kiln.PlayerAnimStateInfo.Sync.init -> void
