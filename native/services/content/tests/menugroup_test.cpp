@@ -1587,6 +1587,41 @@ void npc_workshop_registry() {
     std::memcpy(&count_after, reg + kc::kWrMap + kc::E.hm_count, 4);
     check(count_after == count_before && rd32(r1 + 0x18) == 0x9999aaaau && r1[0] == 1,
           "reload updates mod-owned workshop metadata in place without growing the registry");
+
+    // 4b. Reload changing stationItem updates item, itemRef, and fallback name tag in place (for a workshop without explicit workshopNameTag).
+    uint8_t tool_v2_info[0x80] = {};
+    const uint8_t tool_v2_name[16] = {16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
+    std::memcpy(tool_v2_info + kc::L.i_name, tool_v2_name, 16);
+    kc::NameRec tool_v2{};
+    tool_v2.id = 0xcc33dd44u;
+    std::memset(tool_v2.guid, 0x7c, 16);
+    tool_v2.info = reinterpret_cast<uintptr_t>(tool_v2_info);
+    ws.names["bakery.baker.tool.v2"] = tool_v2;
+    d2.station_item = "bakery.baker.tool.v2";
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid2, d2);
+    std::memcpy(&count_after, reg + kc::kWrMap + kc::E.hm_count, 4);
+    check(count_after == count_before && rd32(r2 + 0x1c) == tool_v2.id && !std::memcmp(r2 + 0x20, tool_v2.guid, 16) &&
+              rd32(r2 + 0x18) == kc::fnv1a(tool_v2_name, 16) && r2[0] == 1,
+          "reload changing stationItem updates item, itemRef, and fallback name in place");
+
+    // 4c. Late WorkshopRegistry load: a call before the registry has entries does not block a later retry.
+    kc::Def d4{};
+    d4.station = "workshop:77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    d4.menu_workshop = kFisher;
+    d4.station_item = "bakery.baker.tool";
+    d4.npc_workshop = true;
+    d4.workshop_name_tag = 0x42424242u;
+    uint8_t g4[16];
+    kc::guid_parse("77777777-8888-4999-8aaa-bbbbbbbbbbbb", g4);
+    const uint32_t wid4 = kc::fnv1a(g4, 16);
+    fake::workshop_reg = 0;
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid4, d4);
+    check(!ws.wr_slots.count(wid4), "wr_add before WorkshopRegistry is ready does not cache a missing slot");
+    fake::workshop_reg = reinterpret_cast<uintptr_t>(reg);
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid4, d4);
+    const uint8_t* r4 = find_rec(wid4);
+    check(r4 && r4[0] == 1 && rd32(r4 + 0x18) == 0x42424242u, "wr_add succeeds once WorkshopRegistry is ready");
+
     // Vanilla Fisher record untouched.
     check(rd32(fval + 0x18) == fisher_name && fval[0] == 1 && fval[1] == 0, "vanilla Fisher workshop record untouched");
 
@@ -1597,6 +1632,9 @@ void npc_workshop_registry() {
     const std::string ok_json = R"({"guid":"44444444-5555-4666-8777-888888888888","name":"test.npc_ws_recipe","station":"workshop:11111111-2222-4333-8444-555555555555","menu":"0xc4acc104","npcWorkshop":true,"workshopNameTag":"0x12345678","inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
     check(kc::nc_define(11, KILN_CONTENT_RECIPES, ok_json, false, "test", &report) == KILN_OK,
           "nc_define accepts npcWorkshop and workshopNameTag with workshop:<guid>: " + report);
+    const std::string ok_json_b = R"({"guid":"88888888-9999-4aaa-8bbb-cccccccccccc","name":"test.npc_ws_recipe_b","station":"workshop:22222222-3333-4444-8555-666666666666","menu":"0xc4acc104","npcWorkshop":true,"inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
+    check(kc::nc_define(12, KILN_CONTENT_RECIPES, ok_json_b, false, "test", &report) == KILN_OK,
+          "second mod defines its own NPC workshop recipe: " + report);
     const std::string bad_npc = R"({"guid":"55555555-6666-4777-8888-999999999999","name":"test.bad_npc_ws","station":"0xc4acc104","npcWorkshop":true,"inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
     check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_npc, false, "test", &report) == KILN_ERR_INVALID_ARGUMENT &&
               report.find("npcWorkshop") != std::string::npos,
@@ -1605,6 +1643,43 @@ void npc_workshop_registry() {
     check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_tag, false, "test", &report) == KILN_ERR_INVALID_ARGUMENT &&
               report.find("workshopNameTag") != std::string::npos,
           "nc_define refuses zero workshopNameTag: " + report);
+
+    // 6. Mod A unloaded while its crafting menu is open: shown_workshop must NOT fall back to Fisher (0xc4acc104)
+    // for an orphaned workshop, while Mod B's live workshop stays unaffected; reloading Mod A restores it.
+    fake::Craft c{};
+    c.ws[0] = kFisher;
+    c.workshops.point_to(c.ws, 1);
+    const uintptr_t cfg = reinterpret_cast<uintptr_t>(&c);
+    uintptr_t app = reinterpret_cast<uintptr_t>(&cfg);
+    const uintptr_t was_ui_app = kc::N.ui_app;
+    const bool was_menu = kc::N.menu;
+    kc::N.ui_app = reinterpret_cast<uintptr_t>(&app);
+    kc::N.menu = true;
+
+    check(static_cast<uint32_t>(kc::shown_workshop(static_cast<int32_t>(wid1), false)) == kFisher,
+          "live Mod A workshop falls back to its menu workshop before own_build publishes it");
+    check(static_cast<uint32_t>(kc::shown_workshop(static_cast<int32_t>(wid2), false)) == kFisher,
+          "live Mod B workshop falls back to its menu workshop before own_build publishes it");
+
+    uint8_t rguid1[16];
+    kc::guid_parse("44444444-5555-4666-8777-888888888888", rguid1);
+    {
+        std::lock_guard lock(kc::store_mutex());
+        if (kc::DefPtr p = kc::find_def(KILN_CONTENT_RECIPES, rguid1)) p->orphan = true;
+    }
+    check(static_cast<uint32_t>(kc::shown_workshop(static_cast<int32_t>(wid1), false)) == wid1,
+          "unloaded Mod A workshop open in UI does not leak Fisher's menu via shown_workshop");
+    check(static_cast<uint32_t>(kc::shown_workshop(static_cast<int32_t>(wid2), false)) == kFisher,
+          "Mod B stays unaffected while Mod A is unloaded");
+
+    // Reload Mod A: re-defining adopts the orphaned definition and restores live lookup.
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, ok_json, false, "test", &report) == KILN_OK,
+          "Mod A reloads its NPC workshop recipe: " + report);
+    check(static_cast<uint32_t>(kc::shown_workshop(static_cast<int32_t>(wid1), false)) == kFisher,
+          "reloaded Mod A workshop is live again");
+
+    kc::N.ui_app = was_ui_app;
+    kc::N.menu = was_menu;
     kc::N.on = was_on;
 
     kc::L.i_name = was_i_name;

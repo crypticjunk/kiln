@@ -2380,40 +2380,41 @@ void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const 
     if (prev != ws.wr_slots.end()) {
         const bool want_npc = prev->second.npc || d.npc_workshop;
         const bool want_tag = d.workshop_name_tag != 0 && d.workshop_name_tag != prev->second.name_tag;
-        const bool want_item = !d.station_item.empty() && prev->second.item_id == 0;
+        NameRec item{};
+        const bool has_item = !d.station_item.empty() && resolve_item(ws, d.station_item, &item) && item.info;
+        const bool want_item = has_item && item.id != prev->second.item_id;
         if (want_npc == prev->second.npc && !want_tag && !want_item) return;
         wr_layout();
         if (!WR.ok) return;
         const uintptr_t reg = g_api->singleton(world, KilnStr{"workshop::WorkshopRegistry", 26});
         MapView m;
         if (!reg || !map_count(reg + kWrMap) || !wr_view(reg, &m)) return;
-        const int64_t slot = prev->second.slot;
-        if (slot < 0 || static_cast<uint64_t>(slot) >= m.cap || m.keys[slot] != wid) return;
+        bool found = false;
+        const int64_t slot = map_slot(m, wid, &found);
+        if (slot < 0 || !found) return;
         std::vector<uint8_t> rec(WR.size, 0);
         if (!rd(reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(slot) * WR.size, rec.data(), WR.size)) return;
         rec[WR.npc] = want_npc ? 1 : 0;
         uint32_t new_tag = prev->second.name_tag;
         uint32_t new_item = prev->second.item_id;
         if (want_item) {
-            NameRec item{};
-            if (resolve_item(ws, d.station_item, &item) && item.info) {
-                if (new_tag == 0 && d.workshop_name_tag == 0) {
-                    uint8_t tag[16] = {}, zero[16] = {};
-                    if (rd(item.info + L.i_name, tag, 16) && std::memcmp(tag, zero, 16) != 0) {
-                        const uint32_t name = fnv1a(tag, 16);
-                        std::memcpy(rec.data() + WR.name, &name, 4);
-                    }
+            if (new_tag == 0 && d.workshop_name_tag == 0) {
+                uint8_t tag[16] = {}, zero[16] = {};
+                if (rd(item.info + L.i_name, tag, 16) && std::memcmp(tag, zero, 16) != 0) {
+                    const uint32_t name = fnv1a(tag, 16);
+                    std::memcpy(rec.data() + WR.name, &name, 4);
                 }
-                std::memcpy(rec.data() + WR.item, &item.id, 4);
-                std::memcpy(rec.data() + WR.item_ref, item.guid, 16);
-                new_item = item.id;
             }
+            std::memcpy(rec.data() + WR.item, &item.id, 4);
+            std::memcpy(rec.data() + WR.item_ref, item.guid, 16);
+            new_item = item.id;
         }
         if (d.workshop_name_tag != 0) {
             std::memcpy(rec.data() + WR.name, &d.workshop_name_tag, 4);
             new_tag = d.workshop_name_tag;
         }
         if (wr_update(m, slot, rec.data(), WR.size)) {
+            prev->second.slot = slot;
             prev->second.npc = want_npc;
             prev->second.name_tag = new_tag;
             prev->second.item_id = new_item;
@@ -2794,6 +2795,8 @@ bool sync_world_pass(uint32_t kind, uintptr_t world, bool* did_work, bool try_on
                 ws.listed[d.id] = info;
                 ws.recipe_ws[d.id] = wid;
                 ++listed;
+            } else if (want && d.station.rfind("workshop:", 0) == 0 && !ws.wr_slots.count(wid)) {
+                wr_add(ws, kind, world, wid, d);
             }
         }
     }
@@ -4810,7 +4813,7 @@ int32_t shown_workshop(int32_t workshop, bool say) {
     const codefront::Look look;  // gate-writes-loops (F5): the menu hook reads definitions only; Post lands what waits
     std::lock_guard lock(store_mutex());
     for (const DefPtr& d : g_defs) {
-        if (d->kind != KILN_CONTENT_RECIPES || !d->menu_workshop || d->station.rfind("workshop:", 0) != 0) continue;
+        if (d->kind != KILN_CONTENT_RECIPES || d->orphan || !d->menu_workshop || d->station.rfind("workshop:", 0) != 0) continue;
         uint8_t g[16];
         if (guid_parse(lower(d->station.substr(9)), g) && fnv1a(g, 16) == static_cast<uint32_t>(workshop)) {
             static std::set<int32_t> said;
