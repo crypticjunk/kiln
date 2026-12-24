@@ -52,8 +52,11 @@ struct Game {
         *id = drawing;
         return true;
     }
-    bool template_matches(uint32_t entity, const Guid& t) { return templates.count(entity) && templates[entity] == t; }
-    bool gone(uint32_t entity, const Guid& t) { return !template_matches(entity, t); }
+    kcm::Match match(uint32_t entity, const Guid& t) {
+        if (!templates.count(entity)) return kcm::kAbsent;
+        return templates[entity] == t ? kcm::kMatches : kcm::kOtherTemplate;
+    }
+    bool gone(uint32_t entity, const Guid& t) { return match(entity, t) != kcm::kMatches; }
     bool handle(void* stack, uint32_t* out) {
         assert(stack == &templates);
         *out = bodies[drawing].handle;
@@ -90,7 +93,11 @@ struct Game {
         --held;
         assert(held >= 0);
     }
-    void* model_changed() { return reinterpret_cast<void*>(kChanged); }
+    Guid target{};
+    void* model_changed(const Guid& model) {
+        target = model;
+        return reinterpret_cast<void*>(kChanged);
+    }
 };
 
 struct World {
@@ -111,6 +118,31 @@ struct World {
         return table.set(owner, &row, 1, flags);
     }
     KilnResult clear(KilnOwner owner, uint32_t entity) { return set(owner, entity, Guid{}); }
+
+    int swaps = 0;
+    // A stage's pass over one creature in one world step, the create and remove done here.
+    void pass(uint32_t entity, uint64_t step) {
+        game.drawing = entity;
+        struct {
+            void* context;
+            void* stackPtr;
+            void* frameBase;
+            void* nextIp;
+            uint64_t modelLo, modelHi;
+        } event{&game, &game.templates, &game.bodies, nullptr, 0, 0};
+        table.visit(event, game, entity, step, now);
+        if (event.nextIp) {
+            ++swaps;
+            game.bodies[entity] = Body{game.next_handle++, game.target};
+        }
+        now += 16ms;
+    }
+    kcm::Counts counts(uint32_t entity) {
+        kcm::Counts c{};
+        const bool found = table.counts(entity, &c);
+        assert(found);
+        return c;
+    }
 
     struct Step {
         int jumps = 0;
@@ -495,6 +527,59 @@ void replace_makes_the_table_exactly_the_rows_and_the_table_is_bounded() {
     assert(!w.row(20000) && w.row(30000));
 }
 
+// A creature drawn once: a stage swaps it, one pass after it first meets it, and only what is Kiln's to change. A model
+// the game chose itself stays, and a creature the drawing program met in a step is not a stage's in that step.
+void a_stage_changes_only_what_is_kilns_and_not_the_taps() {
+    World w;
+    w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+    assert(w.set(1, 8000, kArmour) == KILN_OK);
+    w.pass(8000, 1);
+    w.pass(8000, 1);  // the second stage in the same step
+    assert(!w.swaps && w.counts(8000)[kcm::kStageVisit] == 1 && !w.game.acquired);
+    w.pass(8000, 2);
+    assert(w.swaps == 1 && w.game.bodies[8000].model == kArmour && w.seen(8000).state == kcm::kLoading);
+    w.pass(8000, 3);
+    assert(w.swaps == 1 && w.seen(8000).state == kcm::kChosen && !w.game.held);
+
+    w.game.bodies[8000].model = kSpiderStandIn;  // arachnophobia: the game's own choice
+    for (uint64_t step = 4; step < 10; ++step) w.pass(8000, step);
+    assert(w.swaps == 1 && w.counts(8000)[kcm::kForeign] == 6);
+
+    w.game.bodies[8000].model = kHorse;  // one of the five came to it: the drawing program meets it now
+    const uint32_t passes = w.counts(8000)[kcm::kStageVisit];
+    assert(w.draw(8000).jumps == 1 && w.counts(8000)[kcm::kTapVisit] == 2);  // the jump comes past again
+    w.pass(8000, 10);
+    w.pass(8000, 10);
+    assert(w.swaps == 1 && w.counts(8000)[kcm::kStageVisit] == passes);
+}
+
+// What the 5-second line is made of: each exit counted, from the row's last change.
+void every_exit_is_counted() {
+    World w;
+    w.game.bodies[8000] = Body{};
+    assert(w.set(1, 8000, kArmour) == KILN_OK);
+    w.pass(8000, 1);
+    w.pass(8000, 2);
+    assert(w.counts(8000)[kcm::kNoBody] == 1);
+    w.game.templates[8000] = kCowTemplate;
+    w.pass(8000, 3);
+    w.game.templates.erase(8000);
+    w.pass(8000, 4);
+    assert(w.counts(8000)[kcm::kTemplate] == 1 && w.counts(8000)[kcm::kNotHere] == 1);
+    w.game.templates[8000] = kHorseTemplate;
+    w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+    w.game.loading.insert(kArmour.lo);
+    w.pass(8000, 5);
+    assert(w.counts(8000)[kcm::kWaiting] == 1);
+    w.game.loading.clear();
+    w.pass(8000, 6);
+    w.game.bodies[8000].model = kHorse;  // the swap didn't take
+    w.pass(8000, 7);
+    assert(w.counts(8000)[kcm::kNotTaken] == 1 && w.seen(8000).reason == kcm::kNotSwapped);
+    assert(w.set(1, 8000, kBlack) == KILN_OK);
+    for (const uint32_t n : w.counts(8000)) assert(!n);
+}
+
 }  // namespace
 
 int main() {
@@ -514,5 +599,7 @@ int main() {
     a_revert_ends_when_another_creature_has_the_id();
     a_row_refused_when_set_changes_nothing();
     replace_makes_the_table_exactly_the_rows_and_the_table_is_bounded();
+    a_stage_changes_only_what_is_kilns_and_not_the_taps();
+    every_exit_is_counted();
     std::puts("creature-model: PASS");
 }

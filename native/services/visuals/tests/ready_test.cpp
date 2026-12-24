@@ -6,6 +6,8 @@
 // One scenario per process (argv[1]): the service keeps its state for the life of the process.
 // The scenarios "host" and "joined" go on into the game's drawing program: a stack frame, scene, model manager and mesh
 // loader laid out with the offsets sigdb has for the newest client build (chain_offsets.inc, made by ready_test.sh).
+// The "once" scenarios draw a creature as static_render_model does, a single time: the drawing program never meets it,
+// and only the two programs that run over it every step do, move_model and pose_model_2.
 #undef NDEBUG
 #include <algorithm>
 #include <array>
@@ -29,6 +31,7 @@
 #include "kiln_api.h"
 #include "services/kiln_caps.h"
 #include "services/kiln_client.h"
+#include "services/kiln_creature_model.h"
 #include "services/kiln_gamedata.h"
 #include "services/kiln_gate_functions.h"
 #include "services/kiln_hooks.h"
@@ -163,6 +166,75 @@ bool world_thread(uint32_t kind) {
 uint32_t g_ecs = 0;  // what capabilities() answers
 KilnWorldApi g_world{};
 
+// Its program wraps, on the client world's two programs that run over a creature with a model after its drawing.
+constexpr const char* kPrograms[] = {"dynamic_render_model", "move_model", "pose_model_2"};
+constexpr int32_t kMove = 1, kPose = 2;
+struct Wrap {
+    KilnHandle handle;
+    int32_t program, stage;
+    KilnWrapStageFn fn;
+    void* user;
+};
+std::vector<Wrap>& g_wraps = *new std::vector<Wrap>;
+KilnHandle g_next_wrap = 1;
+bool g_programs_up = true;  // the client world's program table is there
+// One slice as a stage gets it, and what the program's iterator holds for an entity of it.
+struct Slice {
+    std::vector<std::array<uint32_t, 4>> ids;  // the id, then what else the engine keeps per entity (16 B)
+    std::function<void*(uint32_t entity, int32_t list, int32_t i, uint32_t* size)> slot;
+};
+const std::vector<const char*>& declared(int32_t program, int32_t list) {
+    static const std::vector<const char*> move_read = {"ModelComponent", "RenderTransform"},
+                                          pose_read = {"AnimationGraphComponent2", "ModelComponent"},
+                                          scene = {"RenderScene"}, none = {};
+    if (list == KILN_GAME_LIST_SYS_WRITE) return scene;
+    if (list != KILN_GAME_LIST_READ) return none;
+    return program == kMove ? move_read : pose_read;
+}
+
+void fake_wraps() {
+    g_world.game_program_find = [](uint32_t kind, KilnStr name) -> int32_t {
+        assert(kind == KILN_WORLD_CLIENT);
+        for (int32_t i = 0; g_programs_up && i < 3; ++i)
+            if (text_of(name) == kPrograms[i]) return i;
+        return -1;
+    };
+    g_world.game_program_list = [](uint32_t, int32_t program, int32_t list, KilnStr* names, uint32_t capacity) -> int32_t {
+        const auto& all = declared(program, list);
+        for (uint32_t i = 0; i < all.size() && i < capacity; ++i) names[i] = str(all[i]);
+        return static_cast<int32_t>(all.size());
+    };
+    g_world.game_program_wrap = [](KilnOwner owner, uint32_t kind, int32_t program, int32_t stage, int32_t,
+                                   KilnWrapStageFn fn, void* user, KilnHandle* out) -> KilnResult {
+        assert(owner == kVisuals && kind == KILN_WORLD_CLIENT && (program == kMove || program == kPose) && fn);
+        g_wraps.push_back({g_next_wrap, program, stage, fn, user});
+        *out = g_next_wrap++;
+        return KILN_OK;
+    };
+    g_world.game_program_unwrap = [](KilnHandle handle) -> KilnResult {
+        return std::erase_if(g_wraps, [&](const Wrap& w) { return w.handle == handle; }) ? KILN_OK : KILN_ERR_NOT_FOUND;
+    };
+    g_world.game_wrap_info = [](KilnHandle, KilnGameWrapInfo* out) -> KilnResult {
+        out->state = KILN_WRAP_ACTIVE;
+        out->disabled = KILN_WRAP_OK;
+        return KILN_OK;
+    };
+    g_world.game_slice_iterate = [](KilnGameSlice* s, KilnSliceEntityFn each, void* user) -> KilnResult {
+        const auto& slice = *static_cast<Slice*>(s->internal);
+        for (uint32_t row = 0; row < s->count; ++row) {
+            uint64_t iter = row;
+            if (each(&iter, row, slice.ids[row][0], user)) break;
+        }
+        return KILN_OK;
+    };
+    g_world.game_slice_slot = [](KilnGameSlice* s, const uint64_t* iter, int32_t list, int32_t i, uint32_t* size,
+                                 uint8_t* writable) -> void* {
+        const auto& slice = *static_cast<Slice*>(s->internal);
+        *writable = 0;
+        return slice.slot(slice.ids.at(*iter)[0], list, i, size);
+    };
+}
+
 void fake_world() {
     g_world.header = {sizeof g_world, KILN_WORLD_VERSION};
     g_world.capabilities = [] { return g_ecs; };
@@ -181,6 +253,7 @@ void fake_world() {
     g_world.ecs_snapshot = [](KilnOwner, const KilnObjectRef*, uint32_t, void*, uint32_t, uint32_t*) -> KilnResult {
         return KILN_ERR_NOT_FOUND;
     };
+    fake_wraps();
 }
 // kiln-world's own on_ready (ecs_prod_ready): the bits first, then the row, on the boot thread.
 void world_ecs_read(bool available) {
@@ -206,6 +279,7 @@ int g_tap_refusals = 0;          // this many installs find a game thread that c
 int g_tap_tries = 0;
 KilnResult g_tap_fault = KILN_OK;  // what an install that is not refused comes back with
 bool g_model_calls = false;      // acquireModel and releaseModel are resolved (the scenarios that draw)
+bool g_once_calls = false;       // createInstance, removeInstances and what a creature drawn once needs besides
 KilnResult game_call(uint32_t id, KilnCallFrame* frame);  // the drawing scenarios' game functions
 KilnGateFunctionsApi g_gate{};
 
@@ -214,7 +288,10 @@ void fake_gate() {
     g_gate.state = [](uint32_t id) -> uint32_t {
         return id == gf::world::currentEntityId::kStableId || id == gf::render::outlineInstance::kStableId ||
                        (g_model_calls && (id == gf::visuals::acquireModel::kStableId ||
-                                          id == gf::visuals::releaseModel::kStableId))
+                                          id == gf::visuals::releaseModel::kStableId)) ||
+                       (g_once_calls && (id == gf::render::createInstance::kStableId ||
+                                         id == gf::render::removeInstances::kStableId ||
+                                         id == gf::render::outlineMarkDirty::kStableId))
                    ? KILN_GF_STATE_RESOLVED : 0u;
     };
     g_gate.tap_state = [](uint32_t id, uint32_t tap) -> uint32_t {
@@ -273,6 +350,7 @@ KilnTypesApi g_types{};
 KilnGamedataApi g_gamedata{};
 KilnClientApi g_client{};
 KilnVisualsApi const* g_visuals = nullptr;
+KilnCreatureModelApi const* g_why = nullptr;
 // run once in the middle of the next template lookup, which a change request makes before it stores its rows
 std::function<void()>& g_during_lookup = *new std::function<void()>;
 
@@ -364,7 +442,8 @@ void start() {
     g_api.feature = [](KilnStr name) {
         const std::string n = text_of(name);
         return (n == "qualified/visuals.creature_model" && g_qualified) || n == "qualified/visuals.attachment_draw" ||
-               (n == "qualified/visuals.creature_model_loading" && g_model_calls);
+               (n == "qualified/visuals.creature_model_loading" && g_model_calls) ||
+               (n == "qualified/visuals.creature_model_static" && g_once_calls);
     };
     g_api.constant = [](KilnStr name, int64_t* out) -> KilnResult {
         static const std::map<std::string, int64_t> values = {
@@ -397,6 +476,7 @@ void start() {
     };
     g_api.register_service = [](KilnOwner, KilnStr name, const void* table) -> KilnResult {
         if (text_of(name) == KILN_VISUALS_SERVICE) g_visuals = static_cast<const KilnVisualsApi*>(table);
+        if (text_of(name) == KILN_CREATURE_MODEL_SERVICE) g_why = static_cast<const KilnCreatureModelApi*>(table);
         return KILN_OK;
     };
     g_info.size = sizeof g_info;
@@ -411,7 +491,7 @@ void client_step() {
 }
 void stop() {
     g_info.on_unload(g_info.user);
-    assert(g_subs.empty() && !model_tap());  // the capability subscription and the draw tap are gone
+    assert(g_subs.empty() && !model_tap() && g_wraps.empty());  // the subscription, the tap and the stages are gone
 }
 
 // A mod's Creatures.Of(x).Model = ...
@@ -466,6 +546,9 @@ class Drawing {
           models_ = Bytes(offset("visuals/models.meshes") + 0x20), loader_ = Bytes(0x400), entries_ = Bytes(0xd0 * 16);
     uint64_t waiting_[1] = {0};
     uint32_t component_ = 0;  // the creature's ModelComponent: the render instance's handle comes first
+    uint32_t other_ = 0;      // another creature's, without a row: no stage may look at it
+    uint64_t step_ = 0;
+    bool drawn_once_ = false;
     std::map<Id, std::unique_ptr<Bytes>> model_;
     std::map<uint32_t, std::unique_ptr<Bytes>> instance_;
     uint32_t next_handle_ = 1;
@@ -492,6 +575,12 @@ class Drawing {
 public:
     std::set<Id> loading;  // models whose mesh is still being read
     int jumps = 0, creates = 0;
+    // Which of the game's programs take the creature. With one of the five components the drawing program draws it every
+    // step, else static_render_model once. move_model takes it unless it has StaticTransform, pose_model_2 when it is
+    // animated; without an animation graph input the render programs flag its body.
+    bool dynamic = true, moves = true, animated = true;
+    int made = 0, removed = 0, marked = 0;  // Kiln's own create and remove calls, and the bodies it marked dirty
+    bool refuse_create = false;
 
     Drawing() {
         // [rsp + drm.component] -> the component; [rbp + (int8) drm.scene] -> scene -> renderer -> models -> mesh loader
@@ -553,10 +642,89 @@ public:
         return (!renderer || renderer == renderer_.data()) && (!models || models == models_.data());
     }
 
-    // dynamic_render_model on the creature, once a frame on the client world's thread, up to its create.
+    // One step of the client world, on its thread: the programs that take the creature, in the game's order.
     void frame() {
         const On before = std::exchange(g_on, On::ClientStep);
         load();
+        ++step_;
+        if (dynamic) draw();
+        else if (!drawn_once_) draw_once();
+        if (moves) {
+            if (component_) place(component_, step_);
+            run(kMove, KILN_WRAP_AFTER);
+        }
+        if (animated) run(kPose, KILN_WRAP_BEFORE);
+        g_on = before;
+    }
+    // A render transform: 56 bytes, here all from the step that wrote it.
+    static std::array<uint8_t, 56> at(uint64_t step) {
+        std::array<uint8_t, 56> out;
+        for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<uint8_t>(step * 3 + i);
+        return out;
+    }
+    // move_model writes where the instance is now; the frame before is left alone.
+    void place(uint32_t handle, uint64_t step) {
+        const auto t = at(step);
+        std::memcpy(instance_.at(handle)->data() + offset("visuals/inst.transform"), t.data(), t.size());
+    }
+    // 0xfe9d0: an instance of a model at a place, holding its own reference; 0 when it can't be made
+    uint32_t create(const uint8_t* guid, const uint8_t* transform) {
+        if (refuse_create) return 0;
+        Bytes* model = acquire(guid);
+        const uint32_t handle = next_handle_++;
+        auto& body = instance_[handle] = std::make_unique<Bytes>(0x1b0);
+        put(*body, offset("visuals/inst.model"), reinterpret_cast<uintptr_t>(model->data()));
+        std::memcpy(body->data(), transform, 56);
+        std::memcpy(body->data() + offset("visuals/inst.transform"), transform, 56);
+        return handle;
+    }
+    // 0x111760: the instance goes and gives its reference back
+    void remove(uint32_t handle) {
+        release(owner_of(handle));
+        instance_.erase(handle);
+    }
+    // static_render_model, at the entity's first step
+    void draw_once() {
+        drawn_once_ = true;
+        component_ = create(kOwnModel, at(0).data());
+        other_ = create(kOwnModel, at(0).data());
+        if (!animated) (*instance_.at(component_))[offset("visuals/inst.unanimated")] = 1;
+        ++creates;
+    }
+    // The stages Kiln has on one program, over its one slice: the creature, and for a moving one another beside it.
+    void run(int32_t program, int32_t stage) {
+        Slice s;
+        s.ids.push_back({kCreature});
+        if (!dynamic) s.ids.insert(s.ids.begin(), {kCreature + 1});
+        s.slot = [this, program](uint32_t entity, int32_t list, int32_t i, uint32_t* size) -> void* {
+            const std::string name = declared(program, list).at(static_cast<size_t>(i));
+            if (name == "RenderScene") {
+                *size = static_cast<uint32_t>(scene_.size());
+                return scene_.data();
+            }
+            assert(name == "ModelComponent" && entity == kCreature);  // nothing is read of a creature without a row
+            *size = sizeof component_;
+            return &component_;
+        };
+        for (const Wrap& w : std::vector<Wrap>(g_wraps)) {
+            if (w.program != program) continue;
+            assert(w.stage == stage);  // the body moves before the swap, and is posed after it
+            KilnGameSlice slice{};
+            slice.size = sizeof slice;
+            slice.world_kind = KILN_WORLD_CLIENT;
+            slice.count = static_cast<uint32_t>(s.ids.size());
+            slice.thread_is_world = 1;
+            slice.entity_ids = s.ids.front().data();
+            slice.entity_stride = sizeof s.ids.front();
+            slice.program_index = program;
+            slice.step = step_;
+            slice.stage = w.stage;
+            slice.internal = &s;
+            w.fn(&slice, w.user);
+        }
+    }
+    // dynamic_render_model on the creature, up to its create.
+    void draw() {
         for (int pass = 0;; ++pass) {
             assert(pass < 2 && "a second jump in one pass would never end");
             KilnRegisters regs{};
@@ -589,7 +757,6 @@ public:
             }
             break;
         }
-        g_on = before;
     }
     const Bytes* owner_of(uint32_t handle) const { return by_data(get<uintptr_t>(*instance_.at(handle), offset("visuals/inst.model"))); }
     const Bytes* by_data(uintptr_t data) const {
@@ -604,6 +771,14 @@ public:
         const Bytes* m = owner_of(component_);
         return !std::memcmp(m->data() + offset("visuals/model.guid"), guid, 16) && !loading.count(id_of(guid));
     }
+    uint32_t body() const { return component_; }
+    // Is the body where move_model last put it, or where static_render_model made it.
+    bool placed() const {
+        const auto t = at(moves ? step_ : 0);
+        return !std::memcmp(instance_.at(component_)->data() + offset("visuals/inst.transform"), t.data(), t.size());
+    }
+    uint8_t unanimated() const { return (*instance_.at(component_))[offset("visuals/inst.unanimated")]; }
+    size_t bodies() const { return instance_.size(); }
     void slow(const uint8_t* guid) { loading.insert(id_of(guid)); }
     void loaded(const uint8_t* guid) { loading.erase(id_of(guid)); }
 };
@@ -623,6 +798,21 @@ KilnResult game_call(uint32_t id, KilnCallFrame* frame) {
     } else if (id == gf::visuals::releaseModel::kStableId) {
         assert(g_draw_program->is(nullptr, first));
         g_draw_program->release(g_draw_program->by_data(reinterpret_cast<uintptr_t>(second)));
+    } else if (id == gf::render::createInstance::kStableId) {
+        assert(g_draw_program->is(first, nullptr));
+        ++g_draw_program->made;
+        frame->rax = g_draw_program->create(second, reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(frame->gpr[2])));
+    } else if (id == gf::render::removeInstances::kStableId) {
+        assert(g_draw_program->is(first, nullptr));
+        struct Handles {
+            const uint32_t* data;
+            uint64_t count;
+        };
+        const auto& handles = *reinterpret_cast<const Handles*>(second);
+        for (uint64_t i = 0; i < handles.count; ++i, ++g_draw_program->removed) g_draw_program->remove(handles.data[i]);
+    } else if (id == gf::render::outlineMarkDirty::kStableId) {
+        assert(g_draw_program->is(first, nullptr) && second && frame->gpr[2] == 2);
+        ++g_draw_program->marked;
     } else {
         return KILN_ERR_UNAVAILABLE;
     }
@@ -739,7 +929,7 @@ void reorder() {
 // refused and the same one after it is taken; the old body stays until the new model is loaded, then it is swapped in
 // one frame; taking the choice back does the same the other way, and no model reference is left over.
 void chain(On mods) {
-    g_model_calls = true;
+    g_model_calls = g_once_calls = true;
     g_on = On::Elsewhere;  // the boot thread
     start();
     g_on = mods;
@@ -783,6 +973,7 @@ void chain(On mods) {
     assert(game.wears(kOwnModel) && game.jumps == 2 && game.creates == 3);
     assert(game.references(kOwnModel) == 1 && game.references(kChosenModel) == 0);
     assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_OWN && !model_tap());
+    assert(!game.made && !game.removed && g_wraps.empty());  // every swap was the drawing program's own
     stop();
 }
 
@@ -800,6 +991,151 @@ void rejoined() {
     g_server_world = false;
     g_one_thread = true;
     chain(On::ClientStep);
+}
+
+std::string why() {
+    char out[600] = {};
+    assert(g_why && g_why->header.size >= sizeof *g_why);
+    const KilnResult rc = g_why->why(kCreature, out, sizeof out);
+    assert(rc == KILN_OK || rc == KILN_ERR_NOT_FOUND);
+    return out;
+}
+bool says(const char* words) {
+    const std::string line = why();
+    if (line.find(words) != std::string::npos) return true;
+    std::fprintf(stderr, "why: \"%s\" lacks \"%s\"\n", line.c_str(), words);
+    return false;
+}
+
+// The boot every "once" scenario shares: the client world's entity reads are on, and the creature has been drawn.
+struct Once {
+    Drawing game;
+    Once(bool moves, bool animated) {
+        g_model_calls = g_once_calls = true;
+        g_on = On::Elsewhere;
+        start();
+        world_ecs_read(true);
+        g_draw_program = &game;
+        game.dynamic = false;
+        game.moves = moves;
+        game.animated = animated;
+        g_on = On::ServerStep;
+        game.frame();
+        assert(game.wears(kOwnModel) && game.creates == 1 && g_wraps.empty() && !model_tap());
+    }
+    void steps(int n) {
+        for (int i = 0; i < n; ++i) game.frame();
+    }
+};
+
+// A creature drawn once, through the whole way: the old body stays until the new model is loaded, then Kiln makes the
+// new one where the old one is and removes the old; a body the game makes again is changed again; taking the choice back
+// does the same the other way, and no model reference or stage is left over.
+void once_chain(bool moves, bool animated) {
+    Once w(moves, animated);
+    auto& game = w.game;
+    game.slow(kChosenModel);
+    assert(ask() == KILN_OK && model_tap() && g_wraps.size() == 2);
+    KilnVisualsCreatureModelState s;
+    const uint32_t old = game.body();
+    w.steps(5);
+    assert(game.wears(kOwnModel) && game.body() == old && !game.made && game.references(kChosenModel) == 1);
+    assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_LOADING && !std::memcmp(s.own_model, kOwnModel, 16));
+    assert(says("still loading") && says("Kiln's stage"));
+
+    game.loaded(kChosenModel);
+    w.steps(1);
+    assert(game.wears(kChosenModel) && game.made == 1 && game.removed == 1 && game.bodies() == 2);
+    assert(game.body() != old && game.placed());
+    assert(game.unanimated() == (animated ? 0 : 1) && game.marked == (animated ? 0 : 1));
+    w.steps(1);
+    assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_CHOSEN && !std::memcmp(s.drawn_model, kChosenModel, 16));
+    w.steps(3);
+    assert(game.made == 1 && game.references(kChosenModel) == 1 && game.references(kOwnModel) == 1);  // the other's
+
+    assert(take_back() == KILN_OK);
+    w.steps(4);
+    assert(game.wears(kOwnModel) && game.made == 2 && game.removed == 2 && game.placed());
+    assert(game.references(kOwnModel) == 2 && game.references(kChosenModel) == 0);
+    assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_OWN && !model_tap() && g_wraps.empty());
+    stop();
+}
+// A creature that walks and is animated: both stages meet it, one swap.
+void once() { once_chain(true, true); }
+// One that never moves (StaticTransform): only the pose stage meets it.
+void once_still() { once_chain(false, true); }
+// One without an animation graph: only the move stage meets it, and its body keeps the flag the render programs set.
+void once_unposed() { once_chain(true, false); }
+
+// A model that neither moves nor is animated is met by nothing after its first drawing: it stays, and the line says so.
+void once_prop() {
+    Once w(false, false);
+    assert(ask() == KILN_OK);
+    w.steps(10);
+    KilnVisualsCreatureModelState s;
+    assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_LOADING && !w.game.made && w.game.wears(kOwnModel));
+    assert(says("neither the drawing program nor Kiln's stage"));
+    stop();
+}
+
+// The game refuses the new body: the old one stays and the row is refused, without another try.
+void once_refused() {
+    Once w(true, true);
+    w.game.refuse_create = true;
+    assert(ask() == KILN_OK);
+    w.steps(10);
+    KilnVisualsCreatureModelState s;
+    assert(state_of(&s) == KILN_OK && s.state == KILN_VISUALS_MODEL_REFUSED && s.reason == KILN_VISUALS_MODEL_REASON_NOT_SWAPPED);
+    assert(w.game.made == 1 && !w.game.removed && w.game.wears(kOwnModel) && w.game.references(kChosenModel) == 0);
+    assert(says("did not take the swap 1"));
+    stop();
+}
+
+// A build where the create or remove function is not found: the drawn-once creature stays as it is and the line says why;
+// the drawing program's creatures change as before.
+void once_off() {
+    g_model_calls = true;
+    g_on = On::Elsewhere;
+    start();
+    world_ecs_read(true);
+    Drawing game;
+    g_draw_program = &game;
+    game.dynamic = false;
+    g_on = On::ServerStep;
+    game.frame();
+    assert(ask() == KILN_OK && model_tap() && g_wraps.empty());
+    for (int i = 0; i < 5; ++i) game.frame();
+    assert(game.wears(kOwnModel) && !game.made);
+    assert(says("can't be changed on this game build"));
+    game.dynamic = true;  // one of the five comes to it
+    for (int i = 0; i < 5; ++i) game.frame();
+    assert(game.wears(kChosenModel) && !game.made);
+    stop();
+}
+
+// Neither the hook nor the client world's programs are there when the choice is made (a game thread in the bytes, a
+// world still starting): no stage goes in without the hook, which tells the drawing program's creatures from the others.
+void once_early() {
+    Once w(true, true);
+    g_programs_up = false;
+    g_tap_refusals = 1;
+    assert(ask() == KILN_OK && !model_tap() && g_wraps.empty() && g_posted.size() == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    g_programs_up = true;
+    g_tap_refusals = 1;
+    client_step();
+    assert(!model_tap() && g_wraps.empty() && g_posted.size() == 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    g_programs_up = false;
+    client_step();
+    assert(model_tap() && g_wraps.empty() && g_posted.size() == 1);
+    assert(says("the client world's programs aren't there yet"));
+    g_programs_up = true;
+    client_step();
+    assert(g_wraps.size() == 2 && g_posted.empty());
+    w.steps(3);
+    assert(w.game.wears(kChosenModel) && w.game.made == 1);
+    stop();
 }
 
 // A game thread stood in the bytes when the hook went in: the choice waits and the next question tries again. Nothing is
@@ -887,7 +1223,11 @@ int main(int argc, char** argv) {
                                                          {"held", &held},       {"symbols", &symbols}, {"reorder", &reorder},
                                                          {"midway", &midway},   {"server", &server},   {"host", &host},
                                                          {"joined", &joined},   {"rejoined", &rejoined}, {"busy", &busy},
-                                                         {"unasked", &unasked}, {"broken", &broken}};
+                                                         {"unasked", &unasked}, {"broken", &broken},
+                                                         {"once", &once},         {"once_still", &once_still},
+                                                         {"once_unposed", &once_unposed}, {"once_prop", &once_prop},
+                                                         {"once_refused", &once_refused}, {"once_off", &once_off},
+                                                         {"once_early", &once_early}};
     assert(argc == 2 && scenarios.count(argv[1]));
     scenarios.at(argv[1])();
     std::printf("visuals-ready %s: PASS\n", argv[1]);
