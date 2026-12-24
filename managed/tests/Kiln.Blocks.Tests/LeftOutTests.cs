@@ -182,7 +182,9 @@ public sealed class LeftOutTests : IDisposable
         Assert.NotNull(Blocks.Find("boar", id));
         Assert.NotNull(Blocks.Find("elk", id));
         Assert.Null(Blocks.Find("fox", id));
-        var line = Assert.Single(ErrorLines(id), l => l.Contains("block creature fox", StringComparison.Ordinal));
+        var line = Assert.Single(ErrorLines(id), l => l.Contains("blocks/a.json: block creature fox", StringComparison.Ordinal));
+        // the code's own block is a cause of its own: an error line of its own
+        Assert.Single(ErrorLines(id), l => l.Contains("block creature fox-in-code", StringComparison.Ordinal));
         Assert.Contains("is not cooked", line);
         Assert.Contains("left out with it: pet fox-pet", line);
     }
@@ -198,6 +200,21 @@ public sealed class LeftOutTests : IDisposable
         Assert.NotNull(Blocks.Find("boar-pet", id));
         var warning = Assert.Single(Blocks.AllMods.Single(m => m.Id == id).Warnings, w => w.Contains("alsoTakes[0]", StringComparison.Ordinal));
         Assert.Contains("fox", warning);
+    }
+
+    [Fact]
+    public void What_the_players_cook_left_out_is_said_with_its_reason()
+    {
+        var (id, context) = Mod(Animals);
+        var cooked = Path.Combine(_dirs[^1], "assets", "cooked");
+        Directory.CreateDirectory(cooked);
+        File.WriteAllText(Path.Combine(cooked, "left-out.json"), """{ "animation fox-moves": "clip vukah.Wlak: no animation Wlak" }""");
+
+        var fox = In(context, () => Blocks.Define("fox-pet", new PetBlock { Creature = "fox" }));
+
+        Assert.Contains("the cook on this computer left out animation fox-moves: clip vukah.Wlak: no animation Wlak", fox.LeftOut);
+        Assert.DoesNotContain("when the mod builds", fox.LeftOut);  // the advice for an author is not the player's
+        Assert.NotNull(id);
     }
 
     private sealed class ListedMods(params ModEntry[] entries) : IModsBackend
