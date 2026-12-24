@@ -180,6 +180,7 @@ def cmd_recipe(a):
     t, k, tinfo = _types(a)
     r = B.leaving_out(mod, lambda: recipe.Run(a.recipe, t, k).run(update_manifest=a.update_manifest,
                                                                   game_info={"version": k.version} if k else None, types_info=tinfo))
+    B.whole(mod)
     _say_run(r)
     rc = _dispatch(a, doc, ["--update-manifest"] if a.update_manifest else []) if others else 0
     # An NPC body's sources include its model's material blocks, which modelcook (dispatched above) makes from the glTF on a mod's first

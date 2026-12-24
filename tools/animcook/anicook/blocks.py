@@ -169,25 +169,50 @@ def left_out():
     return {(k, n): why for k, n, why in json.loads(os.environ.get(LEFT_OUT) or "[]")}
 
 
+def may_leave_out():
+    return bool(os.environ.get(LEAVE_OUT))
+
+
 def leaving_out(mod_dir, cook):
-    """cook() again without the blocks it failed on, when it may leave blocks out. An error that names no block, or one of the machine's, stays."""
+    """cook() again without the blocks it failed on, when it may leave blocks out. An error that names no block, or one of the machine's, stays.
+    Each start over leaves out one more block at least, so it ends; an error with others `also` on it (all_failed) leaves out theirs too."""
     while True:
         try:
             return cook()
         except Exception as e:
-            bad, had, at = None, left_out(), e
-            while at is not None:
-                if isinstance(at, (OSError, MemoryError)):
-                    raise
-                bad, at = bad or getattr(at, "blocks", None), at.__cause__
-            new = [b for b in bad or [] if b not in had]
-            if not os.environ.get(LEAVE_OUT) or mod_dir is None or not new:
+            had, new = left_out(), {}
+            for failed in [e, *getattr(e, "also", [])]:
+                bad, at = None, failed
+                while at is not None:
+                    if isinstance(at, (OSError, MemoryError)):
+                        raise
+                    bad, at = bad or getattr(at, "blocks", None), at.__cause__
+                for b in bad or []:
+                    if b not in had:
+                        new.setdefault(b, " ".join(str(failed).split()))
+            if not may_leave_out() or mod_dir is None or not new:
                 raise
-            why = " ".join(str(e).split())
-            os.environ[LEFT_OUT] = json.dumps([[k, n, w] for (k, n), w in {**had, **dict.fromkeys(new, why)}.items()])
-            for kind, name in new:
+            os.environ[LEFT_OUT] = json.dumps([[k, n, w] for (k, n), w in {**had, **new}.items()])
+            for (kind, name), why in new.items():
                 print(f"left out: {kind} {name}: {why}", flush=True)
-            _say_left_out(mod_dir, new, why)
+            _say_left_out(mod_dir, new)
+
+
+def all_failed(errors):
+    """The first of the errors of one pass, with the others on it. A big mod's cook takes minutes and starts over without what failed: what fails in
+    steps that don't need each other is found in one pass, so that thirty bad blocks cost one more pass and not thirty."""
+    errors[0].also = errors[1:]
+    return errors[0]
+
+
+def whole(mod_dir):
+    """A cook that ended well and may leave nothing out left nothing out: the list an earlier cook of a player's made here goes."""
+    if mod_dir is not None and not may_leave_out():
+        from . import cookpaths as CP
+        try:
+            CP.cooked(Path(mod_dir) / "assets" / "cook.json", Path(mod_dir) / "assets" / "cooked" / "left-out.json", "the list").unlink(missing_ok=True)
+        except (CP.Refused, OSError):
+            pass  # it only gives a reason for a cooked file that isn't there
 
 
 def blame(doc, st, message=""):
@@ -202,7 +227,7 @@ def blame(doc, st, message=""):
     return list(dict.fromkeys(tuple(b) for key in keys for b in owners.get(key, [])))
 
 
-def _say_left_out(mod_dir, new, why):
+def _say_left_out(mod_dir, new):
     from . import cookpaths as CP
     recipe_path = Path(mod_dir) / "assets" / "cook.json"
     path = CP.cooked(recipe_path, Path(mod_dir) / "assets" / "cooked" / "left-out.json", "the list of left-out blocks")
@@ -210,7 +235,7 @@ def _say_left_out(mod_dir, new, why):
         said = json.loads(path.read_text())
     except (OSError, ValueError):
         said = {}
-    said.update({f"{kind} {name}": why for kind, name in new})
+    said.update({f"{kind} {name}": why for (kind, name), why in new.items()})
     CP.write(path, (json.dumps(said, indent=1) + "\n").encode())
 
 

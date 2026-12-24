@@ -584,6 +584,7 @@ def _make_models(k, t, plan, jobs, say):
     shared = RU.Shared(mesh for _, _, mesh in models)
     farm = pool.start_models(k, t, models, jobs, _mesh_bytes(models)) if models and jobs != 1 else None
     n = 0
+    failed = []  # models of blocks a player's cook goes on without: all that fail are found in this pass
     try:
         for step in plan:
             if "model" in step:
@@ -596,15 +597,24 @@ def _make_models(k, t, plan, jobs, say):
                         made = S.model(k, t, *args, shared=shared, mesh=mesh, **kwargs)
                 except Exception as e:
                     e.blocks = step["blocks"]
-                    raise
+                    if not e.blocks or isinstance(e, (OSError, MemoryError)):
+                        raise
+                    from anicook import blocks as AB
+                    if not AB.may_leave_out():
+                        raise
+                    failed.append(e)
+                    made = None
                 shared.used(mesh)
                 n += 1
-                yield step, made
+                if made is not None:
+                    yield step, made
             elif "visual" in step:
                 args, kwargs = step["visual"]
                 yield step, S.visual(k, t, *args, **kwargs)
             else:
                 yield step, None
+        if failed:
+            raise AB.all_failed(failed)
     finally:
         if farm:
             farm.close()
@@ -735,6 +745,8 @@ def run(path, k, t, exe_sha256=None, update_manifest=False, given=None, jobs=1, 
             plan.append(step)
     except Exception as e:
         e.blocks = AB.blame(doc, st) if AB is not None else []
+        if e.blocks and AB.may_leave_out():
+            raise  # the cook starts over without them: nothing is made first
         unreadable = e
 
     boxes = RU.Shared()  # a server's: one mesh's box for all its looks

@@ -152,6 +152,7 @@ def cmd_recipe(a):
     k, t = _ctx(a)
     r = B.leaving_out(mod, lambda: recipe.run(a.recipe, k, t, exe_sha256=t.dump.get("exe_sha256"), update_manifest=a.update_manifest,
                                             jobs=_jobs(a), say=_say))
+    B.whole(mod)
     _say_warnings(r)
     _say_steps(r)
     if r["manifest"]["missing"] or r["manifest"]["mismatched"]:

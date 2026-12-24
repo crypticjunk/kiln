@@ -75,6 +75,28 @@ class LeftOut(Base):
         with mock.patch.object(R.S, "model", side_effect=model):
             self.check(*self.cook_for_a_player())
 
+    def test_all_models_that_fail_are_found_in_one_pass(self):
+        real, made = R.S.model, []
+
+        def model(k, t, source, *a, **kw):
+            made.append(Path(source[0]).stem)
+            if "good" not in source[0] and "golem" not in source[0]:
+                raise ValueError(f"too many joints in {Path(source[0]).stem}")
+            return real(k, t, source, *a, **kw)
+
+        r, mod = self.mod([look("a")])
+        (mod / "models").mkdir()
+        names = ["bad", "worse", "good"]
+        for n in names:
+            creature(mod / "models" / f"{n}.glb")
+        (mod / "blocks" / "bodies.json").write_text(json.dumps({"format": 1, "bodies": {n: {"model": f"models/{n}.glb"} for n in names}}))
+        with mock.patch.object(R.S, "model", side_effect=model), mock.patch.dict(os.environ, {AB.LEAVE_OUT: "1"}):
+            report = AB.leaving_out(mod, lambda: R.run(r, self.k, self.t, update_manifest=True, jobs=1))
+        self.assertTrue(report["ok"])
+        self.assertEqual((made.count("bad"), made.count("worse"), made.count("good")), (1, 1, 2))
+        said = json.loads((mod / "assets" / "cooked" / "left-out.json").read_text())
+        self.assertEqual({k: v for k, v in said.items()}, {"body bad": "too many joints in bad", "body worse": "too many joints in worse"})
+
 
 if __name__ == "__main__":
     unittest.main()
