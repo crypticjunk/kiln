@@ -754,18 +754,19 @@ bounds across the loaded world). Those older calls keep their exact meaning.
 if (!Capabilities.Is("queries.collider_volume")) return;
 var near = Queries.PropsInSphere(center, radius: 8.0);
 if (near.Ok)
-    foreach (var hit in near.Hits)
-        Log.Info($"prop {hit.Entity} at {hit.Distance:0.0} m");
+    foreach (var prop in near.Entities)
+        Log.Info($"prop {prop}");
 ```
 
-- **Box vs sphere.** `CollidersInBox` and `PropsInBox` test an axis-aligned box (`center` and `halfExtents`, each axis
-  between 0 and `Queries.MaxColliderExtent` = 256 m). `CollidersInSphere` and `PropsInSphere` query the bounding box in
-  the broad phase and filter by distance to `center` (radius > 0 and at most `Queries.MaxColliderExtent`), sorted nearest
-  first and capped at `max` (1 to 4096). `Truncated` is true when more hits existed than `max` or the native scratch
-  buffer held.
+- **Box vs sphere.** `CollidersInBox` and `PropsInBox` test a closed axis-aligned box (`center` and `halfExtents`, each
+  axis from 0 to `Queries.MaxColliderExtent` = 256 m). `CollidersInSphere` and `PropsInSphere` query the enclosing box
+  in the broad phase and filter overlapping candidates by distance to `center` (radius from 0 to `Queries.MaxColliderExtent`),
+  sorted nearest first and capped at `max` (1 to 4096). `Truncated` is true when more entities matched than `max` or
+  the native scratch buffer held.
 - **`PropsIn*` vs `CollidersIn*`.** `CollidersIn*` returns every entity with a registered collider in the region,
-  including creatures and players. `PropsIn*` skips players (`EntityId.IsPlayer`) and entities carrying the game's
-  `Movement` or `Actor` component, returning props, furniture, doors and placed world objects.
+  including creatures and players. `PropsIn*` resolves multi-part collider hits to their root prop once and omits
+  players (`EntityId.IsPlayer`), creatures, NPCs, pickups (`TemplateKind`) and entities carrying `Movement` or `Faction`
+  (traps, nests, training dummies).
 - **Registered-collider scope.** Only entities that register a physics collider in the server's physics scene appear
   here. Non-colliding decorative entities, triggers and unloaded regions are not returned; use `EntitiesInSphere` /
   `EntitiesInBox` when you need origin-based discovery regardless of colliders.
@@ -832,10 +833,11 @@ written by the service, `rays`, `refused`, `owner`, `nanoseconds`; owner 0 is a 
 `refused` is `BudgetExceeded` only). Tick thread; `ok = 0` with `WorldNotReady` before the
 world's first step. `owners` is the count, `written` what fit in `capacity` (0 asks the count, with `uses` NULL)
 ([Who used it](#who-used-it-since-10)).
-Since 1.0 also `colliders_by(owner, &request, out, capacity, &written, &truncated, reason, reason_cap)` at offset 224
-(table size 232): queries the server's broad-phase physics scene for unique entities whose colliders overlap the box
-or sphere in `KilnQueryEntitiesRequest` (extents at most `KILN_QUERY_COLLIDER_MAX_EXTENT` = 256 m), sorted nearest
-first. Tick thread, outside programs; requires `queries.collider_volume` ([Colliders and props](#colliders-and-props-since-10)).
+Since 1.0 also `colliders_by(owner, &request, out, capacity, &result)` at offset 224 (table size 232): queries the
+server's broad-phase physics scene for unique entities whose colliders overlap the box or sphere in
+`KilnQueryEntitiesRequest` (extents at most `KILN_QUERY_COLLIDER_MAX_EXTENT` = 256 m), writing ids into `out` sorted
+nearest first and counts/status into `KilnQueryEntitiesResult`. Tick thread, outside programs; requires
+`queries.collider_volume` ([Colliders and props](#colliders-and-props-since-10)).
 
 
 ### Extended native paths (0.2.0-dev.32.23, mod API 0.2.47)
