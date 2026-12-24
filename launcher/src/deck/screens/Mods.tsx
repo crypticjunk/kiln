@@ -32,6 +32,7 @@ import {
   sideNow as sideAsShown, sidesOf, switchOffCompanionMessage, type ModRow, type RowSide,
 } from "../../shell/mods";
 import { extractModDetails, safeExternalUrl } from "../../pages/mods/details";
+import { outsideText, SHARE_AUTHOR_URL } from "../../shell/outsideMods";
 import { SIDE_TIP, SIDE_WORD, choiceCount, sideChoices } from "../../components/SideChips";
 import { notifyAdd } from "../../shell/notices";
 import {
@@ -103,7 +104,8 @@ export default function Mods() {
       const rep = await runTask<AddReport>(() => api.foundAdd(game.id, mods.profileId!, f.path), { quiet: true });
       offerAdded(qc, game, rep);
       notifyAdd(rep);
-      if (rep.added.length || rep.already.length) toast.ok(t("deck.shared.isOn", { name: labelOf(r) }));
+      const outside = rep.import.outside;
+      if (rep.added.length || rep.already.length) toast.ok(t("deck.shared.isOn", { name: labelOf(r) }), outside?.length ? outsideText(outside) : undefined, outside?.length ? { ms: 0 } : {});
       else toast.error({ code: "refused", message: rep.import.skipped[0]?.reason ?? t("deck.mods.notTaken") }, t("deck.mods.notTakenTitle", { name: labelOf(r) }));
     } catch (e) { toast.error(e, t("deck.mods.couldNotAdd", { name: labelOf(r) })); }
     finally {
@@ -282,6 +284,7 @@ export default function Mods() {
       newLook && !r.found && !r.on ? t("newLook.disabled") : "",
       r.duplicates || comp?.duplicates ? t("shell.mods.duplicate") : "",
       compBadge,
+      r.outside?.text ?? "",
       !r.found && r.note ? r.note.text : "",
       compIssue,
       r.age && r.age !== r.note ? r.age.text : "",
@@ -625,6 +628,9 @@ function ModDetailsDialog({
       {updWords && updWords.detail && (
         <p className="deck-note">{updWords.detail}</p>
       )}
+      {row.outside && (
+        <p className="deck-note" data-testid="mod-details-outside"><Word tone="warn">{row.outside.text}</Word> {row.outside.title}</p>
+      )}
 
       <div className="deck-list" role="group" aria-label={t("newLook.deck.detailsTitle")}>
         {row.found ? (
@@ -657,6 +663,14 @@ function ModDetailsDialog({
             a={t("deck.mods.cookAgain")}
             disabled={running || !!cooking}
             onClick={() => onCook(row)}
+          />
+        )}
+        {row.outside && (
+          <Row
+            id="detail-share-author"
+            title={t("shell.outside.ask")}
+            a={t("common.open")}
+            data-menu-link={SHARE_AUTHOR_URL} onClick={() => void api.appOpenUrl(SHARE_AUTHOR_URL).catch((e) => toast.error(e))}
           />
         )}
         {updPage && updateStatus && (

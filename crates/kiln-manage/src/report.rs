@@ -3880,6 +3880,7 @@ pub fn build(input: &ReportInput) -> Report {
         }
     }
     check_unlisted(&mut cx, install.as_ref(), dirs.as_ref(), profile.as_ref());
+    check_outside_mods(&mut cx, install.as_ref(), dirs.as_ref(), profile.as_ref());
     if let Some(d) = dirs.as_ref() {
         check_runtime_in_library(&mut cx, d);
     }
@@ -6733,6 +6734,18 @@ fn check_loaders_in_folder(cx: &mut Ctx, proxies: &[crate::engines::ProxySlot], 
 
 /// Mods in the game folder the active profile does not load (drop-ins switched off, an engine the profile manages):
 /// [`crate::found::scan`] over the game's profile.json, the same scan as the launcher's Game folder panel.
+/// Mods that are on and change the game outside Kiln (crate::outside_mods): support sees them at once.
+fn check_outside_mods(cx: &mut Ctx, install: Option<&GameInstall>, dirs: Option<&DataDirs>, profile: Option<&ProfileFile>) {
+    let Some(install) = install else { return };
+    let none = DataDirs::at(install.path.join(crate::paths::game::KILN).join(".no-launcher-data"));
+    let view = profile.map(profile_view);
+    let found = view.map(|v| crate::found::scan(dirs.unwrap_or(&none), install, &v));
+    let names = crate::outside_mods::in_game(dirs, &install.path, profile, found.as_ref());
+    if !names.is_empty() {
+        cx.find("outside-mods", Level::Warning, crate::outside_mods::text(&names));
+    }
+}
+
 fn check_unlisted(cx: &mut Ctx, install: Option<&GameInstall>, dirs: Option<&DataDirs>, profile: Option<&ProfileFile>) {
     let (Some(p), Some(install)) = (profile, install) else { return };
     // without the launcher's data folder (a server's report) no Library copy is known: the scan matches by id only

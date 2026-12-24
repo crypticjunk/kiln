@@ -8,6 +8,7 @@ import type { GreeneyeIssue, LibraryReport } from "../api/commands";
 import type { BootState, EmfDepProblem, FoundMod, Json, LibraryEntry, LibraryRef, LibraryVersion, ModAge, ModAgeView, ModKind, ModSet, NativePlanEntry, OwnLoader, Profile, ProfileMod, ResolvePreview, RetainedPlacement, Side } from "../api/commands";
 import { KIND_SHORT, MOD_KINDS, NOT_RUNNING_KINDS } from "../api/kinds";
 import { formatLocale, t } from "../i18n";
+import { outsideText } from "./outsideMods";
 import { DROPIN_KINDS as DROPIN_SWITCH_KINDS, dropinKinds } from "../pages/profiles/dropins";
 
 export type NoteTone = "info" | "warn" | "err" | "idle";
@@ -66,6 +67,9 @@ export interface ModRow {
   /** (0.2.0-dev.32.17) Made before the current game update (mod_age): a warning only, never a block. It is the row's
    *  `note` when the row has nothing else to say; else the row shows it beside that note. */
   age?: ModNote | null;
+  /** On, and it changes the game outside Kiln (kiln_manage::outside_mods): a lasting mark beside any note, its title
+   *  the warning. Never a reason to block or switch off. */
+  outside?: ModNote | null;
   /** Most recent matching boot, including one that has already exited. Never a current grant. */
   lastLibrary?: LibraryReport;
   /** Validated, exact-version link to the gameplay row. */
@@ -530,6 +534,7 @@ export function buildRows(x: ModInputs): ModRow[] {
     if (on && !row.note && used?.loaderPart) {
       row.note = { text: t("shell.mods.partly"), tone: "warn", title: asSentence(used.loaderPart) };
     }
+    if (on && used?.outside) row.outside = { text: t("shell.outside.mark"), tone: "warn", title: outsideText([used.outside]) };
     const target = used?.settingsFor;
     if (kind === "kiln" && target) row.settingsFor = `${target.engine}/${target.id}`;
     const partner = used?.companion;

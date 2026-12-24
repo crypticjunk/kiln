@@ -13,6 +13,7 @@ import type { Activation, AddedMod, AddReport, GameInstall, GameStatus, ImportRe
 import { invalidateGame, qk, useActiveProfile, useGame, useGameStatus, useProfiles, useSettings } from "../api/hooks";
 import { Banner, Button, KeyValue, Modal, Skeleton, Toggle, errorText, runTask, toast, undoAction } from "../ui";
 import { useInstallPrompt } from "./firstRun";
+import { outsideText } from "./outsideMods";
 import { detailsAction, leftOutLine, names as nameList, staysIfDetails, summarize, usePickProfile } from "./importResult";
 import { notifyActivation, notifyAdd } from "./notices";
 import { addTitle, goneBefore, loadPairs, pairLine, removedLine, withoutCompanions } from "./addWords";
@@ -181,7 +182,7 @@ export function useAddMods(): (paths: string[], target?: GameInstall) => Promise
     } else if (r.libraryOnly && found.length) {
       // no profile is active in this game and none is remembered: the mod waits in the Library, and the player can pick a profile
       const label = nameList(sum.taken);
-      toast.info(t("shell.drop.addedOff", { names: label }), t("shell.drop.noProfileLoaded"), {
+      toast.info(t("shell.drop.addedOff", { names: label }), [sum.outside ? outsideText(sum.outside) : "", t("shell.drop.noProfileLoaded")].filter(Boolean).join(" "), {
         actions: [{ label: t("shell.drop.addToProfile"), onClick: () => usePickProfile.setState({ pending: { game, entries: found, label, onAdded: pickedAdd } }) }, ...detailsAction(detail(t("shell.drop.headingAddedOff")))],
         ...staysIfDetails(detail(t("shell.drop.headingAddedOff"))),
       });

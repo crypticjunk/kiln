@@ -10,6 +10,7 @@ import * as api from "../../api/commands";
 import type { AddReport, DeckFoundMod } from "../../api/commands";
 import { invalidateGame, qk, useActiveProfile, useGame, useGameStatus, useProfile } from "../../api/hooks";
 import { leftOutLine, rememberAdd, summarize } from "../../shell/importResult";
+import { outsideText } from "../../shell/outsideMods";
 import { runTask, toast } from "../../ui";
 import { notifyAdd } from "../../shell/notices";
 import { FolderIcon, ModpackDialog, useBrowse } from "../dialogs";
@@ -70,13 +71,17 @@ export default function AddMods() {
       // kept for "Last adds" (the desktop's main list, after the Deck's toast is gone)
       rememberAdd({ heading: r.added.length ? t("deck.addMods.addedOn") : r.already.length ? t("deck.addMods.alreadyOn") : r.libraryOnly ? t("deck.addMods.addedOff") : t("deck.addMods.nothingAdded"),
         summary: summarize(r.import), libraryOnly: r.libraryOnly });
+      // a mod that changes the game outside Kiln: the toast says it and stays until closed
+      const outside = r.import.outside?.length ? outsideText(r.import.outside) : "";
+      const stay = outside ? { ms: 0 } : {};
+      const said = (detail?: string) => [outside, detail ?? ""].filter(Boolean).join(" ") || undefined;
       if (r.modpacks.length) setPack(r.modpacks[0]);
       // "Updated Night Owl: 1.2.0 → 1.3.0" when the profile had another version of it (29.18, inbox 90)
       // (33.12, HTR O2) a gameplay mod and its Kiln settings companion count as one mod
       else if (r.added.length) toast.ok(deckAddTitle(r, await loadPairs(r.added, () => qc.fetchQuery({ queryKey: qk.library(null), queryFn: () => api.libraryList(null) }))),
-        r.missing.length ? t("deck.addMods.needs", { ids: r.missing.map((x) => x.id).join(", ") }) : undefined);
-      else if (r.already.length) toast.info(r.already.length === 1 ? t("deck.addMods.alreadyOne", { name: r.already[0].name }) : t("deck.addMods.alreadyMany", { count: r.already.length }));
-      else if (r.libraryOnly && (r.import.imported.length || r.import.existing.length)) toast.info(t("deck.addMods.addedOff"), t("deck.addMods.noProfileLoaded"));
+        said(r.missing.length ? t("deck.addMods.needs", { ids: r.missing.map((x) => x.id).join(", ") }) : undefined), stay);
+      else if (r.already.length) toast.info(r.already.length === 1 ? t("deck.addMods.alreadyOne", { name: r.already[0].name }) : t("deck.addMods.alreadyMany", { count: r.already.length }), said(), stay);
+      else if (r.libraryOnly && (r.import.imported.length || r.import.existing.length)) toast.info(t("deck.addMods.addedOff"), said(t("deck.addMods.noProfileLoaded")), stay);
       else toast.info(t("deck.addMods.nothingToAdd"), leftOutLine(summarize(r.import)));
     } catch { /* toasted */ } finally { setBusy(null); }
   };

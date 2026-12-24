@@ -280,6 +280,13 @@ if (EMF_DEPS_SEED) {
     { id: "pet-tricks", name: "Pet Tricks", version: "0.2.0", side: "both", depends: { "pet-core": { version: "^2.0", url: "https://www.nexusmods.com/enshrouded/mods/9001" } } },
   );
 }
+/** `?outside`: two mods that change the game outside Kiln (kiln_manage::outside_mods), Wayfarer on and Rusty Core off in
+ *  Ember run. Off by default so existing specs keep their exact mod counts. */
+const OUTSIDE_SEED = typeof location !== "undefined" && new URLSearchParams(location.search).has("outside");
+if (OUTSIDE_SEED) {
+  seedMods.greeneye.push({ id: "wayfarer-pack", name: "Wayfarer", version: "0.2.0", side: "client", clients: "none" });
+  seedMods.eml.push({ id: "rusty_core", name: "Rusty Core", version: "0.1.4", side: "both", clients: "mod" });
+}
 /** EMF's own mods (kiln_manage::emf_deps::EMF_RELEASE_MODS) and EMF's page. */
 const EMF_RELEASE: Record<string, string> = { lua: "EMF's lua mod", beastmaster: "Beastmaster", bounty: "Bounty Board", champion: "Wandering Champion",
   grave: "Grave Keeper", handover: "Hand-over", kill_counter: "Kill Counter", life_skills: "Life Skills", minimap: "Minimap", necromancer: "Necromancer" };
@@ -324,6 +331,13 @@ if (KEPT_SEED) {
     e.versions.push({ ...e.versions[0], version: "0.1.0", hash, folder: `library/greeneye/zoom-out/0.1.0+${hash.slice(5, 13)}`, imported: "2026-10-30T09:00:00Z",
       manifest: { ...(e.versions[0].manifest as object), version: "0.1.0" } as unknown as Json,
       kept: { kept: "2026-11-02T10:00:00Z", replacedBy: e.versions[0].version, settings: ["greeneye/zoom-out/zoom.ini"], settingsSize: 120 } });
+  }
+}
+
+if (OUTSIDE_SEED) {
+  for (const e of library) {
+    if (e.id === "wayfarer-pack") e.versions[0].outside = "Wayfarer";
+    if (e.id === "rusty_core") e.versions[0].outside = "Rusty Core";
   }
 }
 
@@ -456,9 +470,9 @@ const profiles = new Map<string, Profile>(FRESH ? [] : [
       native: [pm("native", "fps-unlock"), pm("native", "creative-mode"), pm("native", "hud-tweaks"), pm("native", "free-cam", false)],
       plugin: [],
       emf: [pm("emf", "beastmaster"), ...(EMF_DEPS_SEED ? [pm("emf", "mage_skills"), pm("emf", "pet-tricks")] : [])],
-      xhl: [], eml: [pm("eml", "loot-tables-x", false)], shroudforge: [pm("shroudforge", "better-chests")], set: [],
+      xhl: [], eml: [pm("eml", "loot-tables-x", false), ...(OUTSIDE_SEED ? [pm("eml", "rusty_core", false)] : [])], shroudforge: [pm("shroudforge", "better-chests")], set: [],
       greeneye: [
-        pm("greeneye", "zoom-out"),
+        pm("greeneye", "zoom-out"), ...(OUTSIDE_SEED ? [pm("greeneye", "wayfarer-pack")] : []),
         ...(COMPANIONS_SEED ? [
           { id: "unlock-map-markers", version: "1.0.0", hash: kdh("greeneyeunlock-map-markers1.0.0"), enabled: true },
           { id: "legacy-map-core", version: "1.0.0", hash: kdh("greeneyelegacy-map-core1.0.0"), enabled: true },

@@ -28,6 +28,7 @@ import { KIND_NAME, KIND_SHORT, KIND_TONE, SETTINGS_KINDS } from "../../api/kind
 import { EngineSettingsModal } from "../../components/EngineSettings";
 import { FolderNotesButton } from "../../components/FolderNotes";
 import { RecentAddsButton } from "../../shell/importResult";
+import { outsideText } from "../../shell/outsideMods";
 import { ConfigEditor } from "../../components/ConfigEditor";
 import { cookAgain } from "../../shell/cook";
 import { CookingTrack, useCookingAhead } from "../../shell/cookAhead";
@@ -663,7 +664,12 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
       offerAdded(qc, game, rep);
       notifyAdd(rep);
       if (!rep.added.length && !rep.already.length && skipped) toast.error({ code: "refused", message: skipped.reason }, t("mods.list.libraryRefused", { name: labelOf(r) }));
-      else toast.ok(t("mods.list.isOn", { name: labelOf(r) }), rep.applied ? t("mods.list.writtenToGame") : undefined);
+      else {
+        // a mod that changes the game outside Kiln says so when it is added, and stays until read
+        const outside = rep.import.outside?.length ? outsideText(rep.import.outside) : "";
+        const detail = [outside, rep.applied ? t("mods.list.writtenToGame") : ""].filter(Boolean).join(" ");
+        toast.ok(t("mods.list.isOn", { name: labelOf(r) }), detail || undefined, outside ? { ms: 0 } : {});
+      }
     } catch (e) {
       toast.error(e, t("mods.list.addFailed", { name: labelOf(r) }));
     } finally {
@@ -1069,7 +1075,7 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
     const cookIds = r.found ? [] : [r, comp].flatMap((x) => (x?.kind === "kiln" && x.on ? [x.id] : []));
     const cookingNow = cookIds.some((id) => cookingAhead.has(id));
     const notCooked = cookingNow ? undefined : cookIds.map((id) => cookable.get(id)).find((j) => j?.reason === "lastFailed");
-    const hasNoteLine = !!(r.duplicates || comp?.duplicates || r.found || r.note || r.age || restoreTarget || comp || rowHasUpdate || compUpdateNoticeable
+    const hasNoteLine = !!(r.duplicates || comp?.duplicates || r.found || r.note || r.age || r.outside || restoreTarget || comp || rowHasUpdate || compUpdateNoticeable
       || cookingNow || notCooked);
     const verTitle = comp?.version
       ? t("companions.pairedVersion", { version: r.version ?? "", companionVersion: comp.version })
@@ -1164,6 +1170,11 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
               {(r.duplicates || comp?.duplicates) && (
                 <button type="button" className="k-mod-companion-pill tone-warn" onClick={() => openDetails(r.key)}>
                   {t("shell.mods.duplicate")}
+                </button>
+              )}
+              {r.outside && (
+                <button type="button" className="k-mod-companion-pill tone-warn" data-testid="mod-outside" title={r.outside.title} onClick={() => openDetails(r.key)}>
+                  {r.outside.text}
                 </button>
               )}
               {r.note && <span className={`k-tone-${r.note.tone}`} title={r.note.title}>{r.note.text}</span>}
