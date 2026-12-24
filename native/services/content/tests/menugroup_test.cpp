@@ -124,6 +124,7 @@ std::vector<std::string> lines;     // kiln.log
 uint8_t recipe_code[768];
 uint32_t recipe_rows = 0;
 uintptr_t active = 0;
+uintptr_t workshop_reg = 0;
 bool store_writes = false;
 KilnHandle next_handle = 1;
 
@@ -222,6 +223,10 @@ void KILN_CALL api_log(KilnOwner owner, int32_t, KilnStr text) {  // a line unde
     lines.push_back("[owner " + std::to_string(owner) + "] " + std::string(text.ptr, text.len));
 }
 
+uintptr_t KILN_CALL singleton(uintptr_t, KilnStr name) {
+    return std::string(name.ptr, name.len) == "workshop::WorkshopRegistry" ? workshop_reg : 0;
+}
+
 KilnApi api = [] {
     KilnApi a{};
     a.size = sizeof a;
@@ -232,6 +237,7 @@ KilnApi api = [] {
     a.constant = &constant;
     a.side = &side;
     a.world = &world;
+    a.singleton = &singleton;
     a.on_world_thread = &on_world_thread;
     a.session = &session;
     return a;
@@ -358,13 +364,27 @@ int64_t field_offset(const char* type, const char* field) {
     if (t == "keen::FbUiCraftingRecipeCollection") return g == "maxRecipeGroupCount" ? 0x10 : g == "maxRecipeSetCount" ? 0x14 : -1;
     if (t == "keen::FbUiCraftingRecipeGroup") return g == "groupId" ? 0 : g == "label" ? 0x20 : -1;
     if (t == "keen::FbUiCraftingRecipeSet") return g == "label" ? 0 : g == "recipeSetId" ? 0x10 : -1;
+    if (t == "keen::WorkshopResource") {
+        if (g == "isNpc") return 0;
+        if (g == "ignoreInJournalUi") return 1;
+        if (g == "workshopGuid") return 4;
+        if (g == "workshopId") return 0x14;
+        if (g == "name") return 0x18;
+        if (g == "item") return 0x1c;
+        if (g == "itemRef") return 0x20;
+        return -1;
+    }
     if (t != "keen::KnowledgeQueryData") return -1;
     const std::string f(field);  // the game's reflection, client 26430625
     return f == "knowledgeOrQueryId" ? 0 : f == "compareValue" ? 4 : f == "compareOperator" ? 8 : f == "type" ? 9 : f == "isExplicitPlayerKnowledgeQuery" ? 10 : -1;
 }
 uint32_t type_size(const char* type) {
     const std::string t(type);
-    return t == "keen::FbUiCraftingRecipeGroup" ? 0x38 : t == "keen::FbUiCraftingRecipeSet" ? 0x28 : 0;
+    return t == "keen::FbUiCraftingRecipeGroup" ? 0x38
+         : t == "keen::FbUiCraftingRecipeSet"   ? 0x28
+         : t == "keen::WorkshopResource"        ? 0x38
+         : t == "keen::ItemReference"           ? 16
+                                                : 0;
 }
 bool enum_values(const char* type, std::vector<std::pair<std::string, int64_t>>* out) {
     const std::string t(type);
@@ -1468,6 +1488,125 @@ void own_trees_far_apart() {
           "a tree's rows reach each other");
 }
 
+// Villager own workshops (1.0): WorkshopResource.isNpc, workshopNameTag, stationItem fallback, two mods, and reload updates.
+void npc_workshop_registry() {
+    std::printf("== npc workshops (wr_add & parse_def)\n");
+    // Reset WR layout cache and set up a synthetic WorkshopRegistry containing Fisher (0xc4acc104).
+    kc::WR = {};
+    constexpr uint32_t kFisher = 0xc4acc104u;
+    constexpr uint64_t kCap = 16;
+    uint8_t reg[0x200] = {};
+    uint64_t bits[1] = {};
+    uint32_t keys[kCap] = {};
+    alignas(8) uint8_t values[kCap * 0x38] = {};
+    const uint64_t fisher_slot = kFisher & (kCap - 1);
+    bits[0] |= 1ull << fisher_slot;
+    keys[fisher_slot] = kFisher;
+    uint8_t* fval = values + fisher_slot * 0x38;
+    fval[0] = 1;  // isNpc
+    fval[1] = 0;  // ignoreInJournalUi
+    std::memcpy(fval + 0x14, &kFisher, 4);
+    const uint32_t fisher_name = 0x11111111u;
+    std::memcpy(fval + 0x18, &fisher_name, 4);
+    map_header(reg + kc::kWrMap, bits, keys, values, kCap, 1);
+
+    const uint32_t was_rows = fake::recipe_rows;
+    fake::recipe_rows = 1;
+    fake::workshop_reg = reinterpret_cast<uintptr_t>(reg);
+
+    kc::WorldState ws{};
+    ws.names_built = true;
+    // Fake summon item for Baker (with ItemInfo.name GUID at offset L.i_name = 0x48 -> FNV-1a).
+    const int64_t was_i_name = kc::L.i_name;
+    kc::L.i_name = 0x48;
+    uint8_t baker_item_info[0x80] = {};
+    const uint8_t baker_name_guid[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    std::memcpy(baker_item_info + kc::L.i_name, baker_name_guid, 16);
+    kc::NameRec baker_item{};
+    baker_item.id = 0xaa11bb22u;
+    std::memset(baker_item.guid, 0x5a, 16);
+    baker_item.info = reinterpret_cast<uintptr_t>(baker_item_info);
+    ws.names["bakery.baker.tool"] = baker_item;
+
+    // 1. Mod A villager workshop with npcWorkshop = true and explicit workshopNameTag.
+    kc::Def d1{};
+    d1.station = "workshop:11111111-2222-4333-8444-555555555555";
+    d1.menu_workshop = kFisher;
+    d1.station_item = "bakery.baker.tool";
+    d1.npc_workshop = true;
+    d1.workshop_name_tag = 0x77778888u;
+    uint8_t g1[16];
+    kc::guid_parse("11111111-2222-4333-8444-555555555555", g1);
+    const uint32_t wid1 = kc::fnv1a(g1, 16);
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid1, d1);
+
+    // 2. Mod B villager workshop (second mod) without explicit workshopNameTag -> falls back to station_item's name tag, still isNpc = 1.
+    kc::Def d2{};
+    d2.station = "workshop:22222222-3333-4444-8555-666666666666";
+    d2.menu_workshop = kFisher;
+    d2.station_item = "bakery.baker.tool";
+    d2.npc_workshop = true;
+    uint8_t g2[16];
+    kc::guid_parse("22222222-3333-4444-8555-666666666666", g2);
+    const uint32_t wid2 = kc::fnv1a(g2, 16);
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid2, d2);
+
+    // 3. Plain station workshop: isNpc = 0.
+    kc::Def d3{};
+    d3.station = "workshop:33333333-4444-4555-8666-777777777777";
+    d3.menu_workshop = kFisher;
+    d3.npc_workshop = false;
+    uint8_t g3[16];
+    kc::guid_parse("33333333-4444-4555-8666-777777777777", g3);
+    const uint32_t wid3 = kc::fnv1a(g3, 16);
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid3, d3);
+
+    auto find_rec = [&](uint32_t wid) -> const uint8_t* {
+        for (uint64_t i = 0; i < kCap; ++i)
+            if (((bits[0] >> i) & 1) && keys[i] == wid) return values + i * 0x38;
+        return nullptr;
+    };
+    auto rd32 = [](const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; };
+
+    const uint8_t* r1 = find_rec(wid1);
+    const uint8_t* r2 = find_rec(wid2);
+    const uint8_t* r3 = find_rec(wid3);
+    check(r1 && r1[0] == 1 && r1[1] == 1 && rd32(r1 + 0x14) == wid1 && rd32(r1 + 0x18) == 0x77778888u &&
+              rd32(r1 + 0x1c) == baker_item.id && !std::memcmp(r1 + 0x20, baker_item.guid, 16),
+          "NPC workshop sets isNpc=1, ignoreInJournalUi=1, explicit workshopNameTag, and summon item ref");
+    check(r2 && r2[0] == 1 && r2[1] == 1 && rd32(r2 + 0x18) == kc::fnv1a(baker_name_guid, 16) && rd32(r2 + 0x1c) == baker_item.id,
+          "second mod's NPC workshop gets its own slot and falls back to stationItem name tag");
+    check(r3 && r3[0] == 0 && r3[1] == 1 && rd32(r3 + 0x18) == fisher_name, "station workshop keeps isNpc=0");
+
+    // 4. Reload update: Mod A updates its workshopNameTag in place without adding a duplicate slot.
+    uint32_t count_before = 0;
+    std::memcpy(&count_before, reg + kc::kWrMap + kc::E.hm_count, 4);
+    d1.workshop_name_tag = 0x9999aaaau;
+    kc::wr_add(ws, KILN_WORLD_CLIENT, 1, wid1, d1);
+    uint32_t count_after = 0;
+    std::memcpy(&count_after, reg + kc::kWrMap + kc::E.hm_count, 4);
+    check(count_after == count_before && rd32(r1 + 0x18) == 0x9999aaaau && r1[0] == 1,
+          "reload updates mod-owned workshop metadata in place without growing the registry");
+    // Vanilla Fisher record untouched.
+    check(rd32(fval + 0x18) == fisher_name && fval[0] == 1 && fval[1] == 0, "vanilla Fisher workshop record untouched");
+
+    // 5. parse_def validation of npcWorkshop & workshopNameTag (valid with workshop:<guid>, refused without).
+    std::string report;
+    const std::string ok_json = R"({"guid":"44444444-5555-4666-8777-888888888888","name":"test.npc_ws_recipe","station":"workshop:11111111-2222-4333-8444-555555555555","menu":"0xc4acc104","npcWorkshop":true,"workshopNameTag":"0x12345678","inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, ok_json, false, "test", &report) == KILN_OK,
+          "nc_define accepts npcWorkshop and workshopNameTag with workshop:<guid>");
+    const std::string bad_npc = R"({"guid":"55555555-6666-4777-8888-999999999999","name":"test.bad_npc_ws","station":"0xc4acc104","npcWorkshop":true,"inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_npc, false, "test", &report) != KILN_OK,
+          "nc_define refuses npcWorkshop without workshop:<guid>");
+    const std::string bad_tag = R"({"guid":"66666666-7777-4888-8999-aaaaaaaaaaaa","name":"test.bad_ws_tag","station":"workshop:11111111-2222-4333-8444-555555555555","workshopNameTag":"0x0","inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_tag, false, "test", &report) != KILN_OK,
+          "nc_define refuses zero workshopNameTag");
+
+    kc::L.i_name = was_i_name;
+    fake::workshop_reg = 0;
+    fake::recipe_rows = was_rows;
+}
+
 }  // namespace
 
 int main() {
@@ -1482,6 +1621,7 @@ int main() {
     recipe_lists();
     craft_tabs_far_apart();
     own_trees_far_apart();
+    npc_workshop_registry();
     std::printf(failures ? "menugroup-test: %d FAILED\n" : "menugroup-test: all passed\n", failures);
     return failures ? 1 : 0;
 }
