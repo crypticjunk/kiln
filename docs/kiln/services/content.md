@@ -1744,8 +1744,10 @@ if (materials?.PlacedBy(heldItem) is { } placed) Log.Info($"{placed.Name}: 1 {It
   a recipe with `"station": "0xc4acc104"`. Since 1.0, a recipe at a mod's own villager workshop (`"station": "workshop:<guid>"`
   with `"menu"` and `"stationItem"`) may also pass `"npcWorkshop": true` (marks `WorkshopResource.isNpc = 1` on the client
   so NPC-unlock and craftsman-missing checks run) and `"workshopNameTag": "0x…"` (sets `WorkshopResource.name` to the
-  villager's localized profession tag instead of `stationItem`'s name). Older 33.x clients ignore these two keys and still
-  register the recipe and workshop named after `stationItem`.
+  villager's localized profession tag instead of `stationItem`'s name). Cross-version compatibility: a 33.x client
+  connected to a 1.0 server ignores the two new recipe keys and still registers the recipe and workshop named after
+  `stationItem` (`isNpc = 0`, no custom tooltip profession tag); a 1.0 client connected to a 33.x server handles recipes
+  without those keys identically to before (`isNpc = 0`, workshop named after `stationItem` or its menu workshop).
 - **Knowledge**: names and descriptions show at once; a new item needs no `ItemKnowledge` record for them. Its backpack
   "new" mark does (docs/re/content.md 8.4b): Kiln adds the record, and the player object that keeps what the player looked
   at, for every item a mod registers ("New marks").

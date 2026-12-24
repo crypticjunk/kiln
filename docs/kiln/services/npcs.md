@@ -424,9 +424,14 @@ Since 1.0, a cloned roster NPC can have a workshop and profession label of its o
 - Read a roster entry's workshop and profession label at runtime via `Knowledge.Npcs` (`Workshop`, `WorkshopLabelTag`,
   `WorkshopLabel`, `WorkshopLabelSource`, `WorkshopLabelIn(language)`).
 
-Because roster entries and cloned templates are built at startup, every client needs the mod (`clients: mod`). On a save loaded
-after removing the mod, villagers get no stand-in (Kiln backs up the world before the first save); manual stations with own
-workshops get a stand-in cloned from their vanilla starter template.
+Because roster entries and cloned templates are built at startup, every client needs the mod (`clients: mod`). Cross-version
+behavior: a 1.0 server with a 33.x client still delivers recipes (the 33.x client ignores `"npcWorkshop"` and
+`"workshopNameTag"` and names the workshop after `stationItem`), while the new `"workshop:<guid>"` / `"workshopLabel"`
+boot-pack syntax and `CraftingInteraction` template rewrite require a 1.0 client (mods supporting 33.x clients can keep
+the explicit `"0x<id>"` `roster.workshop` + template-edit form). A 33.x server with a 1.0 client keeps working unchanged:
+legacy `"0x…"` `roster.workshop` entries load as before and `KnowledgeNpc.WorkshopLabel` returns `null` when absent. On a
+save loaded after removing the mod, villagers get no stand-in (Kiln backs up the world before the first save); manual
+stations with own workshops get a stand-in cloned from their vanilla starter template.
 
 ### Recruiting and beds
 
