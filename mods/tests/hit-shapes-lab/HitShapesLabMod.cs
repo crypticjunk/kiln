@@ -526,14 +526,18 @@ public sealed class HitShapesLabMod : Mod
                 CreatureHitShapes.SetEnabled(dummy, "head", false);
                 CreatureHitShapes.SetEnabled(dummy, "shell", true);
                 await Steps(12);
-                var savedPlayerPos = LivePos(player, pPos);
-                var dMelee = LivePos(dummy, dummyGround);
+                // Once it is ready the game puts the bot back where it joined and lets it fall to the ground there, whatever
+                // moved it before: the dummy goes to the bot, not the bot to the dummy. The plain dummy, which walks up to
+                // the bot, would catch the swings.
+                _ = await Combat.Kill(plain, player);
+                await Steps(20);
+                for (var i = 0; i < 200 && LivePos(player, pPos).Y > pPos.Y - 0.5; i++) await Steps(1);
+                var standPos = await WaitSettledAsync(player, pPos);
                 var (fx, fz) = ForwardXZ(player);
-                var standPos = new WorldPosition(dMelee.X - fx * 0.95, dMelee.Y, dMelee.Z - fz * 0.95);
-                _ = await Teleport.To(player, standPos);
+                var dMelee = new WorldPosition(standPos.X + fx * 0.95, standPos.Y, standPos.Z + fz * 0.95);
+                _ = await Teleport.To(dummy, dMelee);
                 await Context.Scheduler.NextTick();
                 await Steps(8);
-                for (var i = 0; i < 600 && !PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay); i++) await Steps(1);
                 var pAfterTp = LivePos(player, standPos);
                 var dAfterTp = LivePos(dummy, dMelee);
                 var shellPosNow = LivePos(shellParts[0].PartEntity, dAfterTp);
@@ -562,8 +566,6 @@ public sealed class HitShapesLabMod : Mod
                       meleeHurts[0].HitShapeName == "shell" && MathF.Abs(meleeHurts[0].HitShapeDamageFactor - 0.25f) < 0.01f &&
                       meleeDmg[0].HitShapeName == "shell" && meleeDmg[0].Amount > 0,
                     $"melee fist swing reports shell 0.25x (played={played}, hurts={meleeHurts.Count}, dmg={meleeDmg.FirstOrDefault()?.Amount}, part={meleeHurts.FirstOrDefault()?.Part.Value}, shape={meleeHurts.FirstOrDefault()?.HitShapeName ?? "<none>"})");
-                _ = await Teleport.To(player, savedPlayerPos);
-                await Context.Scheduler.NextTick();
                 Creatures.Of(dummy).Scale = 1.5f;
                 CreatureHitShapes.SetEnabled(dummy, "head", true);
                 await Steps(8);
