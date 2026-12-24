@@ -66,6 +66,7 @@ public sealed partial class PlayerStorageStoreTests
         using (var hosted = new HostedSession())
         {
             character = hosted.Character;
+            hosted.Session.GetType().GetField("LastSent", Hidden)!.SetValue(hosted.Session, 1L);  // only a visit that sent something is kept
             typeof(CharacterSync).GetMethod("Close", Hidden)!.Invoke(null, [hosted.Session]);
             Assert.True(CharacterSync.HasLeft(character));
         }
