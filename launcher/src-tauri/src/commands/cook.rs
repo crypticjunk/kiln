@@ -11,6 +11,9 @@ use kiln_manage::Error;
 use kiln_manage::cook::{self, CookJob, CookRun};
 use kiln_manage::cook_turn::{self, Turn};
 use kiln_manage::cooktools::Locate;
+use kiln_manage::game::GameInstall;
+use kiln_manage::paths::DataDirs;
+use kiln_manage::task::Progress;
 use tauri::{AppHandle, Manager};
 
 /// The Python the Windows bundle carries (`<resources>/python/python.exe`, tools/launcher/build-windows.sh). None on
@@ -49,144 +52,149 @@ pub async fn cook_run(app: AppHandle, game_id: String, mod_id: Option<String>) -
         None => "Cooking mods".to_string(),
     };
     Ok(spawn_task(&app, "cook_run", title, move |p| {
-        cook::refuse_running(super::engines::game_running(&g)?)?;
         let dirs = dirs()?;
         // the tools: the copy this launcher carries, unpacked once under the data folder; never a checkout
         let locate = Locate::from_process(None, Some(dirs.root.join("cooktools")), python);
-        // the task's progress takes the tools' lines, and its Cancel stops the tool that runs (with what it started)
-        let p = std::cell::RefCell::new(p);
-        // Play's cook is the start's first step (launch_begin): each mod's time is its own (start_progress)
-        let play = mod_id.is_none();
-        // Keep Play's task percentage monotonic and free of multi-mod tool line flicker across joined + follow-up cooks.
-        let max_pct = std::cell::Cell::new(0.0_f32);
-        let last_report: std::cell::RefCell<Option<(u32, String)>> = std::cell::RefCell::new(None);
-        let report = |active: usize, done: usize, total: usize, failed: usize, job: &CookJob, line: Option<&str>, ended: bool| {
-            if play {
-                let key = kiln_manage::start_progress::cook_key(&job.id, &job.identity);
-                super::launch::track(&g.id, |t| {
-                    t.cook_parallel_event(super::launch::now_ms(), active, done, total, failed, &key, &job.name, line, ended)
-                });
-            }
-            let pct = (done as f32 / total.max(1) as f32).clamp(0.0, 0.999).max(max_pct.get());
-            max_pct.set(pct);
-            let text = if active > 1 || ended {
-                let shown_active = active.max(1);
-                if active > 1 {
-                    if failed > 0 {
-                        format!("Cooking {shown_active} mods ({done} of {total} done, {failed} failed)")
-                    } else {
-                        format!("Cooking {shown_active} mods ({done} of {total} done)")
-                    }
+        run(&dirs, &g, mod_id.as_deref(), &locate, p)
+    }))
+}
+
+/// [`cook_run`]'s work, without the app (tests: commands/cook_ahead.rs, with stand-in tools).
+pub(super) fn run(dirs: &DataDirs, g: &GameInstall, mod_id: Option<&str>, locate: &Locate, p: &mut dyn Progress) -> Result<serde_json::Value, Error> {
+    cook::refuse_running(super::engines::game_running(g)?)?;
+    // the task's progress takes the tools' lines, and its Cancel stops the tool that runs (with what it started)
+    let p = std::cell::RefCell::new(p);
+    // Play's cook is the start's first step (launch_begin): each mod's time is its own (start_progress)
+    let play = mod_id.is_none();
+    // Keep Play's task percentage monotonic and free of multi-mod tool line flicker across joined + follow-up cooks.
+    let max_pct = std::cell::Cell::new(0.0_f32);
+    let last_report: std::cell::RefCell<Option<(u32, String)>> = std::cell::RefCell::new(None);
+    let report = |active: usize, done: usize, total: usize, failed: usize, job: &CookJob, line: Option<&str>, ended: bool| {
+        if play {
+            let key = kiln_manage::start_progress::cook_key(&job.id, &job.identity);
+            super::launch::track(&g.id, |t| {
+                t.cook_parallel_event(super::launch::now_ms(), active, done, total, failed, &key, &job.name, line, ended)
+            });
+        }
+        let pct = (done as f32 / total.max(1) as f32).clamp(0.0, 0.999).max(max_pct.get());
+        max_pct.set(pct);
+        let text = if active > 1 || ended {
+            let shown_active = active.max(1);
+            if active > 1 {
+                if failed > 0 {
+                    format!("Cooking {shown_active} mods ({done} of {total} done, {failed} failed)")
                 } else {
-                    format!("Cooking {} ({} of {total})", job.name, (done + 1).min(total))
+                    format!("Cooking {shown_active} mods ({done} of {total} done)")
                 }
             } else {
-                match line {
-                    None => format!("Cooking {} ({} of {total})", job.name, (done + 1).min(total)),
-                    Some(l) => format!("{}: {l}", job.name),
-                }
-            };
-            let pct_key = (pct * 10_000.0).round() as u32;
-            let mut prev = last_report.borrow_mut();
-            if prev.as_ref().is_none_or(|(k, m)| *k != pct_key || m != &text) {
-                *prev = Some((pct_key, text.clone()));
-                drop(prev);
-                p.borrow_mut().report(Some(pct), &text);
+                format!("Cooking {} ({} of {total})", job.name, (done + 1).min(total))
+            }
+        } else {
+            match line {
+                None => format!("Cooking {} ({} of {total})", job.name, (done + 1).min(total)),
+                Some(l) => format!("{}: {l}", job.name),
             }
         };
-        let canceled = || p.borrow().canceled();
-        // what this cook says also reaches whoever waits for it
-        let say = |turn: &Turn, active: usize, done: usize, total: usize, failed: usize, job: &CookJob, line: Option<&str>, ended: bool| {
-            turn.said(cook_turn::Step { active, done, total, failed, job: job.clone(), line: line.map(str::to_owned), ended });
-            report(active, done, total, failed, job, line, ended);
-        };
-        let waiting = || p.borrow_mut().report(None, "Waiting for the launcher's other work");
-        // A cook of this game that runs (Play's, "Cook again") is waited for, its progress shown as this one's. "Cook
-        // again" lets a start go first, up to Steam asked: it takes the game's lock next.
-        let start_coming = || super::launch::start_coming(&g.id);
-        let who = if play { cook_turn::For::Start } else { cook_turn::For::Asked { start_coming: &start_coming } };
-        let mut turn = cook_turn::take(&g.path, who, &mut |s| match s {
-            Some(s) => report(s.active, s.done, s.total, s.failed, &s.job, s.line.as_deref(), s.ended),
-            None => waiting(),
-        }, &canceled)?;
-        // "Cook again" of the mod the cook waited for has just cooked: that is the answer
-        if let Some(id) = mod_id.as_deref()
-            && !turn.before().is_empty()
-            && let Some(m) = turn.just_cooked(id, &cook::plan(&g)?)
-        {
-            turn.finish(std::slice::from_ref(&m));
-            return to_value(CookRun { mods: vec![m], activation: None });
+        let pct_key = (pct * 10_000.0).round() as u32;
+        let mut prev = last_report.borrow_mut();
+        if prev.as_ref().is_none_or(|(k, m)| *k != pct_key || m != &text) {
+            *prev = Some((pct_key, text.clone()));
+            drop(prev);
+            p.borrow_mut().report(Some(pct), &text);
         }
-        // Play joins the background cook (and any pre-start ShroudForge pass running after the last cook): it waits
-        // for the rest of it, then cooks what that left (kiln_manage::cook_ahead). No background round starts until
-        // this task ends.
-        let ahead = play.then(|| super::cook_ahead::ahead_of(&g.id));
-        let joined = ahead.as_ref().map(|a| {
-            a.join_with_prepass(
-                &mut |i, n, job, line| {
-                    let (running, done, total, failed) = a.progress_detail();
-                    let active = running.len().max(1);
-                    let total = total.max(n).max(done).max(i + 1);
-                    say(&turn, active, done, total, failed, job, line, false);
-                },
-                &mut |ev| {
-                    // the pre-pass counts from nothing: the task's bar never goes back for it
-                    let done = (ev.total > 0).then(|| (ev.current.min(ev.total) as f32 / ev.total as f32).clamp(0.0, 0.999));
-                    let pct = done.unwrap_or(0.0).max(max_pct.get());
-                    max_pct.set(pct);
-                    let frac = (done.is_some() || pct > 0.0).then_some(pct);
-                    let text = if ev.stage == "mod" && ev.total > 0 {
-                        format!("Preparing ShroudForge mods: {} ({} of {})", ev.mod_name, ev.current, ev.total)
-                    } else {
-                        "Preparing ShroudForge mods".to_string()
-                    };
-                    p.borrow_mut().report(frac, &text);
-                },
-                &canceled,
-            )
-        });
-        if let Some(j) = &joined {
-            turn.joined(&j.cooked);
-        }
-        let before = turn.before().to_vec();
-        let waited = before.len();
-        let waited_failed = before.iter().filter(|(m, _)| !m.ok).count();
-        let run = cook_turn::past_busy(&mut || cook::cook_due_after_events(&dirs, &g, mod_id.as_deref(), &before, &locate,
-            &mut |ev| match ev {
-                cook::CookProgress::Start { total, active, done, failed, job, .. } => {
-                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, false);
-                }
-                cook::CookProgress::Line { total, active, done, failed, job, line, .. } => {
-                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
-                }
-                cook::CookProgress::End { total, active, done, failed, job, .. } => {
-                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, true);
-                }
-            }, &canceled), &mut || waiting(), &canceled);
-        if play {
-            super::launch::track(&g.id, |t| t.cook_done(super::launch::now_ms()));
-        }
-        let run: CookRun = run?;
-        turn.finish(&run.mods);
-        // Play's next step: the game data Mod.OnBoot reads, once per game build (kiln_manage::boot_snapshot; well under a
-        // second when it is there), only when an enabled mod of this start asks for the boot phase ("no mod needs the boot
-        // snapshot" otherwise: nothing runs). Never an error and never longer than its limit: without it the game starts
-        // all the same and kiln.boot says why (`bootSnapshot` in the result: shell/cook.ts says it in one line).
-        let snapshot = play.then(|| boot_snapshot_step(&g, &kiln_manage::boot_snapshot::boot_mods(&g), &locate, &p));
-        // A current OnBoot snapshot says nothing about the mods that just failed. Keep their result last.
-        let failed = run.failed().count();
-        if failed > 0 {
-            let names = run.failed().take(5).map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ");
-            p.borrow_mut().report(Some(1.0), &format!("{} cooked, {failed} failed ({names})", run.mods.len() - failed));
-        } else if !play && !run.mods.is_empty() {
-            p.borrow_mut().report(Some(1.0), &format!("{} cooked", run.mods.len()));
-        }
-        let mut v = to_value(run)?;
-        if let (Some(s), Some(o)) = (snapshot, v.as_object_mut()) {
-            o.insert("bootSnapshot".into(), to_value(s)?);
-        }
-        Ok(v)
-    }))
+    };
+    let canceled = || p.borrow().canceled();
+    // what this cook says also reaches whoever waits for it
+    let say = |turn: &Turn, active: usize, done: usize, total: usize, failed: usize, job: &CookJob, line: Option<&str>, ended: bool| {
+        turn.said(cook_turn::Step { active, done, total, failed, job: job.clone(), line: line.map(str::to_owned), ended });
+        report(active, done, total, failed, job, line, ended);
+    };
+    let waiting = || p.borrow_mut().report(None, "Waiting for the launcher's other work");
+    // A cook of this game that runs (Play's, "Cook again") is waited for, its progress shown as this one's. "Cook
+    // again" lets a start go first, up to Steam asked: it takes the game's lock next.
+    let start_coming = || super::launch::start_coming(&g.id);
+    let who = if play { cook_turn::For::Start } else { cook_turn::For::Asked { start_coming: &start_coming } };
+    let mut turn = cook_turn::take(&g.path, who, &mut |s| match s {
+        Some(s) => report(s.active, s.done, s.total, s.failed, &s.job, s.line.as_deref(), s.ended),
+        None => waiting(),
+    }, &canceled)?;
+    // "Cook again" of the mod the cook waited for has just cooked: that is the answer
+    if let Some(id) = mod_id
+        && !turn.before().is_empty()
+        && let Some(m) = turn.just_cooked(id, &cook::plan(g)?)
+    {
+        turn.finish(std::slice::from_ref(&m));
+        return to_value(CookRun { mods: vec![m], activation: None });
+    }
+    // Play joins the background cook (and any pre-start ShroudForge pass running after the last cook): it waits
+    // for the rest of it, then cooks what that left (kiln_manage::cook_ahead). No background round starts until
+    // this task ends.
+    let ahead = play.then(|| super::cook_ahead::ahead_of(&g.id));
+    let joined = ahead.as_ref().map(|a| {
+        a.join_with_prepass(
+            &mut |i, n, job, line| {
+                let (running, done, total, failed) = a.progress_detail();
+                let active = running.len().max(1);
+                let total = total.max(n).max(done).max(i + 1);
+                say(&turn, active, done, total, failed, job, line, false);
+            },
+            &mut |ev| {
+                // the pre-pass counts from nothing: the task's bar never goes back for it
+                let done = (ev.total > 0).then(|| (ev.current.min(ev.total) as f32 / ev.total as f32).clamp(0.0, 0.999));
+                let pct = done.unwrap_or(0.0).max(max_pct.get());
+                max_pct.set(pct);
+                let frac = (done.is_some() || pct > 0.0).then_some(pct);
+                let text = if ev.stage == "mod" && ev.total > 0 {
+                    format!("Preparing ShroudForge mods: {} ({} of {})", ev.mod_name, ev.current, ev.total)
+                } else {
+                    "Preparing ShroudForge mods".to_string()
+                };
+                p.borrow_mut().report(frac, &text);
+            },
+            &canceled,
+        )
+    });
+    if let Some(j) = &joined {
+        turn.joined(&j.cooked);
+    }
+    let before = turn.before().to_vec();
+    let waited = before.len();
+    let waited_failed = before.iter().filter(|(m, _)| !m.ok).count();
+    let run = cook_turn::past_busy(&mut || cook::cook_due_after_events(dirs, g, mod_id, &before, locate,
+        &mut |ev| match ev {
+            cook::CookProgress::Start { total, active, done, failed, job, .. } => {
+                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, false);
+            }
+            cook::CookProgress::Line { total, active, done, failed, job, line, .. } => {
+                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
+            }
+            cook::CookProgress::End { total, active, done, failed, job, .. } => {
+                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, true);
+            }
+        }, &canceled), &mut || waiting(), &canceled);
+    if play {
+        super::launch::track(&g.id, |t| t.cook_done(super::launch::now_ms()));
+    }
+    let run: CookRun = run?;
+    turn.finish(&run.mods);
+    // Play's next step: the game data Mod.OnBoot reads, once per game build (kiln_manage::boot_snapshot; well under a
+    // second when it is there), only when an enabled mod of this start asks for the boot phase ("no mod needs the boot
+    // snapshot" otherwise: nothing runs). Never an error and never longer than its limit: without it the game starts
+    // all the same and kiln.boot says why (`bootSnapshot` in the result: shell/cook.ts says it in one line).
+    let snapshot = play.then(|| boot_snapshot_step(g, &kiln_manage::boot_snapshot::boot_mods(g), locate, &p));
+    // A current OnBoot snapshot says nothing about the mods that just failed. Keep their result last.
+    let failed = run.failed().count();
+    if failed > 0 {
+        let names = run.failed().take(5).map(|m| m.id.as_str()).collect::<Vec<_>>().join(", ");
+        p.borrow_mut().report(Some(1.0), &format!("{} cooked, {failed} failed ({names})", run.mods.len() - failed));
+    } else if !play && !run.mods.is_empty() {
+        p.borrow_mut().report(Some(1.0), &format!("{} cooked", run.mods.len()));
+    }
+    let mut v = to_value(run)?;
+    if let (Some(s), Some(o)) = (snapshot, v.as_object_mut()) {
+        o.insert("bootSnapshot".into(), to_value(s)?);
+    }
+    Ok(v)
 }
 
 /// The boot game-data step of a start (kiln_manage::boot_snapshot): made, or found, when one of `mods` (the start's
