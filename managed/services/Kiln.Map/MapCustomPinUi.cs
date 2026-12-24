@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Overlay drawing of custom PNG map pin icons, hit-testing, MapMenu entries, and Kiln's small place/edit/remove window
 // for MapCustomPins (since 1.0, experimental KILNX002).
+using System.Globalization;
 using System.Numerics;
 
 #pragma warning disable KILNX002
@@ -12,16 +13,16 @@ internal static class MapCustomPinUi
     private const float IconSizeUnits = 24f;
 
     // The game's 8 pin colour presets (matching docs/kiln/services/markers.md "Map colours")
-    internal static readonly (string Name, uint Rgba)[] Palette =
+    internal static readonly (string Key, uint Rgba)[] Palette =
     [
-        ("White", 0xffffffffu),
-        ("Pink", 0xf2c4c4ffu),
-        ("Green", 0x99d999ffu),
-        ("Lavender", 0xc4c4f2ffu),
-        ("Gold", 0x9a732bffu),
-        ("Purple", 0x9966ccffu),
-        ("Teal", 0x66ccccffu),
-        ("Grey", 0x666666ffu),
+        ("white", 0xffffffffu),
+        ("pink", 0xf2c4c4ffu),
+        ("green", 0x99d999ffu),
+        ("lavender", 0xc4c4f2ffu),
+        ("gold", 0x9a732bffu),
+        ("purple", 0x9966ccffu),
+        ("teal", 0x66ccccffu),
+        ("grey", 0x666666ffu),
     ];
 
     private sealed class EditorState
@@ -75,11 +76,13 @@ internal static class MapCustomPinUi
         var hit = HitTest(click.View, click.Pixel);
         if (hit is not null)
         {
-            var editEntry = new MapMenuEntry($"Edit pin ({hit.DisplayName})", _ => MapCustomPins.OpenEditWindow(hit.Id));
-            var removeEntry = new MapMenuEntry($"Remove pin ({hit.DisplayName})", _ => MapCustomPins.Remove(hit.Id));
+            var editEntry = new MapMenuEntry(KilnText.T("map_pins.edit_menu", ("name", hit.DisplayName)),
+                _ => MapCustomPins.OpenEditWindow(hit.Id));
+            var removeEntry = new MapMenuEntry(KilnText.T("map_pins.remove_menu", ("name", hit.DisplayName)),
+                _ => MapCustomPins.Remove(hit.Id));
             return
             [
-                new MapMenuItem("Custom pins", false, null, null, null, "", [], IsHeading: true),
+                new MapMenuItem(KilnText.T("map_pins.heading"), false, null, null, null, "", [], IsHeading: true),
                 new MapMenuItem(editEntry.Label, true, null, editEntry, null, MapCustomPins.MarkerNamespace, []),
                 new MapMenuItem(removeEntry.Label, true, null, removeEntry, null, MapCustomPins.MarkerNamespace, []),
             ];
@@ -93,11 +96,12 @@ internal static class MapCustomPinUi
             var entry = new MapMenuEntry(kind.DisplayName, c => MapCustomPins.OpenCreateWindow(kind, c.Position));
             children.Add(new MapMenuItem(kind.DisplayName, true, null, entry, null, kind.ModId, []));
         }
-        var parent = new MapMenuEntry("Place custom pin");
+        var placeLabel = KilnText.T("map_pins.place_menu");
+        var parent = new MapMenuEntry(placeLabel);
         return
         [
-            new MapMenuItem("Custom pins", false, null, null, null, "", [], IsHeading: true),
-            new MapMenuItem("Place custom pin", true, null, parent, null, MapCustomPins.MarkerNamespace, children),
+            new MapMenuItem(KilnText.T("map_pins.heading"), false, null, null, null, "", [], IsHeading: true),
+            new MapMenuItem(placeLabel, true, null, parent, null, MapCustomPins.MarkerNamespace, children),
         ];
     }
 
@@ -145,7 +149,8 @@ internal static class MapCustomPinUi
         using var kiln = MapRuntime.AsKiln();
         using var noModFlow = ModAttribution.WithoutModFlow();
 #pragma warning disable KILNX033 // Kiln's own overlay window over the map
-        var w = Ui.Window(st.IsEdit ? "Edit Custom Pin###kiln-custom-pin" : "Place Custom Pin###kiln-custom-pin",
+        var title = st.IsEdit ? KilnText.T("map_pins.title_edit") : KilnText.T("map_pins.title_place");
+        var w = Ui.Window(title + "###kiln-custom-pin",
             ui => DrawEditor(ui, st), new UiWindowOptions
             {
                 TitleBar = true,
@@ -240,7 +245,7 @@ internal static class MapCustomPinUi
             var label = string.IsNullOrWhiteSpace(hovered.Note)
                 ? hovered.KindDisplayName
                 : $"{hovered.KindDisplayName}: {hovered.Note}";
-            if (!kindLoaded) label += " (mod not loaded)";
+            if (!kindLoaded) label += " " + KilnText.T("map_pins.mod_missing_short");
             frame.Draw.Text(tipAt.X + 14 * frame.Scale, tipAt.Y - 12 * frame.Scale, label, Color.White, 15 * frame.Scale);
         }
     }
@@ -275,29 +280,32 @@ internal static class MapCustomPinUi
             ui.SameLine();
         }
         ui.Text(st.KindDisplayName);
-        if (!st.ModLoaded) ui.TextDisabled("(mod not loaded — fallback icon active)");
-        ui.TextDisabled($"Position: {st.Position.X:F0}, {st.Position.Z:F0}");
+        if (!st.ModLoaded) ui.TextDisabled(KilnText.T("map_pins.mod_missing"));
+        ui.TextDisabled(KilnText.T("map_pins.position",
+            ("x", st.Position.X.ToString("F0", CultureInfo.InvariantCulture)),
+            ("z", st.Position.Z.ToString("F0", CultureInfo.InvariantCulture))));
         ui.Separator();
 
         var note = st.Note;
-        if (ui.InputText("Note##kiln-pin-note", ref note, MapCustomPins.MaxNoteBytes)) st.Note = note;
+        if (ui.InputText(KilnText.T("map_pins.note") + "##kiln-pin-note", ref note, MapCustomPins.MaxNoteBytes)) st.Note = note;
 
-        ui.Text("Colour:");
+        ui.Text(KilnText.T("map_pins.colour"));
         for (var i = 0; i < Palette.Length; i++)
         {
             if (i > 0 && i != 4) ui.SameLine();
-            var (name, rgba) = Palette[i];
+            var (key, rgba) = Palette[i];
+            var name = KilnText.T("map_pins.color." + key);
             var selected = st.Rgba == rgba;
             if (ui.Button((selected ? $"[{name}]" : name) + $"##kiln-pin-c{i}")) st.Rgba = rgba;
         }
 
         var compass = st.ShowOnCompass;
-        if (ui.Checkbox("Show on compass##kiln-pin-compass", ref compass)) st.ShowOnCompass = compass;
+        if (ui.Checkbox(KilnText.T("map_pins.compass") + "##kiln-pin-compass", ref compass)) st.ShowOnCompass = compass;
         var world = st.ShowInWorld;
-        if (ui.Checkbox("Show in world##kiln-pin-world", ref world)) st.ShowInWorld = world;
+        if (ui.Checkbox(KilnText.T("map_pins.world") + "##kiln-pin-world", ref world)) st.ShowInWorld = world;
 
         ui.Separator();
-        if (ui.Button("Save##kiln-pin-save"))
+        if (ui.Button(KilnText.T("map_pins.save") + "##kiln-pin-save"))
         {
             st.Closing = true;
             var snap = (st.IsEdit, st.PinId, st.Kind, st.Position, st.Note, st.Rgba, st.ShowOnCompass, st.ShowInWorld);
@@ -314,7 +322,7 @@ internal static class MapCustomPinUi
         if (st.IsEdit && st.PinId is { } removeId)
         {
             ui.SameLine();
-            if (ui.Button("Remove##kiln-pin-remove"))
+            if (ui.Button(KilnText.T("map_pins.remove") + "##kiln-pin-remove"))
             {
                 st.Closing = true;
                 MapRuntime.Transport.PostClient(() =>
@@ -326,7 +334,7 @@ internal static class MapCustomPinUi
             }
         }
         ui.SameLine();
-        if (ui.Button("Cancel##kiln-pin-cancel"))
+        if (ui.Button(KilnText.T("map_pins.cancel") + "##kiln-pin-cancel"))
         {
             st.Closing = true;
             MapRuntime.Transport.PostClient(CloseWindow);
