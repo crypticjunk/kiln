@@ -5810,7 +5810,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerSpecEx, bar) == 108);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerSpecEx, image) == 112);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerSpecEx, shape) == 120);
-    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerSpecEx, reserved) == 124);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerSpecEx, scale) == 124);
     assert!(core::mem::size_of::<crate::services::kiln_markers::KilnMarkerResult>() == 280);
     assert!(core::mem::align_of::<crate::services::kiln_markers::KilnMarkerResult>() == 4);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerResult, size) == 0);
@@ -5903,12 +5903,20 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, bar) == 108);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, image) == 112);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, shape) == 120);
-    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, reserved) == 124);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, scale) == 124);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, ns) == 128);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, key) == 193);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, text) == 258);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerRecord, pad) == 387);
-    assert!(core::mem::size_of::<crate::services::kiln_markers::KilnMarkersApi>() == 184);
+    assert!(core::mem::size_of::<crate::services::kiln_markers::KilnMarkerCompassLimit>() == 24);
+    assert!(core::mem::align_of::<crate::services::kiln_markers::KilnMarkerCompassLimit>() == 4);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, size) == 0);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, flags) == 4);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, max_count) == 8);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, max_distance) == 12);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, keep_priority_at_least) == 16);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerCompassLimit, reserved) == 20);
+    assert!(core::mem::size_of::<crate::services::kiln_markers::KilnMarkersApi>() == 216);
     assert!(core::mem::align_of::<crate::services::kiln_markers::KilnMarkersApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, header) == 0);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, bind_owner) == 8);
@@ -5933,6 +5941,10 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, get_local) == 160);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, list_client) == 168);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, list_sent) == 176);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, set_compass_scale) == 184);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, get_compass_scale) == 192);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, set_compass_limit) == 200);
+    assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkersApi, get_compass_limit) == 208);
     assert!(core::mem::size_of::<crate::services::kiln_markers::KilnMarkerPeer>() == 48);
     assert!(core::mem::align_of::<crate::services::kiln_markers::KilnMarkerPeer>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_markers::KilnMarkerPeer, size) == 0);
@@ -6982,7 +6994,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, path) == 40);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, enabled) == 56);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, reserved) == 60);
-    assert!(core::mem::size_of::<crate::services::kiln_profile::KilnProfileApi>() == 88);
+    assert!(core::mem::size_of::<crate::services::kiln_profile::KilnProfileApi>() == 96);
     assert!(core::mem::align_of::<crate::services::kiln_profile::KilnProfileApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, header) == 0);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, mode) == 8);
@@ -6995,6 +7007,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, config_dir) == 64);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, data_dir) == 72);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, json) == 80);
+    assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, known_mods) == 88);
     assert!(core::mem::size_of::<crate::services::kiln_progress::KilnProgressApi>() == 48);
     assert!(core::mem::align_of::<crate::services::kiln_progress::KilnProgressApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_progress::KilnProgressApi, header) == 0);
@@ -10195,7 +10208,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeHudLayout, original) == 40);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeHudLayout, applied_scale) == 56);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeHudLayout, base_scale) == 60);
-    assert!(core::mem::size_of::<crate::services::kiln_ui_chrome::KilnUiChromeApi>() == 80);
+    assert!(core::mem::size_of::<crate::services::kiln_ui_chrome::KilnUiChromeApi>() == 88);
     assert!(core::mem::align_of::<crate::services::kiln_ui_chrome::KilnUiChromeApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, header) == 0);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, begin) == 8);
@@ -10207,6 +10220,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, push_classic) == 56);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, toasts_avoiding) == 64);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, hud_layout) == 72);
+    assert!(core::mem::offset_of!(crate::services::kiln_ui_chrome::KilnUiChromeApi, hud_layout_avoiding) == 80);
     assert!(core::mem::size_of::<crate::services::kiln_ui_confirm::KilnUiConfirmStatus>() == 208);
     assert!(core::mem::align_of::<crate::services::kiln_ui_confirm::KilnUiConfirmStatus>() == 4);
     assert!(core::mem::offset_of!(crate::services::kiln_ui_confirm::KilnUiConfirmStatus, size) == 0);

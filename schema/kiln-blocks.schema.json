@@ -1885,7 +1885,12 @@
       "properties": {
         "like": {
           "enum": ["workbench", "carpenter", "kitchen", "forge", "oven", "alchemy", "drying-rack", "charcoal-kiln", "kiln", "smelter", "fireplace", "grinder", "tannery", "table-saw", "loom"],
-          "description": "Default: the station's kind. With tabs: the menu whose tabs lend theirs their icons."
+          "description": "Default: the station's kind (or, on a villager, workshop or the body's workshop). With tabs: the menu whose tabs lend theirs their icons. Not together with workshop."
+        },
+        "workshop": {
+          "type": "string",
+          "pattern": "^0[xX][0-9a-fA-F]{1,8}$",
+          "description": "A game workshop's 0x id (including NPC workshops such as Fisher 0xc4acc104) whose menu tabs and icons this workshop borrows. Not together with like. Since 1.0."
         },
         "tabs": {
           "type": "array",
@@ -2669,7 +2674,12 @@
             "unlockedBy": { "type": "string" },
             "summonTool": { "type": "string" },
             "description": { "type": "string" },
-            "roamingRange": { "type": "number", "description": "Metres.", "minimum": 0, "maximum": 200 }
+            "roamingRange": { "type": "number", "description": "Metres.", "minimum": 0, "maximum": 200 },
+            "ownWorkshop": { "type": "boolean", "description": "Gives this villager a crafting workshop of its own: its own workshop id and menu (only its recipes), roster entry, and CraftingInteraction. Not together with workshop. Since 1.0." },
+            "workshop": { "type": "string", "pattern": "^0[xX][0-9a-fA-F]{1,8}$", "description": "An existing game workshop's 0x id to share instead of the body's default workshop. Not together with ownWorkshop true. Since 1.0." },
+            "profession": { "$ref": "#/$defs/uiText", "description": "Localized profession / workshop label shown in the crafting menu, Survivors list, Summoning Staff tooltip, and craftsman requirement text. Since 1.0." },
+            "menu": { "anyOf": [ { "$ref": "#/$defs/ref" }, { "$ref": "#/$defs/menu" } ], "description": "Crafting menu for a villager with ownWorkshop: borrowed from a game workshop (like or workshop; default: body's workshop) or custom tabs. Since 1.0." },
+            "previewModel": { "type": "string", "minLength": 1, "description": "Placement preview model shown under the cursor while placing this villager (equipment.cursorModel): \"item:<name>\", \"item:<name>.<field>\", a model GUID, or a .glb/.gltf file in the mod's folder. Since 1.0." }
           }
         },
         "place": {
