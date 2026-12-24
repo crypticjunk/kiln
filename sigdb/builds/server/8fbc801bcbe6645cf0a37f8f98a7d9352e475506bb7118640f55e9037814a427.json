@@ -44,9 +44,9 @@
     }
   },
   "declared": {
-    "symbols": 1412,
-    "constants": 1501,
-    "features": 338
+    "symbols": 1416,
+    "constants": 1507,
+    "features": 339
   },
   "features": {
     "abilities.attributes": true,
@@ -128,6 +128,7 @@
     "creatures.arsenals": true,
     "creatures.attacks": true,
     "creatures.commands": true,
+    "creatures.hit_shapes": true,
     "creatures.ready": true,
     "creatures.reflection": true,
     "creatures.rules": true,
@@ -411,6 +412,7 @@
     "abilities/SpecialAbilityUpdate": "0x5b270",
     "abilities/TriggerSequence": "0x37850",
     "altar/WorkshopCheck": "0x8bedb",
+    "anim/ExportJoints": "0x763ab0",
     "assets/AsyncIoCreate": "0x5afa20",
     "assets/ContentSubmit": "0x836d50",
     "assets/KfcContentMap": "0xa75a30",
@@ -1286,6 +1288,12 @@
     "altar/recipe.workshop": "0x24",
     "altar/workshop.altar": "0xb326e042",
     "altar/workshop.flame": "0x6f7d5d2f",
+    "anim/instance.pose": "0x5e0",
+    "anim/instance.slots": "0x640",
+    "anim/instance.stride": "0xfd0",
+    "anim/pose.joint_count": "0x38",
+    "anim/sys.generations": "0x50",
+    "anim/sys.instances": "0x38",
     "assets/svc.by_key": "0x7d8",
     "assets/svc.by_type": "0x7d0",
     "assets/svc.data": "0x7e8",
@@ -4425,6 +4433,28 @@
       },
       "features": {
         "gameplay.grapple_pull_check": "static"
+      }
+    },
+    "hit-shapes": {
+      "level": "static",
+      "date": "2026-12-24",
+      "evidence": "resolved offline (tools/sigport/build_record.py)",
+      "symbols": {
+        "@anim/ExportJoints.poseLayout": "static",
+        "@anim/GraphEval.exportSlots": "static",
+        "@anim/LookupSlots": "static",
+        "anim/ExportJoints": "static"
+      },
+      "constants": {
+        "anim/instance.pose": "static",
+        "anim/instance.slots": "static",
+        "anim/instance.stride": "static",
+        "anim/pose.joint_count": "static",
+        "anim/sys.generations": "static",
+        "anim/sys.instances": "static"
+      },
+      "features": {
+        "creatures.hit_shapes": "static"
       }
     },
     "hooks": {
