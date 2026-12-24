@@ -1414,6 +1414,8 @@ fn execute_swap_locked(
         ));
     }
     check_no_conflicting_install(dirs, install, saves, *to != SaveOwner::Shared)?;
+    // what a switch cut short before its journal left: copies of a set, the live files were not touched yet
+    cleanup_swap_temps(install, saves, true);
 
     let from_stash = stash_dir(dirs, &install.id, from);
     let to_stash = stash_dir(dirs, &install.id, to);
@@ -1447,7 +1449,9 @@ fn execute_swap_locked(
         ));
     }
 
-    // Phase 3: Write durable swap journal (from & to stashes + backup are all complete and verified on disk).
+    // Phase 3: The durable swap journal (from & to stashes + backup are all complete and verified on disk), written once
+    // the incoming files are staged and right before the first live file changes. A cut during the staging, which takes
+    // as long as the worlds are big, leaves nothing to recover: whoever plays on then keeps what they play.
     let mut journal = SwapJournal {
         format: 1,
         game_id: install.id.clone(),
@@ -1459,7 +1463,15 @@ fn execute_swap_locked(
         phase: SwapPhase::Swapping,
         started: rfc3339(SystemTime::now()),
     };
-    write_journal(dirs, &journal)?;
+    let first_change = || {
+        if running()? {
+            return Err(Error::new(
+                ErrorCode::GameRunning,
+                "Enshrouded started during profile save preparation; active saves were not changed.",
+            ));
+        }
+        write_journal(dirs, &journal)
+    };
 
     // Phase 4: Atomically apply incoming save set to live save folders.
     let mut rollback_failed = false;
@@ -1470,7 +1482,7 @@ fn execute_swap_locked(
         to_manifest.as_ref(),
         from_worlds_opt.as_ref(),
         &mut rollback_failed,
-        &|| Ok(()),
+        &first_change,
     );
     if let Err(e) = apply_res {
         #[cfg(test)]
@@ -2785,5 +2797,43 @@ mod tests {
             .find(|b| b.note.as_deref() == Some(PLAYED_NOTE))
             .unwrap_or_else(|| panic!("{said}"));
         assert!(said.contains(&format!("are in backup {}", played.id)), "{said}");
+    }
+
+    #[test]
+    fn a_power_cut_before_the_first_live_change_leaves_nothing_to_undo() {
+        let (env, own) = two_worlds("staged-cut");
+        cut_after(RestoreStep::SwapStaged);
+        assert!(is_power_cut(&switch(&env, &own).unwrap_err()));
+        // the player starts the game without Kiln and plays on in their own world: it was never switched
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        assert_eq!(recover(&env).unwrap(), None);
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
+        // the next switch clears the half-made copies and takes the hours played along
+        switch(&env, &own).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+        let left: Vec<_> = std::fs::read_dir(&env.remote)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".kiln-tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        switch(&env, &SaveOwner::Shared).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
+    }
+
+    #[test]
+    fn a_game_started_while_the_switch_was_staged_keeps_its_files() {
+        let (env, own) = two_worlds("started-meanwhile");
+        // asked at the start, after the set was stashed, and right before the first live file changes
+        let asked = Cell::new(0);
+        let running = || {
+            asked.set(asked.get() + 1);
+            Ok(asked.get() > 2)
+        };
+        let refused = sync_for_owner_in(&env.dirs, &env.install, &env.saves, &own, &running).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::GameRunning, "{refused:?}");
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert!(!journal_path(&env.dirs, &env.install.id).is_file());
     }
 }
