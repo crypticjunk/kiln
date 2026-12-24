@@ -261,7 +261,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         Assert.True(_moves.Submit(other, 1, 1, static () => true));
         if (hosting) _moves.Tick(3, 20);
         // A mod's rule may put on something else than the picked item. That is an answer as well.
-        var settled = other with { Seq = 3, Slots = [other.Slots[0], _sheet.Slots[0] with { Item = new(9), Count = 1, Level = 1 }] };
+        var settled = other with { Seq = 3, Slots = [other.Slots[0], new("fixture:slot", "Private label", "Group", new(3), new(9), 1, 1)] };
         PlayerStorageMirror.ReceiveSheet(settled);
         Assert.Equal((true, ""), _moves.Status(settled));
         Assert.True(_moves.Submit(settled, 1, -1, static () => true));
