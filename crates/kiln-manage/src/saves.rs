@@ -646,13 +646,20 @@ fn prune(dirs: &DataDirs, install: &GameInstall, protect: Option<&str>) -> Resul
 /// made before the game saved the damage. An earlier run's first copy ages out like any other then, so a server that
 /// went without mods again after a game update keeps the copy from before that update's damage.
 pub(super) fn prune_in(store: &Store<'_>, protect: Option<&str>) -> Result<()> {
+    match protect {
+        Some(id) => prune_in_protect(store, &[id]),
+        None => prune_in_protect(store, &[]),
+    }
+}
+
+fn prune_in_protect(store: &Store<'_>, protect: &[&str]) -> Result<()> {
     let auto: Vec<(PathBuf, BackupManifest)> = backups_in(store).into_iter()
         .filter(|(dir, m)| m.backup.reason != BackupReason::Manual && !store.game_roots.iter().any(|r| dir.parent() == Some(r.as_path())))
         .collect();
     let since = store.pin_since.as_deref().unwrap_or("");
     let recovery = auto.iter().rev().find(|(_, m)| m.backup.without_mods.is_some() && m.backup.created.as_str() >= since)
         .map(|(_, m)| m.backup.id.clone());
-    let protected = |m: &BackupManifest| Some(m.backup.id.as_str()) == protect || recovery.as_deref() == Some(m.backup.id.as_str());
+    let protected = |m: &BackupManifest| protect.contains(&m.backup.id.as_str()) || recovery.as_deref() == Some(m.backup.id.as_str());
     let mut kept = auto.iter().filter(|(_, m)| protected(m)).count();
     for (dir, m) in auto {
         if protected(&m) { continue; }
@@ -924,15 +931,36 @@ pub(super) fn backup_lock(dirs: &DataDirs, install: &GameInstall) -> Result<crat
 /// `restore` from explicit save folders (the running check stays). Only manifest entries are replaced: older backups
 /// without Kiln world records leave those records untouched. Absolute manifest origins never select a destination.
 pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], backup_id: &str) -> Result<()> {
+    restore_to_checked(dirs, install, saves, backup_id, &|| Ok(crate::proc::find_game(install)?.is_some()))
+}
+
+pub(super) fn restore_to_checked(
+    dirs: &DataDirs,
+    install: &GameInstall,
+    saves: &[SaveDir],
+    backup_id: &str,
+    running: &dyn Fn() -> Result<bool>,
+) -> Result<()> {
     let _lock = backup_lock(dirs, install)?;
-    if let Ok(Some(p)) = crate::proc::find_game(install) {
-        return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves").with_detail(serde_json::json!({"pid": p.pid})));
+    if running()? {
+        let err = Error::new(ErrorCode::GameRunning, "quit the game before restoring saves");
+        return Err(match crate::proc::find_game(install) {
+            Ok(Some(p)) => err.with_detail(serde_json::json!({"pid": p.pid})),
+            _ => err,
+        });
     }
     let _core = new_build_lock(&install.path)?;
     // A profile switch that was cut short is settled first: the next start would put its saves over the restored ones.
-    // One that cannot be settled does not keep the player from restoring a backup.
+    // Propagate running-game/busy errors; an unrecoverable switch does not keep the player from restoring a backup.
     if install.kind == GameKind::Client {
-        let _ = profile_saves::recover_pending_locked(dirs, install, saves, &|| Ok(false));
+        if let Err(e) = profile_saves::recover_pending_locked_protect(dirs, install, saves, running, Some(backup_id))
+            && matches!(e.code, ErrorCode::GameRunning | ErrorCode::Busy)
+        {
+            return Err(e);
+        }
+        if running()? {
+            return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves"));
+        }
     }
     restore_in(&client_store(dirs, install, active_profile(dirs, install)), saves, backup_id).map(|_| ())
 }
@@ -941,6 +969,12 @@ pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], bac
 /// every path and file first, backs up what it replaces (reason restore, kept in the same set), then replaces the files
 /// all together or not at all ([`restore_files`]). Returns that pre-restore backup.
 fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<SaveBackup> {
+    restore_in_protect(store, saves, backup_id, None)
+}
+
+/// [`restore_in`], also keeping `also_protect` from the pruning: a backup the caller is about to restore itself.
+pub(super) fn restore_in_protect(store: &Store<'_>, saves: &[SaveDir], backup_id: &str, also_protect: Option<&str>)
+    -> Result<SaveBackup> {
     let (dir, m) = find_in(store, backup_id)?;
     let mut plan = Vec::new();
     let mut targets = std::collections::BTreeSet::new();
@@ -973,7 +1007,10 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<S
     let before = backup_into(store, &before_dirs, BackupReason::Restore, Some(&format!("before restoring {backup_id}")), None, None)?;
     restore_files(&plan).map_err(|e| Error::new(e.code, format!("{}; pre-restore backup: {}", e.message, before.id)))?;
     // The restore has committed. A pruning failure must not report that restoring the files failed.
-    let _ = prune_in(store, Some(&before.id));
+    // The chosen backup is not pruned either: the player may want it again.
+    let mut protect = vec![before.id.as_str(), backup_id];
+    protect.extend(also_protect);
+    let _ = prune_in_protect(store, &protect);
     Ok(before)
 }
 
