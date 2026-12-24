@@ -1119,3 +1119,81 @@ fn a_restore_that_cannot_be_taken_back_refuses_the_start() {
     std::fs::remove_file(s.dir.join(".kiln-restore.json.bad")).unwrap();
     assert_eq!(s.everything(), today);
 }
+
+impl Server {
+    /// The server's exe runs without Kiln until `hours` from now and saves.
+    fn played(&self, hours: u64) {
+        self.put(SAVE, b"played since");
+        self.put(WORLD, b"records of what was played since");
+        std::fs::File::options().write(true).open(self.dir.join(SAVE)).unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
+    }
+}
+
+/// After the cut a host starts the server's exe without Kiln and weeks are played, whatever world was there by then. The
+/// next start through Kiln swaps none of it for the older world: it says where that one is, and one restore brings it back.
+#[test]
+fn a_world_played_on_after_a_cut_restore_stays() {
+    for cross_disk in [false, true] {
+        let mut offered = 0;
+        for at in 1.. {
+            let s = Server::new();
+            let name = s.backup();
+            s.play_on();
+            CROSS_DISK.set(cross_disk);
+            if !cut(at, || s.restore(&name).0.unwrap()) {
+                break;
+            }
+            s.played(14 * 24);
+            let said = s.start().unwrap().unwrap_or_else(|| panic!("step {at}: nothing was said"));
+            let step = format!("step {at}, across disks: {cross_disk}: {said}");
+            assert!(said.contains(&name) && said.contains("cut short"), "{step}");
+            assert_eq!(s.get(SAVE), b"played since", "{step}");
+            assert_eq!(s.get(WORLD), b"records of what was played since", "{step}");
+            // settled once, and nothing half-copied is left
+            assert!(!s.start().unwrap().unwrap_or_default().contains("cut short"), "{step}");
+            s.assert_no_staging();
+            assert!(!s.everything().keys().any(|p| p.to_string_lossy().ends_with(PARTIAL)), "{step}");
+            let Some(old) = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()) else { continue };
+            offered += 1;
+            assert!(said.contains(&old) && said.contains("Backups page"), "{step}");
+            s.restore(&old).0.unwrap();
+            assert_eq!(s.get(SAVE), b"world of today", "{step}");
+            assert_eq!(s.get(WORLD), b"records of today", "{step}");
+            assert!(s.put_aside().contains(&b"played since".to_vec()), "{step}");
+        }
+        assert!(offered > 2, "{offered}, across disks: {cross_disk}");
+    }
+}
+
+/// Weeks later the folder of what was put aside may be gone. The world that is played starts all the same.
+#[test]
+fn a_played_world_starts_although_what_was_put_aside_is_gone() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    s.put(SPAWNED, b"spawned today");
+    assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+        s.start().unwrap();
+        false
+    })));
+    for k in s.kept() {
+        std::fs::remove_dir_all(k).unwrap();
+    }
+    s.played(14 * 24);
+    let said = s.start().unwrap().unwrap();
+    assert!(said.contains("is not there now"), "{said}");
+    assert_eq!(s.get(SAVE), b"played since");
+}
+
+/// A copy across disks made now of an old file must not look like something the game saved now.
+#[test]
+fn a_copy_to_another_disk_is_as_old_as_the_file() {
+    let s = Server::new();
+    let old = std::time::SystemTime::now() - Duration::from_secs(9 * 3600);
+    std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(old).unwrap();
+    CROSS_DISK.set(true);
+    move_entry(&s.dir.join("savegame"), &s.dir.join("moved")).map_err(|(e, _)| e).unwrap();
+    let moved = s.dir.join("moved/3ad85aea").metadata().unwrap().modified().unwrap();
+    assert_eq!(crate::util::unix(moved), crate::util::unix(old));
+}
