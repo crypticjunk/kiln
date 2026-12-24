@@ -1457,12 +1457,12 @@ pub(super) fn preserve_original(target: &Path, backup: &Path) -> Result<()> {
 }
 
 /// Removes leftover `.kiln-restore-*.kiln-tmp` staging files in `dir` after a committed restore (never touches
-/// `<name>.before-restore-*` set-aside files).
+/// `<name>.before-restore-*` set-aside files or `.original.kiln-tmp` files a 33.30 power cut left).
 fn cleanup_restore_temps(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".kiln-restore-") && name.ends_with(".kiln-tmp") {
+        if name.starts_with(".kiln-restore-") && name.ends_with(".kiln-tmp") && !name.ends_with(".original.kiln-tmp") {
             let p = e.path();
             if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
                 #[cfg(windows)]
@@ -1643,6 +1643,8 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             f.installed = true;
             if let Some(p) = f.target.parent() { touched_parents.insert(p.to_path_buf()); }
             #[cfg(test)]
+            tests::check_fault(tests::RestoreStep::EntryInstalled(entry_step))?;
+            #[cfg(test)]
             {
                 entry_step += 1;
             }
@@ -1699,7 +1701,10 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
         // Reverse Phase 2: restore regular entries atomically without ever removing the live file first.
         for f in files.iter_mut().rev().filter(|f| !f.keep_aside) {
             let undo = if f.installed && f.moved {
-                match crate::util::rename_replace_new(&f.original, &f.target) {
+                let res = crate::util::rename_replace_new(&f.original, &f.target).map_err(|e| e.message);
+                #[cfg(test)]
+                let res = if tests::ROLLBACK_FAILS.with(|x| x.get()) { Err("held".to_string()) } else { res };
+                match res {
                     Ok(()) => {
                         #[cfg(windows)]
                         if f.was_readonly {
@@ -1709,7 +1714,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
                     }
                     Err(e) => {
                         f.original_needed_for_recovery = true;
-                        Err(e.message)
+                        Err(e)
                     }
                 }
             } else if f.installed {
@@ -1736,13 +1741,14 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             let _ = crate::durable::flush_dir(p);
         }
     }
+    let flushed = touched_parents.iter().fold(true, |ok, p| (!p.is_dir() || crate::durable::flush_dir(p).is_ok()) && ok);
     for f in &files {
         #[cfg(windows)]
         let _ = crate::util::make_writable(&f.staged);
         let _ = std::fs::remove_file(&f.staged);
-        // Remove temporary `.original.kiln-tmp` for regular entries unless rollback failed to put it back;
-        // NEVER delete `keep_aside` (`*.before-restore-*`) copies.
-        if !f.keep_aside && !f.original_needed_for_recovery {
+        // Remove temporary `.original.kiln-tmp` for regular entries unless rollback failed to put it back
+        // or the folder could not be flushed; NEVER delete `keep_aside` (`*.before-restore-*`) copies.
+        if !f.keep_aside && !f.original_needed_for_recovery && flushed {
             #[cfg(windows)]
             let _ = crate::util::make_writable(&f.original);
             let _ = std::fs::remove_file(&f.original);
@@ -2971,9 +2977,11 @@ mod tests {
         BackupPublish,
         StageWrite(usize),
         StageFlush(usize),
+        SwapStaged,
         AsideMove(usize),
         EntryMoveOrig(usize),
         EntryInstall(usize),
+        EntryInstalled(usize),
         WorldFileInstall(usize),
     }
 
@@ -2981,6 +2989,7 @@ mod tests {
 
     thread_local! {
         pub(super) static RESTORE_FAIL_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+        pub(super) static ROLLBACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static RESTORE_FAULT: std::cell::Cell<Option<(RestoreStep, RestoreFaultKind)>> = const { std::cell::Cell::new(None) };
         static RESTORE_HOOK: std::cell::RefCell<Option<(RestoreStep, Box<dyn FnOnce() -> Result<()>>)>> =
             const { std::cell::RefCell::new(None) };
@@ -3044,6 +3053,42 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"current bytes");
         assert!(!root.join("new").exists(), "new files and their newly created folders must be rolled back");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "no staging or rollback files left");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_power_cut_at_any_step_of_a_restore_leaves_every_file_under_its_name() {
+        let root = std::env::temp_dir().join(format!("kiln-saves-restore-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        for step in (0..3).flat_map(|i| [RestoreStep::EntryInstall(i), RestoreStep::EntryInstalled(i)]) {
+            let dir = root.join(format!("{step:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (world, info, new) = (dir.join("world0.ksd"), dir.join("world0_info"), dir.join("world1.ksd"));
+            std::fs::write(&world, b"current world").unwrap();
+            std::fs::write(&info, b"current info").unwrap();
+            // what a power cut in 33.30's restore left: the only copy beside its missing file
+            std::fs::write(dir.join(".kiln-restore-0-9.original.kiln-tmp"), b"only copy").unwrap();
+            let plan: Vec<_> = [&world, &info, &new].into_iter()
+                .map(|p| (src.clone(), p.clone(), hash::sha256_hex(b"restored"), 8)).collect();
+            set_restore_fault(step, RestoreFaultKind::PowerCut);
+            assert!(is_power_cut(&restore_files(&plan).unwrap_err()), "{step:?}");
+            clear_restore_fault();
+            for (path, was) in [(&world, &b"current world"[..]), (&info, &b"current info"[..])] {
+                let now = std::fs::read(path).unwrap_or_else(|e| panic!("{step:?}: {} is gone: {e}", path.display()));
+                assert!(now == was || now == b"restored", "{step:?}: {} holds {now:?}", path.display());
+            }
+            assert!(std::fs::read(&new).map_or(true, |c| c == b"restored"), "{step:?}");
+            restore_files(&plan).unwrap();
+            for path in [&world, &info, &new] { assert_eq!(std::fs::read(path).unwrap(), b"restored"); }
+            let staged: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".kiln-restore-") && !n.ends_with(".original.kiln-tmp")).collect();
+            assert!(staged.is_empty(), "{step:?}: {staged:?}");
+            assert!(std::fs::read_dir(&dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|c| c == b"only copy")), "{step:?}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

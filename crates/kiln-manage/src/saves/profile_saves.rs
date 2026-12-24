@@ -648,9 +648,10 @@ fn write_empty_stash(game_id: &str, owner: &SaveOwner, dst: &Path) -> Result<Sav
     finish
 }
 
-/// Removes any leftover `.kiln-swap-*.kiln-tmp` files left by a hard crash in `all_dirs`.
-fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir]) {
-    fn sweep(dir: &Path, recursive: bool) {
+/// Removes `.kiln-swap-*.kiln-tmp` files left by a hard crash in `all_dirs`: with `staged_only` only the incoming
+/// copies (copies of a stash), never a replaced or moved-aside file.
+fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir], staged_only: bool) {
+    fn sweep(dir: &Path, recursive: bool, staged_only: bool) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let p = e.path();
@@ -660,23 +661,23 @@ fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir]) {
             }
             let ft = md.file_type();
             let name = e.file_name().to_string_lossy().into_owned();
-            if ft.is_file() && name.starts_with(".kiln-swap-") && name.ends_with(".kiln-tmp") {
-                #[cfg(windows)]
+            let old = name.ends_with(".orig.kiln-tmp") || name.contains("-rm-");
+            if ft.is_file() && name.starts_with(".kiln-swap-") && name.ends_with(".kiln-tmp") && !(staged_only && old) {
                 let _ = crate::util::make_writable(&p);
                 let _ = std::fs::remove_file(&p);
             } else if ft.is_dir() && recursive {
-                sweep(&p, true);
+                sweep(&p, true, staged_only);
             }
         }
     }
     for d in with_kiln_world_dirs(install, saves) {
-        sweep(&d.path, d.recursive);
+        sweep(&d.path, d.recursive, staged_only);
     }
     for label in [WORLD_FILE_TRANSIENT, WORLD_FILE_SPAWN] {
         if let Some(rel) = world_file_restore_folder(label)
             && let Ok(dir) = restore_path(&install.path, rel)
         {
-            sweep(&dir, false);
+            sweep(&dir, false, staged_only);
         }
     }
 }
@@ -762,12 +763,18 @@ struct RemovedLiveFile {
 
 /// Replaces all live managed save files with the exact verified contents of `to_manifest` (or empty if `to_manifest`
 /// has 0 entries). Stages and hashes all incoming files BEFORE renaming/moving any live file; rolls back on I/O error.
+/// An incoming file replaces the live one of its name in one rename, so that name holds a file at every moment.
+/// `rollback_failed` is set when not everything could be put back: the caller keeps the journal then.
+/// `before_first_change` runs once everything is staged, right before the first live file is touched: an error from it
+/// changes nothing.
 fn apply_set_to_live(
     install: &GameInstall,
     saves: &[SaveDir],
     to_stash_dir: Option<&Path>,
     to_manifest: Option<&SaveSetManifest>,
     from_worlds: Option<&BTreeSet<String>>,
+    rollback_failed: &mut bool,
+    before_first_change: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let mut plan: Vec<(PathBuf, PathBuf, String, u64)> = Vec::new();
     let mut target_keys = BTreeSet::new();
@@ -907,6 +914,10 @@ fn apply_set_to_live(
             }
         }
 
+        #[cfg(test)]
+        super::tests::check_fault(super::tests::RestoreStep::SwapStaged)?;
+        before_first_change()?;
+
         // 2. Move aside outgoing-only live files.
         for (i, target) in to_remove.iter().enumerate() {
             #[cfg(test)]
@@ -930,6 +941,10 @@ fn apply_set_to_live(
         // 3. Rename incoming staged files into place with zero missing-file window.
         for (_i, f) in staged_files.iter_mut().enumerate() {
             #[cfg(test)]
+            if super::tests::RESTORE_FAIL_AT.with(|n| n.get() == Some(_i)) {
+                return Err(Error::new(ErrorCode::Io, "injected swap replacement failure"));
+            }
+            #[cfg(test)]
             super::tests::check_fault(super::tests::RestoreStep::EntryMoveOrig(_i))?;
             if let Some(p) = f.target.parent() {
                 touched_parents.insert(p.to_path_buf());
@@ -952,6 +967,8 @@ fn apply_set_to_live(
             super::tests::check_fault(super::tests::RestoreStep::EntryInstall(_i))?;
             crate::util::rename_replace_new(&f.staged, &f.target)?;
             f.installed = true;
+            #[cfg(test)]
+            super::tests::check_fault(super::tests::RestoreStep::EntryInstalled(_i))?;
         }
         Ok(())
     })();
@@ -966,7 +983,10 @@ fn apply_set_to_live(
     if run.is_err() {
         for f in staged_files.iter_mut().rev() {
             let undo = if f.installed && f.moved {
-                match crate::util::rename_replace_new(&f.original, &f.target) {
+                let res = crate::util::rename_replace_new(&f.original, &f.target).map_err(|e| e.message);
+                #[cfg(test)]
+                let res = if super::tests::ROLLBACK_FAILS.with(|x| x.get()) { Err("held".to_string()) } else { res };
+                match res {
                     Ok(()) => {
                         #[cfg(windows)]
                         if f.was_readonly {
@@ -976,7 +996,7 @@ fn apply_set_to_live(
                     }
                     Err(e) => {
                         f.original_needed_for_recovery = true;
-                        Err(e.message)
+                        Err(e)
                     }
                 }
             } else if f.installed {
@@ -999,12 +1019,17 @@ fn apply_set_to_live(
         }
     }
 
+    // the live folders' new names are on disk before a copy of the old content goes, and before the journal says so
+    for d in &created_dirs {
+        if let Some(p) = d.parent() {
+            touched_parents.insert(p.to_path_buf());
+        }
+    }
+    let flushed = touched_parents.iter().fold(true, |ok, p| (!p.is_dir() || crate::durable::flush_dir(p).is_ok()) && ok);
     for f in &staged_files {
-        #[cfg(windows)]
         let _ = crate::util::make_writable(&f.staged);
         let _ = std::fs::remove_file(&f.staged);
-        if !f.original_needed_for_recovery {
-            #[cfg(windows)]
+        if !f.original_needed_for_recovery && flushed {
             let _ = crate::util::make_writable(&f.original);
             let _ = std::fs::remove_file(&f.original);
             #[cfg(windows)]
@@ -1014,18 +1039,13 @@ fn apply_set_to_live(
         }
     }
     if run.is_ok() {
-        for r in &removed_files {
-            if r.moved {
-                let _ = std::fs::remove_file(&r.backup);
+        if flushed {
+            for r in &removed_files {
+                if r.moved {
+                    let _ = crate::util::make_writable(&r.backup);
+                    let _ = std::fs::remove_file(&r.backup);
+                }
             }
-        }
-        for d in &created_dirs {
-            if let Some(p) = d.parent() {
-                touched_parents.insert(p.to_path_buf());
-            }
-        }
-        for p in touched_parents {
-            let _ = crate::durable::flush_dir(&p);
         }
         for label in ["kiln-worlds", "kiln-terrain"] {
             if let Some(rel) = kiln_restore_folder(label) {
@@ -1042,6 +1062,7 @@ fn apply_set_to_live(
     }
 
     if let Some(e) = rollback_err {
+        *rollback_failed = true;
         return Err(Error::new(
             ErrorCode::Io,
             format!("save swap failed and rollback needs recovery: {e}"),
@@ -1060,23 +1081,52 @@ fn path_key(p: &Path) -> String {
 
 // ---- crash recovery ----
 
+/// The note of the backup of what was played between the interruption and the recovery.
+const PLAYED_NOTE: &str = "before finishing an interrupted save switch";
+
 pub(super) fn recover_pending_locked(
     dirs: &DataDirs,
     install: &GameInstall,
     saves: &[SaveDir],
     running: &dyn Fn() -> Result<bool>,
 ) -> Result<Option<String>> {
-    let Some(journal) = read_journal(dirs, &install.id)? else {
-        return Ok(None);
+    let journal = match read_journal(dirs, &install.id) {
+        Ok(Some(j)) => j,
+        Ok(None) => return Ok(None),
+        // Not a journal any more (a damaged disk). The owner state changes only once a switch is through and that
+        // owner's set was stashed right before the journal was written: its saves go back.
+        Err(e) if e.code == ErrorCode::Parse => {
+            let owner = read_owner_state(dirs, &install.id)?.active;
+            let before = format!("before switching saves from {} to ", owner.label());
+            let safety = super::backups_in(&client_store(dirs, install, None))
+                .into_iter()
+                .find(|(_, m)| m.backup.note.as_deref().is_some_and(|n| n.starts_with(&before)));
+            SwapJournal {
+                format: 1,
+                game_id: install.id.clone(),
+                from: owner.clone(),
+                to: owner,
+                from_stash_dir: String::new(),
+                to_stash_dir: String::new(),
+                backup_id: safety.map(|(_, m)| m.backup.id).unwrap_or_default(),
+                phase: SwapPhase::Swapping,
+                started: String::new(),
+            }
+        }
+        Err(e) => return Err(e),
     };
-    if running()? {
-        return Err(Error::new(
-            ErrorCode::GameRunning,
-            "An earlier profile save switch was interrupted. Close Enshrouded so Kiln can finish recovering your saves.",
-        ));
-    }
+    let still_stopped = || {
+        if running()? {
+            return Err(Error::new(
+                ErrorCode::GameRunning,
+                "An earlier profile save switch was interrupted. Close Enshrouded so Kiln can finish recovering your saves.",
+            ));
+        }
+        Ok(())
+    };
+    still_stopped()?;
 
-    cleanup_swap_temps(install, saves);
+    cleanup_swap_temps(install, saves, journal.phase != SwapPhase::Committed);
 
     if journal.phase == SwapPhase::Committed {
         let state = SavesOwnerState {
@@ -1084,7 +1134,7 @@ pub(super) fn recover_pending_locked(
             game_id: install.id.clone(),
             active: journal.to.clone(),
             updated: rfc3339(SystemTime::now()),
-            last_backup_id: Some(journal.backup_id.clone()),
+            last_backup_id: Some(journal.backup_id.clone()).filter(|id| !id.is_empty()),
         };
         write_owner_state(dirs, &state)?;
         remove_journal(dirs, &install.id)?;
@@ -1107,44 +1157,136 @@ pub(super) fn recover_pending_locked(
     refuse_symlink_path(&dirs.root, &to_path)?;
     refuse_symlink_path(&dirs.root, &from_path)?;
 
-    let (chosen_owner, chosen_dir, chosen_manifest, from_worlds_opt, direction) = if active_game_owner == journal.to {
-        let fw = if from_path.join(SET_JSON).is_file() {
-            verify_set_dir_for(dirs, install, &journal.from, &from_path)
-                .ok()
-                .and_then(|fm| {
+    let from_set = verify_set_dir_for(dirs, install, &journal.from, &from_path);
+    let to_set = if to_path.join(SET_JSON).is_file() {
+        verify_set_dir_for(dirs, install, &journal.to, &to_path).map(Some)
+    } else {
+        Ok(None)
+    };
+    // forward only with a readable set to go forward to
+    let forward = active_game_owner == journal.to && journal.to != journal.from && to_set.is_ok();
+    let (chosen_owner, direction) = if forward { (journal.to.clone(), "completed") } else { (journal.from.clone(), "restored") };
+    let store = client_store(dirs, install, active_profile(dirs, install));
+    let all_dirs = with_kiln_world_dirs(install, saves);
+
+    // Since the crash the game may have run without Kiln: what neither set holds is copied before it is replaced, into a
+    // backup that is never pruned, for it is the only copy. A recovery that was itself cut short made that copy already.
+    let earlier = super::backups_in(&store).into_iter().map(|(_, m)| m).find(|m| {
+        m.backup.note.as_deref() == Some(PLAYED_NOTE)
+            && !journal.started.is_empty()
+            && m.backup.created >= journal.started
+    });
+    let mut held: BTreeSet<(&str, &str, String)> = from_set
+        .iter()
+        .chain(to_set.iter().flatten())
+        .flat_map(|m| m.entries.iter().chain(m.world_files.iter().flatten()))
+        .map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.to_ascii_lowercase()))
+        .collect();
+    held.extend(
+        earlier
+            .iter()
+            .flat_map(|m| m.entries.iter().chain(m.world_files.iter().flatten()))
+            .map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.to_ascii_lowercase())),
+    );
+    let check_world_files = from_set.as_ref().map_or(true, |m| m.world_files.is_some())
+        || to_set.as_ref().ok().and_then(Option::as_ref).is_some_and(|m| m.world_files.is_some());
+    let played = if every_live_file_in(install, saves, &held, check_world_files)? {
+        earlier.as_ref().map(|m| m.backup.id.clone())
+    } else {
+        Some(backup_into(&store, &all_dirs, BackupReason::Manual, Some(PLAYED_NOTE), None, None)?.id)
+    };
+
+    let from_whole = match (&from_set, forward) {
+        // The outgoing set is damaged: the safety backup made right before the switch holds the same saves. What is
+        // live now stays where the safety backup has no file.
+        (Err(damaged), false) => {
+            still_stopped()?;
+            super::restore_in(&store, &all_dirs, &journal.backup_id).map_err(|e| {
+                Error::new(
+                    e.code,
+                    format!(
+                        "An earlier profile save switch was interrupted and the saves it kept cannot be read ({}). Kiln could \
+                         not restore the safety backup {:?} made before it either: {}. Restore another save backup, then \
+                         delete {}",
+                        damaged.message,
+                        journal.backup_id,
+                        e.message,
+                        journal_path(dirs, &install.id).display()
+                    ),
+                )
+            })?;
+            true
+        }
+        _ => {
+            let from_worlds_opt = if forward {
+                from_set.as_ref().ok().and_then(|fm| {
                     let (ids, unknown) = worlds_in_set(&from_path, &fm.entries);
                     (!unknown).then_some(ids)
                 })
-        } else {
-            None
-        };
-        if to_path.join(SET_JSON).is_file() {
-            let m = verify_set_dir_for(dirs, install, &journal.to, &to_path)?;
-            (journal.to.clone(), Some(to_path), Some(m), fw, "completed")
-        } else {
-            (journal.to.clone(), None, None, fw, "completed")
+            } else {
+                None
+            };
+            let (dir, set) = if forward {
+                (Some(to_path.as_path()), to_set.as_ref().ok().and_then(Option::as_ref))
+            } else {
+                (Some(from_path.as_path()), from_set.as_ref().ok())
+            };
+            apply_set_to_live(
+                install,
+                saves,
+                dir.filter(|_| set.is_some()),
+                set,
+                from_worlds_opt.as_ref(),
+                &mut false,
+                &still_stopped,
+            )?;
+            from_set.is_ok()
         }
-    } else {
-        let m = verify_set_dir_for(dirs, install, &journal.from, &from_path)?;
-        (journal.from.clone(), Some(from_path), Some(m), None, "restored")
     };
-
-    apply_set_to_live(install, saves, chosen_dir.as_deref(), chosen_manifest.as_ref(), from_worlds_opt.as_ref())?;
+    // what the switch moved aside is the outgoing owner's: removed only when that owner's saves are whole elsewhere
+    cleanup_swap_temps(install, saves, !from_whole);
     let state = SavesOwnerState {
         format: 1,
         game_id: install.id.clone(),
         active: chosen_owner.clone(),
         updated: rfc3339(SystemTime::now()),
-        last_backup_id: Some(journal.backup_id.clone()),
+        last_backup_id: Some(journal.backup_id.clone()).filter(|id| !id.is_empty()),
     };
     write_owner_state(dirs, &state)?;
     remove_journal(dirs, &install.id)?;
 
-    Ok(Some(format!(
+    let mut note = format!(
         "Recovered an interrupted profile save switch and {direction} {} saves cleanly (safety backup: {}).",
         chosen_owner.label(),
         journal.backup_id
-    )))
+    );
+    if let Some(id) = played {
+        note.push_str(&format!(" Saves changed since the interruption are in backup {id}."));
+    }
+    Ok(Some(note))
+}
+
+/// Whether every managed file now live (and, for 1.0 sets, every live world file) is in `held`: its folder, its name
+/// and its SHA-256.
+fn every_live_file_in(
+    install: &GameInstall,
+    saves: &[SaveDir],
+    held: &BTreeSet<(&str, &str, String)>,
+    check_world_files: bool,
+) -> Result<bool> {
+    for (label, rel, abs) in collect_managed_files(install, saves)? {
+        if !held.contains(&(label.as_str(), rel.as_str(), hash::sha256_file(&abs)?.0.to_ascii_lowercase())) {
+            return Ok(false);
+        }
+    }
+    if check_world_files {
+        for (label, rel, abs) in collect_world_files(Some(&install.path), &[], None, false)? {
+            if !held.contains(&(label.as_str(), rel.as_str(), hash::sha256_file(&abs)?.0.to_ascii_lowercase())) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 pub fn recover_pending_in(
@@ -1320,17 +1462,28 @@ fn execute_swap_locked(
     write_journal(dirs, &journal)?;
 
     // Phase 4: Atomically apply incoming save set to live save folders.
+    let mut rollback_failed = false;
     let apply_res = apply_set_to_live(
         install,
         saves,
         to_manifest.as_ref().map(|_| to_stash.as_path()),
         to_manifest.as_ref(),
         from_worlds_opt.as_ref(),
+        &mut rollback_failed,
+        &|| Ok(()),
     );
     if let Err(e) = apply_res {
         #[cfg(test)]
         if e.message == "SIMULATED_MID_SWAP_CRASH" || super::tests::is_power_cut(&e) {
             return Err(e);
+        }
+        // Half put back: the journal stays, so the next start finishes it, and no later switch stashes the mix over
+        // the outgoing owner's verified set.
+        if rollback_failed {
+            return Err(Error::new(
+                e.code,
+                format!("{}; safety backup: {}. Kiln puts your saves back at its next start", e.message, backup.id),
+            ));
         }
         // Ordinary error was rolled back inside apply_set_to_live: clear journal and report safety backup.
         let _ = remove_journal(dirs, &install.id);
@@ -2355,5 +2508,282 @@ mod tests {
         // Switching back to Main restores original world cleanly.
         profile::activate(&env.dirs, &main_prof.id, &env.install).unwrap();
         assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-main-world");
+    }
+
+    // ---- power cuts and switch recovery ----
+
+    use super::super::tests::{
+        RESTORE_FAIL_AT, ROLLBACK_FAILS, RestoreFaultKind, RestoreStep, clear_restore_fault, is_power_cut,
+        set_restore_fault,
+    };
+
+    const SHARED_WORLD: &[u8] = b"SV2C-shared-world";
+    const OWN_WORLD: &[u8] = b"SV2C-creative-world";
+
+    fn cut_after(step: RestoreStep) {
+        set_restore_fault(step, RestoreFaultKind::PowerCut);
+    }
+
+    /// Shared's world and character live, another world and character of the same names in Creative's set.
+    fn two_worlds(name: &str) -> (TempEnv, SaveOwner) {
+        let env = TempEnv::new(name);
+        let creative = profile::create(&env.dirs, "Creative", None).unwrap();
+        let regular = profile::create(&env.dirs, "Regular", None).unwrap();
+        profile::activate(&env.dirs, &regular.id, &env.install).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        std::fs::write(env.remote.join("character0.ksd"), b"SV2C-shared-char").unwrap();
+        set_profile_isolation_in(
+            &env.dirs,
+            &creative.id,
+            Some((&env.install, &env.saves)),
+            true,
+            Some(SeedMode::CopyCurrent),
+            &|| Ok(false),
+        )
+        .unwrap();
+        let own = SaveOwner::Profile { profile_id: creative.id };
+        switch(&env, &own).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), OWN_WORLD).unwrap();
+        std::fs::write(env.remote.join("character0.ksd"), b"SV2C-creative-char").unwrap();
+        switch(&env, &SaveOwner::Shared).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        (env, own)
+    }
+
+    fn switch(env: &TempEnv, to: &SaveOwner) -> Result<SwapReport> {
+        let res = sync_for_owner_in(&env.dirs, &env.install, &env.saves, to, &|| Ok(false));
+        clear_restore_fault();
+        res
+    }
+
+    fn recover(env: &TempEnv) -> Result<Option<String>> {
+        let res = recover_pending_in(&env.dirs, &env.install, &env.saves, &|| Ok(false));
+        clear_restore_fault();
+        res
+    }
+
+    /// Whether any file under `dir` holds exactly `content`.
+    fn found_in(dir: &Path, content: &[u8]) -> bool {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() { found_in(&p, content) } else { std::fs::read(&p).is_ok_and(|c| c == content) }
+        })
+    }
+
+    fn count_backups(env: &TempEnv) -> usize {
+        crate::saves::backups(&env.dirs, &env.install).unwrap().len()
+    }
+
+    #[test]
+    fn a_power_cut_at_any_step_of_a_save_switch_leaves_the_world_under_its_name() {
+        let steps = [
+            RestoreStep::EntryInstall(0),
+            RestoreStep::EntryInstalled(0),
+            RestoreStep::EntryInstall(1),
+            RestoreStep::EntryInstalled(1),
+        ];
+        for (n, step) in steps.into_iter().enumerate() {
+            let (env, own) = two_worlds(&format!("power-{n}"));
+            cut_after(step);
+            assert!(is_power_cut(&switch(&env, &own).unwrap_err()), "{step:?}");
+            let world = std::fs::read(env.remote.join("world0.ksd"))
+                .unwrap_or_else(|e| panic!("{step:?}: the world is gone: {e}"));
+            assert!(world == SHARED_WORLD || world == OWN_WORLD, "{step:?}: {world:?}");
+            let character = std::fs::read(env.remote.join("character0.ksd"))
+                .unwrap_or_else(|e| panic!("{step:?}: the character is gone: {e}"));
+            assert!(character.starts_with(b"SV2C-"), "{step:?}");
+            let backups = count_backups(&env);
+            assert!(recover(&env).unwrap().is_some(), "{step:?}");
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD, "{step:?}");
+            assert_eq!(count_backups(&env), backups, "{step:?}");
+            switch(&env, &own).unwrap();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_what_was_played_after_the_crash() {
+        let (env, own) = two_worlds("played-on");
+        cut_after(RestoreStep::EntryInstalled(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        let kept = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.note.as_deref() == Some(PLAYED_NOTE))
+            .expect("the hours played are in a backup");
+        assert!(said.contains(&kept.id), "{said}");
+        assert!(found_in(&env.dirs.root, b"SV2C-hours-of-play"), "the hours played are on disk");
+    }
+
+    #[test]
+    fn a_world_file_changed_after_an_interrupted_switch_is_kept_in_the_played_backup() {
+        let (env, own) = two_worlds("played-wf");
+        cut_after(RestoreStep::EntryInstalled(1));
+        switch(&env, &own).unwrap_err();
+        let spawn = env.install.path.join("kiln/data/spawn/3ad85aea.json");
+        std::fs::create_dir_all(spawn.parent().unwrap()).unwrap();
+        std::fs::write(&spawn, br#"{"spawned":["after-cut"]}"#).unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        assert!(!spawn.exists(), "shared set had no spawn file");
+        let kept = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.note.as_deref() == Some(PLAYED_NOTE))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(kept.reason, BackupReason::Manual);
+        assert!(said.contains(&kept.id), "{said}");
+        crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &kept.id).unwrap();
+        assert_eq!(std::fs::read(&spawn).unwrap(), br#"{"spawned":["after-cut"]}"#);
+    }
+
+    #[test]
+    fn a_save_switch_that_cannot_roll_back_is_finished_at_the_next_start() {
+        let (env, own) = two_worlds("stuck");
+        RESTORE_FAIL_AT.with(|n| n.set(Some(1)));
+        ROLLBACK_FAILS.with(|f| f.set(true));
+        let failed = switch(&env, &own).unwrap_err();
+        RESTORE_FAIL_AT.with(|n| n.set(None));
+        ROLLBACK_FAILS.with(|f| f.set(false));
+        assert!(failed.message.contains("needs recovery"), "{failed:?}");
+        assert!(journal_path(&env.dirs, &env.install.id).is_file(), "the switch is still to be undone");
+        recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert_eq!(std::fs::read(env.remote.join("character0.ksd")).unwrap(), b"SV2C-shared-char");
+        switch(&env, &own).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+    }
+
+    /// A switch to a profile without saves cut after Shared's world was moved aside, and Shared's stashed copy damaged.
+    fn cut_and_damaged(name: &str) -> TempEnv {
+        let env = TempEnv::new(name);
+        let creative = profile::create(&env.dirs, "Creative", None).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        set_profile_isolation_in(
+            &env.dirs,
+            &creative.id,
+            Some((&env.install, &env.saves)),
+            true,
+            Some(SeedMode::Empty),
+            &|| Ok(false),
+        )
+        .unwrap();
+        CRASH_MID_SWAP.with(|c| c.set(true));
+        switch(&env, &SaveOwner::Profile { profile_id: creative.id.clone() }).unwrap_err();
+        assert!(!env.remote.join("world0.ksd").exists());
+        let stashed = stash_dir(&env.dirs, &env.install.id, &SaveOwner::Shared).join("steam-12345/world0.ksd");
+        std::fs::write(&stashed, b"damaged").unwrap();
+        env
+    }
+
+    #[test]
+    fn a_damaged_set_is_replaced_by_the_safety_backup() {
+        let env = cut_and_damaged("set-damaged");
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-new-world").unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD, "{said}");
+        assert!(found_in(&env.dirs.root, b"SV2C-new-world"), "the new world is in a backup");
+        assert!(!journal_path(&env.dirs, &env.install.id).exists());
+        assert_eq!(read_owner_state(&env.dirs, &env.install.id).unwrap().active, SaveOwner::Shared);
+    }
+
+    #[test]
+    fn recovery_removes_no_moved_aside_file_that_is_whole_nowhere_else() {
+        let env = cut_and_damaged("aside-kept");
+        for b in crate::saves::backups(&env.dirs, &env.install).unwrap() {
+            crate::saves::delete(&env.dirs, &env.install, &b.id).unwrap();
+        }
+        let failed = recover(&env).unwrap_err();
+        assert!(failed.message.contains(&journal_path(&env.dirs, &env.install.id).display().to_string()), "{failed:?}");
+        assert!(found_in(&env.remote, SHARED_WORLD));
+    }
+
+    #[test]
+    fn an_unreadable_journal_puts_the_live_owners_saves_back() {
+        for (n, left) in [&b""[..], b"{\"format\":1,\"gameId\":\"ps", &[0; 64]].into_iter().enumerate() {
+            let (env, own) = two_worlds(&format!("bad-journal-{n}"));
+            cut_after(RestoreStep::EntryInstalled(1));
+            switch(&env, &own).unwrap_err();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+            std::fs::write(journal_path(&env.dirs, &env.install.id), left).unwrap();
+            let said = recover(&env).unwrap().unwrap();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD, "{said}");
+            assert_eq!(std::fs::read(env.remote.join("character0.ksd")).unwrap(), b"SV2C-shared-char");
+            assert_eq!(recover(&env).unwrap(), None);
+            switch(&env, &own).unwrap();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+        }
+    }
+
+    #[test]
+    fn a_game_started_during_the_recovery_keeps_its_files() {
+        let (env, own) = two_worlds("recovery-started");
+        cut_after(RestoreStep::EntryInstalled(1));
+        switch(&env, &own).unwrap_err();
+        let asked = Cell::new(0);
+        let running = || {
+            asked.set(asked.get() + 1);
+            Ok(asked.get() > 1)
+        };
+        let refused = recover_pending_in(&env.dirs, &env.install, &env.saves, &running).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::GameRunning, "{refused:?}");
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+        recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+    }
+
+    #[test]
+    fn a_recovery_cut_short_is_done_again_and_still_names_what_was_played() {
+        let (env, own) = two_worlds("recover-twice");
+        cut_after(RestoreStep::EntryInstalled(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        std::fs::write(env.remote.join("world3.ksd"), b"SV2C-a-new-world").unwrap();
+        for step in [RestoreStep::SwapStaged, RestoreStep::EntryInstall(1), RestoreStep::EntryInstalled(1)] {
+            cut_after(step);
+            assert!(is_power_cut(&recover(&env).unwrap_err()), "{step:?}");
+        }
+        let said = recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert!(!env.remote.join("world3.ksd").exists());
+        let kept: Vec<_> = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.note.as_deref() == Some(PLAYED_NOTE))
+            .collect();
+        assert_eq!(kept.len(), 1, "one copy of what was played, not one for each try: {kept:?}");
+        assert!(said.contains(&kept[0].id), "{said}");
+        crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &kept[0].id).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
+        assert_eq!(std::fs::read(env.remote.join("world3.ksd")).unwrap(), b"SV2C-a-new-world");
+    }
+
+    #[test]
+    fn what_was_played_since_an_interrupted_switch_is_never_pruned() {
+        let (env, own) = two_worlds("played-kept");
+        cut_after(RestoreStep::EntryInstalled(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        recover(&env).unwrap().unwrap();
+        for n in 0..crate::saves::KEEP + 2 {
+            std::fs::write(env.remote.join("world0.ksd"), format!("SV2C-later-{n}")).unwrap();
+            crate::saves::backup_from(&env.dirs, &env.install, &env.saves, BackupReason::Launch, None, None).unwrap();
+        }
+        assert!(found_in(&env.dirs.root, b"SV2C-hours-of-play"), "the only copy of the hours played was pruned");
+    }
+
+    #[test]
+    fn a_damaged_set_replaced_by_the_safety_backup_names_what_was_played() {
+        let env = cut_and_damaged("set-damaged-said");
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-new-world").unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        let played = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.note.as_deref() == Some(PLAYED_NOTE))
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!(said.contains(&format!("are in backup {}", played.id)), "{said}");
     }
 }
