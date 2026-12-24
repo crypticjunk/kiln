@@ -84,15 +84,17 @@ client a body and the message travel separately, so the own look can show for a 
 | Set on a creature that is gone | `KeyNotFoundException` | same |
 | Set with a live visual, or an item without a model | `ArgumentException` | same |
 | Set on a build Kiln can't read | `KilnUnavailableException` with the capability's reason | each client keeps the own model and logs |
-| Unknown model, or another skeleton | `ArgumentException` with the reason | each client keeps the own model, state `Refused`, one log line (the server has no model data) |
+| Unknown model, another skeleton, or an animated creature and a model without joints | `ArgumentException` with the reason | each client keeps the own model, state `Refused`, one log line (the server has no model data) |
 
-- A model that hasn't loaded after 10 seconds is refused (`Reason` says so).
+- A model that hasn't loaded after 10 seconds is refused (`Reason` says so). So is one the game makes no body for in
+  five tries.
 - Up to 4,096 creatures can have another model at once; a variant id of up to 64 bytes travels with it.
 - While a player has arachnophobia mode on, the game's replacement wins over your model; turned off again, your model
   is back. A read-back of a spider still names your choice meanwhile.
 - A thing that neither moves nor is animated (a fixed prop) is drawn once and not met again: it keeps its look.
-- A change that has not shown 5 seconds after the creature came into view gets one line in `kiln.log` that says what met
-  the creature and what stopped the change, with counts.
+- Each change gets one line in `kiln.log`: `drawn N ms after it was set, with model ...` once the creature has its new
+  body, `keeps its own look: ...` when it is refused, and `its look hasn't changed: ...` when nothing happened 5 seconds
+  after the creature came into view. The line says what met the creature and what stopped the change, with counts.
 
 ## Capability rows
 
@@ -105,6 +107,7 @@ client a body and the message travel separately, so the own look can show for a 
 Cost: nothing in a session where no creature got another model. From the first one on, one lookup per creature drawn with
 a dynamic model and step, and one per creature the game moves or animates, without a lock; a few seconds after the last
 one goes back Kiln takes its draw link and its two stages out again. A change costs what a creature coming into view costs.
+A creature drawn once that has its new look is only looked up; its game data isn't read again while it stays in view.
 
 ## Testing without the game
 

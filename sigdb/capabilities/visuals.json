@@ -614,7 +614,7 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_creature_model.h:18",
-        "native/services/visuals/creature_model.cpp:518",
+        "native/services/visuals/creature_model.cpp:588",
         "native/core/src/api.cpp:456",
         "native/services/visuals/visuals.cpp:1547",
         "managed/services/Kiln.Visuals/CreatureModelNative.cs:10"
@@ -867,7 +867,7 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_model_ref.h:128",
-        "native/services/visuals/model_ref.cpp:414",
+        "native/services/visuals/model_ref.cpp:415",
         "native/services/visuals/visuals.cpp:1543"
       ],
       "confidence": "checked",
@@ -919,14 +919,14 @@
       ],
       "evidence": [
         "native/services/visuals/model_ref.cpp:84",
-        "native/services/visuals/model_ref.cpp:164",
-        "native/services/visuals/model_ref.cpp:267",
-        "native/services/visuals/model_ref.cpp:345",
-        "native/services/visuals/model_ref.cpp:239",
-        "native/services/visuals/model_ref.cpp:250",
-        "native/services/visuals/model_ref.cpp:493",
-        "native/services/visuals/model_ref_core.h:69",
-        "native/services/visuals/model_ref_core.h:140",
+        "native/services/visuals/model_ref.cpp:165",
+        "native/services/visuals/model_ref.cpp:268",
+        "native/services/visuals/model_ref.cpp:346",
+        "native/services/visuals/model_ref.cpp:240",
+        "native/services/visuals/model_ref.cpp:251",
+        "native/services/visuals/model_ref.cpp:497",
+        "native/services/visuals/model_ref_core.h:70",
+        "native/services/visuals/model_ref_core.h:141",
         "native/services/visuals/visuals.cpp:1058"
       ],
       "confidence": "checked",
@@ -1087,7 +1087,7 @@
         {
           "symbol": "visuals/CreatureModelDraw",
           "mode": "steer",
-          "at": "native/services/visuals/creature_model.cpp:411"
+          "at": "native/services/visuals/creature_model.cpp:480"
         }
       ],
       "writes": [
@@ -1101,7 +1101,7 @@
           "constants": [
             "visuals/drm.component"
           ],
-          "at": "native/services/visuals/creature_model_core.h:351"
+          "at": "native/services/visuals/creature_model_core.h:366"
         },
         {
           "what": "RIP: the game's own model-changed branch, for an instance with another model.",
@@ -1117,7 +1117,7 @@
             "visuals/inst.model",
             "visuals/model.guid"
           ],
-          "at": "native/services/visuals/creature_model_core.h:422"
+          "at": "native/services/visuals/creature_model_core.h:467"
         }
       ],
       "api": [
@@ -1127,7 +1127,7 @@
         "CreatureModels.TryGet"
       ],
       "evidence": [
-        "native/services/visuals/creature_model.cpp:596",
+        "native/services/visuals/creature_model.cpp:677",
         "sigdb/symbols/client.d/visual-attachments.json:275"
       ],
       "confidence": "checked",
@@ -1154,7 +1154,7 @@
           "constants": [
             "visuals/scene.models"
           ],
-          "at": "native/services/visuals/creature_model.cpp:216"
+          "at": "native/services/visuals/creature_model.cpp:230"
         },
         {
           "what": "The same reference given back.",
@@ -1164,15 +1164,15 @@
           "constants": [
             "visuals/scene.models"
           ],
-          "at": "native/services/visuals/creature_model.cpp:220"
+          "at": "native/services/visuals/creature_model.cpp:234"
         }
       ],
       "api": [
         "KilnVisualsApi.creature_models"
       ],
       "evidence": [
-        "native/services/visuals/creature_model.cpp:491",
-        "native/services/visuals/creature_model.cpp:187",
+        "native/services/visuals/creature_model.cpp:561",
+        "native/services/visuals/creature_model.cpp:201",
         "sigdb/symbols/client.d/visual-attachments.json:335"
       ],
       "confidence": "checked",
@@ -1198,7 +1198,9 @@
           "outline/scene.renderer"
         ],
         "layouts": [
-          "keen::ecs::ModelComponent.modelHandle"
+          "keen::ecs::ModelComponent.modelHandle",
+          "keen::RenderModel.hierarchy",
+          "keen::RenderModel.jointCount"
         ]
       },
       "writes": [
@@ -1217,7 +1219,7 @@
           "layouts": [
             "keen::ecs::ModelComponent.modelHandle"
           ],
-          "at": "native/services/visuals/creature_model.cpp:256"
+          "at": "native/services/visuals/creature_model.cpp:279"
         },
         {
           "what": "The old render instance removed by the game's own remove, once the new one has a handle.",
@@ -1227,7 +1229,7 @@
           "constants": [
             "outline/scene.renderer"
           ],
-          "at": "native/services/visuals/creature_model.cpp:270"
+          "at": "native/services/visuals/creature_model.cpp:294"
         }
       ],
       "api": [
@@ -1235,8 +1237,8 @@
         "CreatureRef.Model"
       ],
       "evidence": [
-        "native/services/visuals/creature_model.cpp:354",
-        "native/services/visuals/creature_model.cpp:496",
+        "native/services/visuals/creature_model.cpp:423",
+        "native/services/visuals/creature_model.cpp:566",
         "sigdb/symbols/client.d/visual-attachments.json:179"
       ],
       "confidence": "checked",
