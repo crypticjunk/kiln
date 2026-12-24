@@ -90,6 +90,7 @@ test.describe("Hearth Dusk Mods list (R4, R7, R16)", () => {
     // fewer rows drawn than there are: the rest come as the list scrolls
     expect(await list(page).locator("li.k-mod").count()).toBeLessThan(size);
 
+    await expect(first.locator("button.k-mod-switch")).toBeEnabled(); // a disabled switch takes no focus
     await first.locator("button.k-mod-switch").focus();
     await page.keyboard.press("End");
     await expect.poll(() => focusedRow(page)).toEqual({ pos: size, size });

@@ -31,7 +31,7 @@ import { isAlreadyStarting, isVanillaStart, quietIsKiln, quietText, seededLaunch
 import { t } from "../i18n";
 // the warning before Play
 import { confirmRollbackVoxelSafety, canceledStart, confirmProfileChoice, isCanceledStart, launchWithPreflight } from "./sfiWarnings";
-import { beginGameFireHold, captureGameActiveEpoch, clearGameLaunchPending, markGameLaunchPending, noteGameRunning } from "./gameActive";
+import { beginGameFireHold, captureGameActiveEpoch, clearGameLaunchPending, markGameLaunchPending, noteGameRunning, onGameStopped } from "./gameActive";
 
 // A shared monotonic clock: changing the system clock while a start is pending cannot restart its grace period.
 const epoch = Date.now(), tick = performance.now();
@@ -84,6 +84,22 @@ function forgetLaunch(gameId: string, opts?: { ifEpoch?: number }): boolean {
   });
   return true;
 }
+
+/** Runs this window read as running whose "stopped" from the backend has not come yet: when it read each. */
+const runsRead = new Map<string, number>();
+export function noteRunRead(gameId: string) { runsRead.set(gameId, playNow()); }
+
+/** The backend saw the game go (kiln://game "stopped"): the wait for its start is over. A game can close before any
+ *  render saw it running (at once: the status read for "started" already finds it gone), and then nothing else ended the
+ *  wait: "Starting", Play off, until two minutes after Play. A run this window did read is left to the control's own
+ *  effect. A stop of a run read before this start was asked for is that earlier run's, late: the wait stays. */
+onGameStopped((gameId) => {
+  const read = runsRead.get(gameId);
+  runsRead.delete(gameId);
+  const { at, since } = useLaunchMemo.getState();
+  if (at[gameId] === undefined || since[gameId] !== undefined || (read !== undefined && read < at[gameId])) return;
+  forgetLaunch(gameId);
+});
 
 export interface PlayControl {
   game: GameInstall | null;
@@ -305,6 +321,7 @@ export function usePlayControlSource(activeOwner = true): PlayControl {
     if (!id) return;
     const since = useLaunchMemo.getState().since[id];
     if (running && process && (!since || !sameRun)) {
+      noteRunRead(id);
       if (!sameRun && qc.getQueryData<StartTimeline | null>(["launch_progress", id])?.preferSystem32) {
         qc.setQueryData(["launch_progress", id], null);
       }
