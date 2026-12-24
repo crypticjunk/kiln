@@ -10,9 +10,11 @@
 //   3. The upload tap (mesh_glow.cpp, one hook for both) multiplies the tint and the emissive factor in the packed
 //      instance record on the stack. The renderer's own instance is not written: take the entry away, mark the
 //      instance, and it is packed as the game has it.
-// A fault turns it off for the session (one log line).
+// A fault turns it off for the session (one log line). A colour that has not shown on an entity here for a few seconds
+// says once why.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -41,6 +43,10 @@ enum Phase : int { kOff = 0, kIdle = 1, kActive = 2, kFailed = 3 };
 constexpr uint8_t kDirtyUploadFlag = 2;
 // kiln-game-value: not a game value: the size of the instance record the shader reads (checked before the offsets are used)
 constexpr int64_t kInstanceBytes = 128;
+// kiln-game-value: not a game value: how long a colour may take before the line (as creature models), how often that is
+// looked at, how many lines a session writes, and the reload epoch of the entity look (as outline.cpp)
+constexpr uint64_t kWaitingMs = 5000, kLookMs = 500, kEpoch = 1;
+constexpr uint32_t kToldAtMost = 32;
 
 std::atomic<int> g_phase{kOff};
 int64_t g_renderer_off = 0;
@@ -70,6 +76,7 @@ struct Stage {
     KilnHandle wrap = 0;
     const char* problem = nullptr;  // why it will never be in
     uint32_t tries = 0;
+    uint64_t no_scene = 0;  // slices that had no RenderScene or renderer
 };
 Stage g_stages[3] = {{"dynamic_render_model", KILN_WRAP_AFTER, 0, KILN_GAME_LIST_WRITE},
                      {"move_model", KILN_WRAP_AFTER, 1, KILN_GAME_LIST_READ},
@@ -85,6 +92,18 @@ std::unordered_map<KilnEntity, Packed> g_now;  // this step's colours
 std::vector<std::pair<uintptr_t, uint32_t>> g_marks;
 uint64_t g_step = ~uint64_t{0};
 uint64_t g_stage_session = 0;
+
+// What the stages found of a coloured entity, for the line that says why it doesn't show. Client world thread.
+enum : uint8_t { kMet = 1, kHasComponent = 2, kHasBody = 4 };
+struct Waiting {
+    uint64_t since = 0;  // here and not shown since; 0: not waiting
+    uint8_t found = 0;
+    bool told = false;
+};
+std::unordered_map<KilnEntity, Waiting> g_waiting;
+uint64_t g_looked = 0;
+uint32_t g_told = 0;
+std::atomic<bool> g_off_thread{false};  // a stage got a slice off the world's thread, where it may do nothing
 
 std::atomic<uint32_t> g_applied{0};
 std::atomic<uint64_t> g_upload_count{0}, g_mark_count{0};
@@ -171,7 +190,7 @@ constexpr auto kSliceTime = std::chrono::microseconds(400);
 
 struct Pass {
     KilnGameSlice* slice;
-    const Stage* stage;
+    Stage* stage;
     const KilnWorldApi* world;
     uint32_t left;  // coloured entities of this slice not met yet
     std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
@@ -189,24 +208,34 @@ uint32_t KILN_CALL stage_one(uint64_t* iter, uint32_t, KilnEntity e, void* user)
     uint8_t writable = 0;
     if (!c.renderer) {
         const void* scene = c.world->game_slice_slot(c.slice, iter, KILN_GAME_LIST_SYS_WRITE, c.stage->scene, &size, &writable);
-        if (!scene) return 1;
+        if (!scene) {
+            ++c.stage->no_scene;
+            return 1;
+        }
         uintptr_t r = 0;
         if (!seh_read_ptr(reinterpret_cast<uintptr_t>(scene) + static_cast<uintptr_t>(g_renderer_off), &r)) {
             g_stage_fault.store(true, std::memory_order_release);
             return 1;
         }
-        if (!r) return 1;  // no renderer yet, or no longer (world start and end)
+        if (!r) {  // no renderer yet, or no longer (world start and end)
+            ++c.stage->no_scene;
+            return 1;
+        }
         c.renderer = r;
         g_renderer.store(r, std::memory_order_release);
     }
     const auto* model = static_cast<const uint8_t*>(
         c.world->game_slice_slot(c.slice, iter, c.stage->list, c.stage->component, &size, &writable));
     const uint32_t at = g_model_at.load(std::memory_order_relaxed);
+    uint8_t found = kMet;
     if (model && at + 4 <= size) {
         uint32_t handle = 0;
         std::memcpy(&handle, model + at, 4);
-        g_drawn.observe(e, c.renderer, handle == ~0u ? 0u : handle, want->second, mark);
+        if (handle == ~0u) handle = 0;
+        found = static_cast<uint8_t>(kMet | kHasComponent | (handle ? kHasBody : 0));
+        g_drawn.observe(e, c.renderer, handle, want->second, mark);
     }
+    if (const auto waits = g_waiting.find(e); waits != g_waiting.end()) waits->second.found |= found;
     return --c.left == 0;
 }
 
@@ -232,7 +261,10 @@ void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
         g_phase.load(std::memory_order_acquire) != kActive)
         return;
     if (g_targets.load(std::memory_order_acquire) == 0 && g_applied.load(std::memory_order_relaxed) == 0) return;
-    if (!slice->thread_is_world) return;
+    if (!slice->thread_is_world) {
+        g_off_thread.store(true, std::memory_order_relaxed);
+        return;
+    }
     const KilnWorldApi* w = g_world.load(std::memory_order_acquire);
     // A new world's stage can run before its first Pre, which is what drops the old world's entries (mesh_glow.cpp).
     const uint64_t session = w->game_world_session(KILN_WORLD_CLIENT);
@@ -271,7 +303,7 @@ void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
             mine += g_now.count(*reinterpret_cast<const uint32_t*>(ids + size_t{i} * slice->entity_stride)) ? 1u : 0u;
     }
     if (mine) {
-        Pass c{slice, static_cast<const Stage*>(user), w, mine};
+        Pass c{slice, static_cast<Stage*>(user), w, mine};
         w->game_slice_iterate(slice, &stage_one, &c);
     }
     send_marks();
@@ -361,6 +393,65 @@ void check_wraps() {
     }
 }
 
+// ---- the line ----
+std::string state_of(const Stage& s) {
+    if (s.problem) return s.problem;
+    if (!s.wrap) return "its program isn't in this world yet";
+    KilnGameWrapInfo info{};
+    info.size = sizeof info;
+    if (world()->game_wrap_info(s.wrap, &info) != KILN_OK) return "in";
+    std::string out = info.calls ? "ran " + std::to_string(info.calls) + " times" : std::string("hasn't run");
+    if (s.no_scene) out += ", without a renderer " + std::to_string(s.no_scene) + " times";
+    return out;
+}
+
+std::string what_stops(const Waiting& x) {
+    if (g_phase.load(std::memory_order_acquire) != kActive) return "the colour stage isn't in yet";
+    if (!(x.found & kMet)) {
+        if (g_off_thread.load(std::memory_order_relaxed))
+            return "the game ran the programs that draw it off the world's thread, where Kiln changes nothing";
+        std::string out = "no program that draws models has run over it (a plain prop or a voxel build has none)";
+        for (const Stage& s : g_stages) out += std::string("; ") + s.program + ": " + state_of(s);
+        return out;
+    }
+    if (!(x.found & kHasComponent)) return "it has no ModelComponent";
+    if (!(x.found & kHasBody)) return "its ModelComponent names no body (model handle 0)";
+    return "the game hasn't packed its body since Kiln marked it";
+}
+
+// Never silent, as creature models: an entity that has been in this client's world for a while and doesn't show its colour
+// says once what stops it.
+void tell_waiting(uint64_t now) {
+    if (now - g_looked < kLookMs) return;
+    g_looked = now;
+    std::vector<KilnEntity> wanted;
+    {
+        std::lock_guard lk(g_mu);
+        g_book.coloured(wanted);
+    }
+    std::erase_if(g_waiting, [&](const auto& w) { return !std::binary_search(wanted.begin(), wanted.end(), w.first); });
+    const KilnWorldApi* w = world();
+    if (!w || !w->entity_open) return;
+    for (const KilnEntity e : wanted) {
+        Waiting& x = g_waiting[e];
+        if (x.told) continue;
+        KilnObjectRef ref{};
+        ref.size = sizeof ref;
+        const KilnResult rc = g_drawn.shows(e) ? KILN_ERR_NOT_FOUND
+                                               : w->entity_open(g_owner, kEpoch, KILN_WORLD_CLIENT, 0, e, &ref);
+        if (rc != KILN_OK && rc != KILN_ERR_UNAVAILABLE) {  // shown, or not streamed to this client (yet)
+            x.since = 0;
+        } else if (!x.since) {
+            x.since = now;
+        } else if (now - x.since >= kWaitingMs && g_told < kToldAtMost) {
+            ++g_told;
+            x.told = true;
+            logf(KILN_LOG_WARN, "render: model colours: entity %llu has been here for 5 s and its colour hasn't shown: %s",
+                 static_cast<unsigned long long>(e), what_stops(x).c_str());
+        }
+    }
+}
+
 void KILN_CALL on_client_pre(const KilnTickInfo* tick, void*) {
     if (!tick) return;
     const int phase = g_phase.load(std::memory_order_acquire);
@@ -370,11 +461,13 @@ void KILN_CALL on_client_pre(const KilnTickInfo* tick, void*) {
         return;
     }
     if (!g_want_hooks.load(std::memory_order_acquire)) return;
+    tell_waiting(GetTickCount64());
     if (!ensure_types()) return;
 
     const uint64_t session = client_session();
     if (session != g_pre_session.load(std::memory_order_relaxed)) {
         g_table.clear();
+        g_waiting.clear();
         {
             std::lock_guard lk(g_mu);
             g_book.world(session);
@@ -415,7 +508,9 @@ void on_upload(uintptr_t renderer, uint32_t index, uint8_t* data) {
     if (renderer != g_renderer.load(std::memory_order_acquire)) return;
     Packed p;
     if (!g_table.get(index, &p)) return;
-    if (seh_colour(data, p)) g_upload_count.fetch_add(1, std::memory_order_relaxed);
+    if (!seh_colour(data, p)) return;
+    g_table.saw(index);
+    g_upload_count.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool init() {
