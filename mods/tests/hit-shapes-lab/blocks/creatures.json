@@ -9,7 +9,7 @@
       "run": "Run",
       "dead": "Dead",
       "states": {
-        "bend": { "clip": "Bend", "loop": true }
+        "bend": { "clip": "Hold", "loop": true }
       }
     }
   },
