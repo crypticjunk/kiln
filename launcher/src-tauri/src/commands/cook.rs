@@ -104,7 +104,11 @@ pub async fn cook_run(app: AppHandle, game_id: String, mod_id: Option<String>) -
                     report(active, done, total, failed, job, line, false);
                 },
                 &mut |ev| {
-                    let frac = (ev.total > 0).then(|| ev.current as f32 / ev.total as f32);
+                    // the pre-pass counts from nothing: the task's bar never goes back for it
+                    let done = (ev.total > 0).then(|| (ev.current.min(ev.total) as f32 / ev.total as f32).clamp(0.0, 0.999));
+                    let pct = done.unwrap_or(0.0).max(max_pct.get());
+                    max_pct.set(pct);
+                    let frac = (done.is_some() || pct > 0.0).then_some(pct);
                     let text = if ev.stage == "mod" && ev.total > 0 {
                         format!("Preparing ShroudForge mods: {} ({} of {})", ev.mod_name, ev.current, ev.total)
                     } else {

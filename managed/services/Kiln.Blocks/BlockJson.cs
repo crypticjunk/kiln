@@ -604,8 +604,15 @@ internal static class BlocksStartup
     /// then, the rest at the data pass, after its code defined what they name).</param>
     internal static void CompileLoaded(string? except = null)
     {
-        if (!Mods.All.Any(m => Due(m) && m.Id != except)) return;
-        if (!_counted)
+        if (!Mods.All.Any(m => Due(m) && m.Id != except))
+        {
+            // a compile from inside a mod's OnLoad may have left this pass nothing to do, and it ends no step: end it here
+            if (except == null && !_finished && Lifecycle.ModsLoaded && !Mods.All.Any(Due)) FinishStartStep();
+            return;
+        }
+        // From inside a mod's OnLoad (except) the mods are still loading: compile, and leave the start's steps alone
+        var reportStart = except == null;
+        if (reportStart && !_counted)
         {
             _counted = true;
             try
@@ -632,20 +639,23 @@ internal static class BlocksStartup
                     DoneLoads.Remove(m.Id);
                     continue;
                 }
-                var n = BlockJson.LoadMod(mod, m.Directory, (section, name) => Report($"{m.Id}: {section} {name}"));
+                var n = BlockJson.LoadMod(mod, m.Directory,
+                    reportStart ? (section, name) => Report($"{m.Id}: {section} {name}") : null);
                 BlocksBridge.Log(LogLevel.Info, $"blocks: {m.Id}: {n} block(s) from blocks/*.json, {mod.Errors.Count} error(s)");
             }
         }
         finally
         {
             // every mod of the start attempted (none due any more): the content step is over, "game" begins
-            if (!_finished && !Mods.All.Any(Due))
-            {
-                _finished = true;
-                if (StartProgress.Step("content", "", "", _done, _total == 0 ? 0 : Math.Max(_total, _done)) == StartProgress.Ok)
-                    StartProgress.Step("game", StartProgress.GameLabel(BlocksBridge.IsClient));
-            }
+            if (reportStart && !_finished && !Mods.All.Any(Due)) FinishStartStep();
         }
+    }
+
+    private static void FinishStartStep()
+    {
+        _finished = true;
+        if (StartProgress.Step("content", "", "", _done, _total == 0 ? 0 : Math.Max(_total, _done)) == StartProgress.Ok)
+            StartProgress.Step("game", StartProgress.GameLabel(BlocksBridge.IsClient));
     }
 
     private static void Report(string detail)

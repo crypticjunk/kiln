@@ -58,7 +58,12 @@ pub(crate) fn flush_file(path: &Path) -> Result<()> {
 /// Flushes a folder's entries (the names in it). Windows: nothing to do here (see the module's doc).
 pub(crate) fn flush_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    std::fs::File::open(path).and_then(|d| d.sync_all()).map_err(io_at(path, "flushing"))?;
+    match std::fs::File::open(path).and_then(|d| d.sync_all()) {
+        // A file system that has no flush for folders (some network and FUSE mounts): no more can be done there, and a
+        // save backup on one must not fail for it.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {}
+        flushed => flushed.map_err(io_at(path, "flushing"))?,
+    }
     #[cfg(not(unix))]
     let _ = path;
     #[cfg(test)]

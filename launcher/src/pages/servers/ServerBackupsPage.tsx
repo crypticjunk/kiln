@@ -41,12 +41,13 @@ export default function ServerBackupsPage() {
       : b.source === "mods-off" ? <Badge tone="warn" title={t("servers.backups.modsOffHint")}>{t("servers.backups.modsOff")}</Badge>
       : b.source === "new-build" ? <Badge tone="warn" title={t("servers.backups.newBuildHint")}>{t("servers.backups.newBuild")}</Badge>
       : b.source === "missing-content" ? <Badge tone="warn" title={t("servers.backups.missingContentHint")}>{t("servers.backups.missingContent")}</Badge>
+      : b.source === "replaced" ? <Badge tone="warn">{t("saveBackups.reason.restore")}</Badge>
       : <Badge>{t("servers.backups.tarball")}</Badge>) },
     { key: "created", header: t("servers.backups.madeCol"), width: "200px", render: (b) => <span title={fmtTime(b.created)}>{fmtAgo(b.created)}</span>, sort: (a, b) => a.created.localeCompare(b.created) },
     { key: "bytes", header: t("servers.backups.size"), width: "100px", align: "right", render: (b) => fmtBytes(b.bytes) },
     { key: "act", header: "", width: "56px", render: (b) => (
       <IconButton data-menu-action={t("servers.backups.restore")} data-menu-danger="" icon={<ArchiveRestore size={16} />}
-        label={running && b.source !== "kiln" ? t(b.source === "mods-off" || b.source === "new-build" || b.source === "missing-content" ? "servers.backups.stopToRestoreModsOff" : "servers.backups.stopToRestore") : t("servers.backups.restore")}
+        label={running && b.source !== "kiln" ? t(b.source === "mods-off" || b.source === "new-build" || b.source === "missing-content" || b.source === "replaced" ? "servers.backups.stopToRestoreModsOff" : "servers.backups.stopToRestore") : t("servers.backups.restore")}
         disabled={running && b.source !== "kiln"} onClick={() => setRestore(b)} />
     ) },
   ];

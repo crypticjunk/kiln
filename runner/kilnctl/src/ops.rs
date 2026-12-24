@@ -535,11 +535,18 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// generations, so the sidecars read after the world file always contain the generation of the world file in the
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
+    // one with another prefix too (a host's panel started it): a restore is never taken back under a running server
+    let running = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
+    if running.is_none() {
+        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
+            println!("note: {line}");
+        }
+    }
     let save = save_dir(inst);
     if !save.is_dir() {
         bail!("no savegame folder yet ({})", save.display());
     }
-    if let Some(p) = procs::find_server(&inst.prefix) {
+    if let Some(p) = running {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
@@ -553,9 +560,19 @@ pub fn backup(inst: &Instance) -> Result<PathBuf> {
     let with_data = kiln::kiln_dir(inst).join(KILN_DATA).is_dir();
     let args = backup_args(&file, &save, &inst.dir, with_data)?;
     for attempt in 1..=3 {
+        let journal = kiln_manage::saves::transient_state(&inst.dir);
         let st = Command::new("tar").args(&args).status().context("running tar")?;
         match st.code() {
             Some(0) => {
+                if with_data && (journal.is_none() || kiln_manage::saves::transient_state(&inst.dir) != journal) {
+                    if attempt < 3 {
+                        println!("Kiln's journal of temporary blocks was rewritten during the backup; retrying");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                    println!("note: {}", kiln_manage::saves::TRANSIENT_KEPT_CHANGING);
+                }
+                kiln_manage::saves::flush_backup(&file)?;
                 let len = file.metadata().map(|m| m.len()).unwrap_or(0);
                 let what = if with_data { "savegame + kiln/data" } else { "savegame" };
                 println!("backup {} ({}, {what})", file.display(), human_size(len));
@@ -584,7 +601,12 @@ const KILN_DATA: &str = "data";
 fn backup_args(file: &Path, save: &Path, inst_dir: &Path, with_data: bool) -> Result<Vec<std::ffi::OsString>> {
     let parent = save.parent().context("savegame folder has no parent")?;
     let base = save.file_name().context("savegame folder name")?;
-    let mut a: Vec<std::ffi::OsString> = vec!["-czf".into(), file.into(), "--exclude=*.tmp-*".into()];
+    let mut a: Vec<std::ffi::OsString> = vec![
+        "-czf".into(),
+        file.into(),
+        "--exclude=*.tmp-*".into(),
+        "--exclude=*.before-restore-*".into(),
+    ];
     // tar stores a link as the link, which would leave the world out: followed when one of the two folders is one (as
     // kiln-manage's server/backup.rs does)
     if save.is_symlink() || inst_dir.join("kiln").join(KILN_DATA).is_symlink() {
@@ -918,6 +940,38 @@ pub fn list() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A host's panel starts the server's exe itself, with a prefix of its own, after a launcher's restore was cut short:
+    /// `kilnctl backup` (a cron job) must not exchange the save folder under it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_backup_takes_no_cut_restore_back_under_a_running_server() {
+        let root = std::env::temp_dir().join(format!("kilnctl-backup-running-{}", std::process::id()));
+        let (server, aside) = (root.join("server"), root.join("backups/before-restore-20261224T000000Z"));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, world) in [(&server, "the running server's"), (&aside, "from before the restore")] {
+            std::fs::create_dir_all(dir.join("savegame")).unwrap();
+            std::fs::write(dir.join("savegame/3ad85aea"), world).unwrap();
+        }
+        let marker = serde_json::json!({"backup": "b.tar.gz", "save": "savegame", "aside": aside, "began": 4_000_000_000i64,
+                                        "paths": [{"at": "savegame", "was": true}]});
+        std::fs::write(server.join(".kiln-restore.json"), marker.to_string()).unwrap();
+        let inst = config::parse("backup-running", &root.join("instance.toml"), &format!("dir = {:?}\nbackup_dir = {:?}\nwine = \"system\"\n",
+            server.to_str().unwrap(), root.join("backups").to_str().unwrap()), &root).unwrap();
+        // ends when its input closes
+        let mut running = Command::new("sh").arg0("enshrouded_server.exe").args(["-c", "read x"]).current_dir(&server)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let world = || std::fs::read_to_string(server.join("savegame/3ad85aea")).unwrap();
+        let made = backup(&inst);
+        let while_running = world();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        made.unwrap();
+        assert_eq!(while_running, "the running server's");
+        backup(&inst).unwrap();
+        assert_eq!(world(), "from before the restore");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn sample_bundle_deploy_preserves_opt_outs_when_new_defaults_require_them() {
         // Isolate DataDirs::locate in a child test process instead of changing this process's environment.
@@ -984,10 +1038,10 @@ mod tests {
     fn backup_args_save_then_kiln_data() {
         let a = backup_args(Path::new("/b/x.tar.gz"), Path::new("/srv/x/savegame"), Path::new("/srv/x"), true).unwrap();
         let a: Vec<String> = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        assert_eq!(a, ["-czf", "/b/x.tar.gz", "--exclude=*.tmp-*", "-C", "/srv/x", "savegame", "-C", "/srv/x", "kiln/data"]);
+        assert_eq!(a, ["-czf", "/b/x.tar.gz", "--exclude=*.tmp-*", "--exclude=*.before-restore-*", "-C", "/srv/x", "savegame", "-C", "/srv/x", "kiln/data"]);
         let b = backup_args(Path::new("/b/x.tar.gz"), Path::new("/elsewhere/save"), Path::new("/srv/x"), false).unwrap();
-        assert_eq!(b.len(), 6);
-        assert_eq!(b[5], "save");
+        assert_eq!(b.len(), 7);
+        assert_eq!(b[6], "save");
     }
 
     /// The archive of a linked save folder holds the world, not the link.
@@ -1024,6 +1078,9 @@ mod tests {
         std::fs::write(world.join("manifests/0000003007-1793770110.json"), b"{}").unwrap();
         std::fs::write(world.join("blobs/ab/ab12.json"), b"{}").unwrap();
         std::fs::write(world.join("blobs/ab/ab12.json.tmp-7-1"), b"partial").unwrap();
+        std::fs::create_dir_all(inst.join("kiln/data/spawn")).unwrap();
+        std::fs::write(inst.join("kiln/data/spawn/3ad85aea.json"), b"{}").unwrap();
+        std::fs::write(inst.join("kiln/data/spawn/3ad85aea.json.before-restore-20261224T000000Z"), b"{}").unwrap();
         let file = root.join("b.tar.gz");
         let st = Command::new("tar").args(backup_args(&file, &inst.join("savegame"), &inst, true).unwrap()).status().unwrap();
         assert!(st.success());
@@ -1032,7 +1089,9 @@ mod tests {
         assert!(list.lines().any(|l| l == "savegame/world0.ksd"), "{list}");
         assert!(list.lines().any(|l| l.ends_with("manifests/0000003007-1793770110.json")), "{list}");
         assert!(list.lines().any(|l| l.ends_with("blobs/ab/ab12.json")), "{list}");
+        assert!(list.lines().any(|l| l.ends_with("spawn/3ad85aea.json")), "{list}");
         assert!(!list.contains(".tmp-"), "{list}");
+        assert!(!list.contains(".before-restore-"), "{list}");
         let restore = root.join("restore");
         std::fs::create_dir_all(&restore).unwrap();
         assert!(Command::new("tar").arg("-xzf").arg(&file).arg("-C").arg(&restore).status().unwrap().success());

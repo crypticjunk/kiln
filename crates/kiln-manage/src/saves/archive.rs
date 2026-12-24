@@ -847,6 +847,8 @@ pub fn archive_slot_in(
             "Quit Enshrouded before archiving and freeing a save slot.",
         ));
     }
+    // a profile switch that was cut short would bring back what this frees, or archive the other profile's world
+    super::profile_saves::recover_pending_locked(dirs, install, saves, running)?;
 
     let groups = scan_grouped_slots(saves)?;
     let group = groups
@@ -1291,6 +1293,8 @@ pub fn restore_archive_in(
             "Quit Enshrouded before restoring an archived save.",
         ));
     }
+    // a profile switch that was cut short would take the restored world out of its slot again
+    super::profile_saves::recover_pending_locked(dirs, install, saves, running)?;
 
     let dir = archive_dir(dirs, install, archive_id)?;
     // Verify EVERY archived file before touching any live file.

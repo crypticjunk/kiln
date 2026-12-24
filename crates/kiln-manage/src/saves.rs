@@ -594,23 +594,39 @@ pub(super) fn copy_verified(src: &Path, dst: &Path) -> Result<(u64, String)> {
     }
     let tmp = dst.with_file_name(format!(".{}.kiln-tmp", dst.file_name().unwrap_or_default().to_string_lossy()));
     std::fs::copy(src, &tmp)?;
+    let _ = crate::util::make_writable(&tmp);
     let (want, size) = hash::sha256_file(src)?;
     let (got, _) = hash::sha256_file(&tmp)?;
     if want != got {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::new(ErrorCode::HashMismatch, format!("{} changed while it was copied", src.display())));
     }
-    std::fs::rename(&tmp, dst).inspect_err(|_| {
+    crate::util::rename_replace_new(&tmp, dst).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })?;
     Ok((size, want))
 }
 
+/// Removes the `.<id>.partial` folders a backup cut short left under a locked backup root: half copies of files that
+/// were not changed yet.
+fn remove_stale_partials(root: &Path) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.len() > ".partial".len() + 1 && name.starts_with('.') && name.ends_with(".partial") {
+            let p = e.path();
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                let _ = crate::util::make_tree_writable(&p);
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+}
+
 fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(v)? + "\n")?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    let mut bytes = serde_json::to_vec_pretty(v)?;
+    bytes.push(b'\n');
+    crate::durable::replace(path, &bytes)
 }
 
 /// Keep at most KEEP automatic backups, including protected copies. The oldest pre-mods-off snapshot may be the
@@ -700,6 +716,7 @@ fn backup_into_checked(
     let now = SystemTime::now();
     let root = &store.write;
     std::fs::create_dir_all(root)?;
+    remove_stale_partials(root);
     // `<stamp>`, then `<stamp>-2`, `-3`, ... above every id of that second (also pruned ones' successors), so the
     // order of ids is the order of creation
     let base = stamp(now);
@@ -731,7 +748,9 @@ fn backup_into_checked(
             }
             for (rel, src) in files_of_checked(&d, guarded)? {
                 backup_relative(&rel)?;
-                let (size, sha256) = copy_verified(&src, &partial.join(&d.label).join(&rel))?;
+                let dst = partial.join(&d.label).join(&rel);
+                let (size, sha256) = copy_verified(&src, &dst)?;
+                crate::durable::flush_file(&dst)?;
                 entries.push(BackupEntry { dir: d.label.clone(), rel, source: src.display().to_string(), size, sha256 });
             }
         }
@@ -774,7 +793,10 @@ fn backup_into_checked(
     };
     let m = BackupManifest { format: 1, game_id: store.game_id.to_string(), backup: backup.clone(), entries };
     // a full disk can stop the manifest too: the copied files must not stay behind and take the room a later try needs
-    if let Err(e) = write_json(&partial.join(BACKUP_JSON), &m).and_then(|()| Ok(std::fs::rename(&partial, root.join(&id))?)) {
+    let publish = write_json(&partial.join(BACKUP_JSON), &m)
+        .and_then(|()| crate::durable::flush_tree(&partial))
+        .and_then(|()| crate::durable::rename_dir(&partial, &root.join(&id)));
+    if let Err(e) = publish {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
@@ -812,7 +834,9 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated.
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
+/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
+/// drive holds is restored as any other.)
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
@@ -826,6 +850,51 @@ pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
         }
     }
     Ok(p)
+}
+
+/// The line for a backup that is kept although the journal of temporary blocks was rewritten during every try. The
+/// server reads such a pair (native/services/build/transient_journal.cpp: a log of another generation than its
+/// snapshot's is skipped or replayed on top), and a server that is that busy is the one that needs its backup.
+pub const TRANSIENT_KEPT_CHANGING: &str = "Kiln's journal of temporary blocks was rewritten during every try; the backup is \
+    kept, and in it that journal can be a moment older or newer than the world";
+
+/// What tells a rewritten journal of temporary blocks (`kiln/data/kiln.build/transient/<world>.bin/.log` under `server`)
+/// from an untouched one: the snapshots' sha256 and the logs' first 24 bytes, which name their generation. Callers
+/// wrapping `tar` compare it before and after: a file replaced by a rename is one tar does not notice. A log that only
+/// grew is no change: a busy server appends to it all the time, and its end is skipped when it is torn. None: a file
+/// went away meanwhile or could not be read (tar says so itself, when it is there).
+pub fn transient_state(server: &Path) -> Option<Vec<(String, String)>> {
+    let dir = server.join("kiln").join("data").join("kiln.build").join("transient");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.ok()?;
+        let (name, path) = (entry.file_name().to_string_lossy().to_ascii_lowercase(), entry.path());
+        let log = name.ends_with(".log");
+        if !(log || name.ends_with(".bin")) || !path.symlink_metadata().ok()?.is_file() {
+            continue;
+        }
+        let mark = if log {
+            let mut head = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(&path).ok()?, 24), &mut head).ok()?;
+            hash::sha256_hex(&head)
+        } else {
+            hash::sha256_file(&path).ok()?.0
+        };
+        out.push((name, mark));
+    }
+    out.sort();
+    Some(out)
+}
+
+/// Puts a finished backup file and its name on the disk itself: a world reset deletes the world right after it.
+pub fn flush_backup(file: &Path) -> Result<()> {
+    crate::durable::flush_file(file)?;
+    file.parent().map_or(Ok(()), crate::durable::flush_dir)
 }
 
 pub(super) fn kiln_restore_folder(label: &str) -> Option<&'static str> {
@@ -855,6 +924,11 @@ pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], bac
         return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves").with_detail(serde_json::json!({"pid": p.pid})));
     }
     let _core = new_build_lock(&install.path)?;
+    // A profile switch that was cut short is settled first: the next start would put its saves over the restored ones.
+    // One that cannot be settled does not keep the player from restoring a backup.
+    if install.kind == GameKind::Client {
+        let _ = profile_saves::recover_pending_locked(dirs, install, saves, &|| Ok(false));
+    }
     restore_in(&client_store(dirs, install, active_profile(dirs, install)), saves, backup_id).map(|_| ())
 }
 
@@ -902,16 +976,70 @@ struct RestoreFile {
     target: PathBuf,
     staged: PathBuf,
     original: PathBuf,
-    moved: bool,
+    /// `original` holds what is under `target`, which stays there until it is replaced.
+    preserved: bool,
     installed: bool,
+    /// Putting it back failed: `original` stays beside the target.
+    keep_original: bool,
+    #[cfg(windows)]
+    was_readonly: bool,
 }
 
-/// Stage and verify the whole restore first, then retain originals by rename until every replacement succeeded.
+/// Makes `target`'s content safe at `backup` while `target` stays under its name, so a power cut never leaves the name
+/// without a file: a hard link, else (FAT32, exFAT, a network share) a flushed and verified copy.
+pub(super) fn preserve_original(target: &Path, backup: &Path) -> Result<()> {
+    if std::fs::hard_link(target, backup).is_ok() {
+        return Ok(());
+    }
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(backup)?;
+    let copied = (|| -> Result<()> {
+        std::io::copy(&mut std::fs::File::open(target)?, &mut out)?;
+        out.sync_all()?;
+        if hash::sha256_file(backup)? != hash::sha256_file(target)? {
+            return Err(Error::new(ErrorCode::HashMismatch, format!("{} changed while it was copied", target.display())));
+        }
+        Ok(())
+    })();
+    drop(out);
+    copied.inspect_err(|_| {
+        let _ = std::fs::remove_file(backup);
+    })
+}
+
+/// Windows: the replaced file was read-only and is back under its name.
+#[cfg(windows)]
+pub(super) fn restore_readonly(path: &Path) {
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        let mut perms = m.permissions();
+        perms.set_readonly(true);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+/// Removes the staged copies a restore cut short left in `dir`: copies of a backup. A `.original.kiln-tmp` stays, it may
+/// be the only copy beside the game (0.2.0-dev.33.30 and older moved the file away first).
+fn cleanup_restore_temps(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".kiln-restore-") && name.ends_with(".kiln-tmp") && !name.ends_with(".original.kiln-tmp") {
+            let p = e.path();
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
+                let _ = crate::util::make_writable(&p);
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Stage and verify the whole restore first, then replace each file in one rename, so every name holds its old or its new
+/// content at every moment; what was there is kept beside it until every replacement succeeded.
 /// An ordinary copy/rename failure rolls back all replacements, including files that did not exist before.
 pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<()> {
     let tag = hash::hex(&crate::util::random_bytes::<16>()?);
     let mut files: Vec<RestoreFile> = Vec::new();
     let mut created_dirs = Vec::new();
+    let mut parents = std::collections::BTreeSet::new();
     let run = (|| -> Result<()> {
         for (i, (src, target, sha, size)) in plan.iter().enumerate() {
             let parent = target.parent().ok_or_else(|| Error::invalid("restore target has no parent"))?;
@@ -922,10 +1050,23 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
                 p = p.parent().ok_or_else(|| Error::invalid("restore target has no root"))?;
             }
             for d in missing.into_iter().rev() { std::fs::create_dir(&d)?; created_dirs.push(d); }
+            // refused before any file is replaced
+            match std::fs::symlink_metadata(target) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            parents.insert(parent.to_path_buf());
             let staged = parent.join(format!(".kiln-restore-{tag}-{i}.kiln-tmp"));
             let original = parent.join(format!(".kiln-restore-{tag}-{i}.original.kiln-tmp"));
             let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
-            files.push(RestoreFile { target: target.clone(), staged: staged.clone(), original, moved: false, installed: false });
+            files.push(RestoreFile {
+                target: target.clone(), staged: staged.clone(), original, preserved: false, installed: false,
+                keep_original: false,
+                #[cfg(windows)]
+                was_readonly: false,
+            });
             std::io::copy(&mut std::fs::File::open(src)?, &mut out)?;
             out.sync_all()?;
             drop(out);
@@ -939,30 +1080,64 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             }
             let _ = i;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() => { std::fs::rename(&f.target, &f.original)?; f.moved = true; }
+                Ok(m) if m.is_file() => {
+                    preserve_original(&f.target, &f.original)?;
+                    f.preserved = true;
+                    // Windows replaces no read-only file
+                    #[cfg(windows)]
+                    if m.permissions().readonly() {
+                        f.was_readonly = true;
+                        crate::util::make_writable(&f.target)?;
+                    }
+                }
                 Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
-            std::fs::rename(&f.staged, &f.target)?;
+            #[cfg(test)]
+            tests::power(tests::Step::Preserved(i))?;
+            crate::util::rename_replace_new(&f.staged, &f.target)?;
             f.installed = true;
+            #[cfg(test)]
+            tests::power(tests::Step::Installed(i))?;
         }
         Ok(())
     })();
-    let mut rollback_error = None;
+    #[cfg(test)]
+    if run.as_ref().is_err_and(tests::is_power_cut) { return run; }
+    let mut rollback_error: Option<String> = None;
     if run.is_err() {
-        for f in files.iter().rev() {
-            let undo = if f.moved { std::fs::rename(&f.original, &f.target) }
-                else if f.installed { std::fs::remove_file(&f.target) } else { Ok(()) };
-            if let Err(e) = undo { rollback_error = Some(e); }
+        for f in files.iter_mut().rev().filter(|f| f.installed) {
+            let undo = if f.preserved {
+                crate::util::rename_replace_new(&f.original, &f.target).map_err(|e| e.message)
+            } else {
+                std::fs::remove_file(&f.target).map_err(|e| e.to_string())
+            };
+            #[cfg(test)]
+            let undo = if tests::ROLLBACK_FAILS.with(|x| x.get()) { Err("held".to_string()) } else { undo };
+            if let Err(e) = undo {
+                f.keep_original = f.preserved;
+                rollback_error = Some(e);
+            }
         }
     }
+    // the new names are on disk before a copy of the old content goes
+    let flushed = parents.iter().fold(true, |ok, p| crate::durable::flush_dir(p).is_ok() && ok);
     for f in &files {
+        let _ = crate::util::make_writable(&f.staged);
         let _ = std::fs::remove_file(&f.staged);
-        // If rollback failed, retain all remaining originals beside the targets for recovery.
-        if run.is_ok() { let _ = std::fs::remove_file(&f.original); }
+        if !f.keep_original && flushed {
+            let _ = crate::util::make_writable(&f.original);
+            let _ = std::fs::remove_file(&f.original);
+        }
+        #[cfg(windows)]
+        if run.is_err() && !f.keep_original && f.was_readonly {
+            restore_readonly(&f.target);
+        }
     }
-    if run.is_err() {
+    if run.is_ok() {
+        for p in &parents { cleanup_restore_temps(p); }
+    } else {
         for d in created_dirs.iter().rev() { let _ = std::fs::remove_dir(d); }
     }
     if let Some(e) = rollback_error { return Err(Error::new(ErrorCode::Io, format!("restore failed and rollback needs recovery: {e}"))); }
@@ -2665,5 +2840,161 @@ mod tests {
             source: "manual".into(),
         };
         assert_eq!(local_settings_dirs(&g), vec![base.join("keen games").join("Enshrouded"), base.join("Enshrouded")]);
+    }
+
+    // ---- power cuts (0.2.0-dev.33.31) ----
+
+    /// The steps of a restore or a save switch after which a test cuts the power: what is on disk stays as it is.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Step {
+        /// Every incoming file of a save switch is staged, no live file was touched.
+        Staged,
+        /// The live file of entry `i` was made safe and its replacement is not yet under its name.
+        Preserved(usize),
+        /// The incoming file of entry `i` is under its name.
+        Installed(usize),
+    }
+
+    thread_local! {
+        static CUT: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+        /// Putting a replaced file back fails (a file another program holds).
+        pub(super) static ROLLBACK_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    const POWER_CUT: &str = "SIMULATED_POWER_CUT";
+
+    pub(super) fn cut_after(step: Step) { CUT.with(|c| c.set(Some(step))); }
+
+    pub(super) fn power(step: Step) -> Result<()> {
+        if CUT.with(|c| c.get()) != Some(step) { return Ok(()); }
+        CUT.with(|c| c.set(None));
+        Err(Error::new(ErrorCode::Io, POWER_CUT))
+    }
+
+    pub(super) fn is_power_cut(e: &Error) -> bool { e.message == POWER_CUT }
+
+    fn fresh(what: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("kiln-saves-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn holds(dir: &Path, content: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| std::fs::read(e.path()).is_ok_and(|c| c == content))
+    }
+
+    #[test]
+    fn a_power_cut_at_any_step_of_a_restore_leaves_every_file_under_its_name() {
+        let root = fresh("restore-power");
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        for step in (0..3).flat_map(|i| [Step::Preserved(i), Step::Installed(i)]) {
+            let dir = root.join(format!("{step:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (world, info, new) = (dir.join("world0.ksd"), dir.join("world0_info"), dir.join("world1.ksd"));
+            std::fs::write(&world, b"current world").unwrap();
+            std::fs::write(&info, b"current info").unwrap();
+            // what a power cut in 33.30's restore left: the only copy beside its missing file
+            std::fs::write(dir.join(".kiln-restore-0-9.original.kiln-tmp"), b"only copy").unwrap();
+            let plan: Vec<_> = [&world, &info, &new].into_iter()
+                .map(|p| (src.clone(), p.clone(), hash::sha256_hex(b"restored"), 8)).collect();
+            cut_after(step);
+            assert!(is_power_cut(&restore_files(&plan).unwrap_err()), "{step:?}");
+            for (path, was) in [(&world, &b"current world"[..]), (&info, &b"current info"[..])] {
+                let now = std::fs::read(path).unwrap_or_else(|e| panic!("{step:?}: {} is gone: {e}", path.display()));
+                assert!(now == was || now == b"restored", "{step:?}: {} holds {now:?}", path.display());
+            }
+            assert!(std::fs::read(&new).map_or(true, |c| c == b"restored"), "{step:?}");
+            // the same restore again finishes, clears the half-made copies and keeps the older only copy
+            restore_files(&plan).unwrap();
+            for path in [&world, &info, &new] { assert_eq!(std::fs::read(path).unwrap(), b"restored"); }
+            let staged: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".kiln-restore-") && !n.ends_with(".original.kiln-tmp")).collect();
+            assert!(staged.is_empty(), "{step:?}: {staged:?}");
+            assert!(holds(&dir, b"only copy"), "{step:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_restore_that_cannot_roll_back_keeps_the_replaced_file() {
+        let root = fresh("restore-stuck");
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        let (world, info) = (root.join("world0.ksd"), root.join("world0_info"));
+        std::fs::write(&world, b"current world").unwrap();
+        std::fs::write(&info, b"current info").unwrap();
+        let plan: Vec<_> = [&world, &info].into_iter()
+            .map(|p| (src.clone(), p.clone(), hash::sha256_hex(b"restored"), 8)).collect();
+        RESTORE_FAIL_AT.with(|n| n.set(Some(1)));
+        ROLLBACK_FAILS.with(|f| f.set(true));
+        let failed = restore_files(&plan).unwrap_err();
+        RESTORE_FAIL_AT.with(|n| n.set(None));
+        ROLLBACK_FAILS.with(|f| f.set(false));
+        assert!(failed.message.contains("needs recovery"), "{failed:?}");
+        assert!(holds(&root, b"current world"), "the replaced world is still beside its file");
+        assert_eq!(std::fs::read(&info).unwrap(), b"current info");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_backup_is_on_disk_before_it_gets_its_name() {
+        let (root, _, backups, saves) = server_fixture("backup-flush");
+        let store = server_store(&backups, "lab");
+        let (made, events) = crate::durable::recording(|| backup_into(&store, &saves, BackupReason::Manual, None, None, None));
+        let folder = store.write.join(made.unwrap().id);
+        let published = events.iter()
+            .position(|e| matches!(e, crate::durable::Event::Rename { to, .. } if *to == folder))
+            .unwrap_or_else(|| panic!("published durably: {events:?}"));
+        for name in ["3ad85aea", "3ad85aea_info", "world.json", BACKUP_JSON] {
+            assert!(events[..published].iter().any(|e| matches!(e, crate::durable::Event::File(p)
+                if p.file_name() == Some(std::ffi::OsStr::new(name)))), "{name} not flushed: {events:?}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// /proc has no flush for folders, as some network and FUSE mounts have none: a backup folder there still works.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_cannot_be_flushed_is_no_error() {
+        crate::durable::flush_dir(Path::new("/proc")).unwrap();
+        assert!(crate::durable::flush_dir(Path::new("/proc/no-such-folder")).is_err());
+    }
+
+    #[test]
+    fn a_backup_removes_the_half_copy_a_power_cut_left() {
+        let (root, _, backups, saves) = server_fixture("backup-partial");
+        let store = server_store(&backups, "lab");
+        let half = store.write.join(".20200101-000000.partial");
+        std::fs::create_dir_all(half.join("savegame")).unwrap();
+        std::fs::write(half.join("savegame/3ad85aea"), b"half").unwrap();
+        for other in [".partial", "mine.partial", ".keep"] { std::fs::create_dir_all(store.write.join(other)).unwrap(); }
+        backup_into(&store, &saves, BackupReason::Manual, None, None, None).unwrap();
+        assert!(!half.exists());
+        for other in [".partial", "mine.partial", ".keep"] { assert!(store.write.join(other).is_dir(), "{other}"); }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Windows: an antivirus reading the world for a moment lets nobody rename over it.
+    #[cfg(windows)]
+    #[test]
+    fn a_restore_waits_for_a_file_held_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = fresh("restore-held");
+        let src = root.join("backup");
+        std::fs::write(&src, b"restored").unwrap();
+        let world = root.join("world0.ksd");
+        std::fs::write(&world, b"current world").unwrap();
+        // FILE_SHARE_READ only: no rename or delete while it is open
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&world).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(held);
+        });
+        restore_files(&[(src, world.clone(), hash::sha256_hex(b"restored"), 8)]).unwrap();
+        reader.join().unwrap();
+        assert_eq!(std::fs::read(&world).unwrap(), b"restored");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
