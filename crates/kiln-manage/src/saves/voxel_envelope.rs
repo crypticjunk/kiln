@@ -405,7 +405,7 @@ pub(super) fn plain_directory(dir: &Path) -> bool {
         n.eq_ignore_ascii_case("userdata") || n.eq_ignore_ascii_case("Saved Games")
     })).unwrap_or(dir);
     let mut current = root.to_owned();
-    let plain = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::quick::import_is_link(&m));
+    let plain = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::util::is_link_path(path, &m));
     plain(&current) && dir.strip_prefix(root).is_ok_and(|rest| rest.iter().all(|part| {
         current.push(part);
         plain(&current)
@@ -414,6 +414,10 @@ pub(super) fn plain_directory(dir: &Path) -> bool {
 
 fn scan_slot(path: &Path, steam_id: Option<String>, remaining: &mut usize) -> Option<(WorldVoxelEnvelope, bool)> {
     if !plain_directory(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))) {
+        return None;
+    }
+    let pre_md = std::fs::symlink_metadata(path).ok()?;
+    if !pre_md.is_file() || crate::util::is_link_path(path, &pre_md) {
         return None;
     }
     let mut open = std::fs::OpenOptions::new();
@@ -425,12 +429,16 @@ fn scan_slot(path: &Path, steam_id: Option<String>, remaining: &mut usize) -> Op
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt;
-        open.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        // Keep FILE_FLAG_OPEN_REPARSE_POINT for plain files to block TOCTOU link swaps, while letting
+        // verified safe storage/cloud reparse points (OneDrive, dedup, WOF) open and read normally.
+        if pre_md.file_attributes() & 0x400 == 0 {
+            open.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+        }
     }
     let mut file = open.open(path).ok()?;
     let md = file.metadata().ok()?;
-    if !md.is_file() || crate::quick::import_is_link(&md) {
+    if !md.is_file() || crate::util::is_link_path(path, &md) {
         return None;
     }
     let parsed = scan_reader(&mut file, md.len(), remaining)?;
@@ -504,7 +512,7 @@ impl Walk {
                 continue;
             };
             let recurse = source.recursive && (include_backups || !name.eq_ignore_ascii_case("backup"));
-            if crate::quick::import_is_link(&md) || (world && !md.is_file()) {
+            if crate::util::is_link_path(&path, &md) || (world && !md.is_file()) {
                 self.incomplete |= world || recurse;
                 if world { self.unchecked_worlds.push(path.display().to_string()); }
                 continue;
