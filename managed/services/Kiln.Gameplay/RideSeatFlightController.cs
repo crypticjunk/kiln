@@ -297,7 +297,7 @@ internal sealed class RideSeatFlightController
 
     private RideReason Driven(FlightResult result, double seconds)
     {
-        if (result == FlightResult.Accepted || result == FlightResult.Suspended)
+        if (result == FlightResult.Accepted)
         {
             _unreadyTime = 0;
             return RideReason.None;

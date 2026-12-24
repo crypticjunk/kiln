@@ -5052,15 +5052,15 @@ void test_flight_waits_for_a_body_that_is_not_ready() {
             steered(h, 3400);
             const auto r = h.read(a);
             const auto s = h.inspect(a);
-            const bool waits = r.step == h.step && r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+            const bool waits = r.step == h.step && r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_NOT_READY &&
                                r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 &&
                                r.commanded[0] == 0 && r.commanded[1] == 0 && r.commanded[2] == 0 &&
                                r.take_off == KILN_FLIGHT_NOT_READY && s.phase == KILN_FLIGHT_AIRBORNE &&
                                s.result == KILN_FLIGHT_ACCEPTED && flight_owns_body(3400);
             CHECK(waits);
             if (!waits) break;
-            // DriveFlightVelocity reports Suspended, yet keeps the newest order for once the body moves again.
-            CHECK(h.fly(a, {15, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
+            // DriveFlightVelocity keeps returning Accepted (preserving 0.2.0-dev.33.28-33.30 callers) and stores the order.
+            CHECK(h.fly(a, {15, 0, 0}) == KILN_FLIGHT_ACCEPTED);
             h.tick();
             CHECK(h.invoke_store(true, 3400).velocity.x == 15);
         }
@@ -5085,8 +5085,9 @@ void test_flight_waits_for_a_body_that_is_not_ready() {
 }
 
 // When MovementCollider.isWorldColliderReady drops (even before Actor.IsReadyForGameplay clears), ResolveActorCollider
-// snaps CurrentTransform back to LastTransform every step: ReadFlight reports Suspended with zero velocity and
-// DriveFlightVelocity returns Suspended, while InspectFlight stays on the stable Airborne phase.
+// snaps CurrentTransform back to LastTransform every step: ReadFlight reports Suspended / NotReady with zero velocity,
+// while DriveFlightVelocity keeps returning Accepted (so 0.2.0-dev.33.28-33.30 callers do not drop their flight/lease
+// or flood logs) and InspectFlight stays on the stable Airborne phase.
 void test_flight_suspended_when_world_collider_not_ready() {
     Harness h;
     CHECK(h.register_flight());
@@ -5100,20 +5101,35 @@ void test_flight_suspended_when_world_collider_not_ready() {
     CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE && h.read(a).result == KILN_FLIGHT_ACCEPTED && h.read(a).velocity[0] == 20);
 
     // Server stops moving the body: isWorldColliderReady = false while Velocity still holds 20 m/s.
+    flight_lines();
     body.collider_world_ready = false;
-    // Even before the next Pre ticks, DriveFlightVelocity and ReadFlight see the suspended body immediately.
-    CHECK(h.fly(a, {20, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
+    // Simulate an old-style 0.2.0-dev.33.28-33.30 caller that checks DriveFlightVelocity == Accepted every tick and
+    // would abort/log on any other FlightResult.
+    bool old_caller_dropped = false;
+    int old_caller_errors = 0;
+    auto old_caller_tick = [&](FlightVector vel) {
+        if (h.fly(a, vel) != KILN_FLIGHT_ACCEPTED) {
+            old_caller_dropped = true;
+            ++old_caller_errors;
+        }
+    };
+    old_caller_tick({20, 0, 0});
+    CHECK(!old_caller_dropped && old_caller_errors == 0);
     auto r = h.read(a);
-    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_NOT_READY &&
           r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 &&
           r.commanded[0] == 0 && r.commanded[1] == 0 && r.commanded[2] == 0);
-    steered(h, 3430, 5);
+    for (int i = 0; i < 60 * 3; ++i) {
+        old_caller_tick({18, 0, 0});
+        steered(h, 3430);
+    }
+    CHECK(!old_caller_dropped && old_caller_errors == 0 && flight_owns_body(3430));
+    CHECK(says(flight_lines(), 1, "not ready for gameplay"));  // single log line, no flood
     r = h.read(a);
     const auto s = h.inspect(a);
-    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_NOT_READY &&
           r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0);
     CHECK(s.phase == KILN_FLIGHT_AIRBORNE && s.result == KILN_FLIGHT_ACCEPTED);  // 33.28 stable InspectFlight
-    CHECK(h.fly(a, {18, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
 
     // Server moves the body again: resumes Airborne / Accepted with real velocity and keeps the newest order.
     body.collider_world_ready = true;
@@ -5121,7 +5137,9 @@ void test_flight_suspended_when_world_collider_not_ready() {
     steered(h, 3430, 2);
     r = h.read(a);
     CHECK(r.phase == KILN_FLIGHT_AIRBORNE && r.result == KILN_FLIGHT_ACCEPTED && r.velocity[0] == 18);
-    CHECK(h.fly(a, {18, 0, 0}) == KILN_FLIGHT_ACCEPTED);
+    CHECK(h.invoke_store(true, 3430).velocity.x == 18);
+    old_caller_tick({18, 0, 0});
+    CHECK(!old_caller_dropped && old_caller_errors == 0);
 
     // Also a body flying under the engine (no Kiln flight) reads Suspended and zero velocity when held still.
     auto& wild = h.add_entity(3431);
@@ -5284,7 +5302,7 @@ void test_landing_waits_for_a_body_that_is_not_ready() {
         h.ray_reason = "NotLoaded";
         for (int i = 0; i < 60 * 6; ++i) steered(h, 3420);
         auto r = h.read(a);
-        CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+        CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_NOT_READY &&
               r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 && h.stops() == 0);
         body.actor_flags = kReadyBit | kFlyingBit;
         h.ray_reason = nullptr;
@@ -5318,9 +5336,9 @@ void test_landing_waits_for_a_body_that_is_not_ready() {
         body.actor_flags = kFlyingBit;
         h.ray_reason = "NotLoaded";
         for (int i = 0; i < 60 * 6; ++i) steered(h, 3421);
-        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED && h.read(a).result == KILN_FLIGHT_RESULT_SUSPENDED &&
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED && h.read(a).result == KILN_FLIGHT_NOT_READY &&
               h.read(a).velocity[0] == 0);
-        CHECK(h.fly(a, {11, -2, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
+        CHECK(h.fly(a, {11, -2, 0}) == KILN_FLIGHT_ACCEPTED);
         h.tick();
         CHECK(h.invoke_store(true, 3421).velocity.x == 11);
         body.actor_flags = kReadyBit | kFlyingBit;

@@ -2176,9 +2176,10 @@ KilnResult flight_submit_velocity(KilnOwner owner, const KilnFlightVelocity* q, 
     std::memcpy(f->pivot, pivot, sizeof f->pivot);
     if (pivoted) attitude_want();
     f->command_step = step;
-    // The server is not moving this body right now: keep the order for when it resumes, and tell the caller honestly.
-    const bool suspended = f->reached_air && body_not_ready(q->authority.body.entity);
-    *result = suspended ? uint32_t{KILN_FLIGHT_RESULT_SUSPENDED} : uint32_t{KILN_FLIGHT_ACCEPTED};
+    // Keep returning Accepted even while the server holds the body still (isWorldColliderReady == 0 / not ready for
+    // gameplay): the newest order is stored for seamless resume, and 0.2.0-dev.33.28-33.30 callers comparing with
+    // Accepted keep their flight/ride alive. ReadFlight and FlightPhaseChangedEvent report FlightPhase.Suspended.
+    *result = KILN_FLIGHT_ACCEPTED;
     return KILN_OK;
 }
 
@@ -2293,17 +2294,17 @@ KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightR
             break;
     }
     if (in_force) {
-        const bool suspended = f->reached_air && body_not_ready(entity);
+        const bool not_ready = body_not_ready(entity);
+        const bool suspended = f->reached_air && not_ready;
         if (suspended) {
             // The server snaps CurrentTransform back to LastTransform every step here: actual movement is zero.
             out->velocity[0] = out->velocity[1] = out->velocity[2] = 0;
             out->commanded[0] = out->commanded[1] = out->commanded[2] = 0;
-            if (f->phase == FlightPhase::Airborne || f->phase == FlightPhase::Landing) {
+            if (f->phase == FlightPhase::Airborne || f->phase == FlightPhase::Landing)
                 out->phase = KILN_FLIGHT_SUSPENDED;
-                out->result = KILN_FLIGHT_RESULT_SUSPENDED;
-            } else {
-                out->result = KILN_FLIGHT_NOT_READY;
-            }
+            out->result = KILN_FLIGHT_NOT_READY;
+        } else if (not_ready) {
+            out->result = KILN_FLIGHT_NOT_READY;
         }
         out->flags |= KILN_FLIGHT_READING_PROFILE;
         out->mode = f->mode;

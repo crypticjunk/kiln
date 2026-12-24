@@ -50,11 +50,6 @@ public enum FlightResult
     NotStarted = 5,
     /// <summary>A suitable site or supported contact could not be confirmed within the landing window.</summary>
     LandingAborted = 6,
-    /// <summary>The server is not moving this body now, for example because no player is near enough for its world area to
-    /// be active. The flight stays in force and keeps the latest velocity order until the body moves again. Reported by
-    /// <see cref="CreatureControl.DriveFlightVelocity"/> and <see cref="CreatureControl.ReadFlight"/>. Since 1.0.</summary>
-    [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
-    Suspended = 7,
 }
 
 /// <summary>Limits held for one flight lease transition.</summary>
@@ -294,7 +289,10 @@ public static unsafe partial class CreatureControl
     /// <remarks>Kiln passes the velocity on as it is: no smoothing, no gravity and no limit of speed, sink or height. The
     /// creature has all of it at once, in the step after the order. When the server is not moving this body now (for example,
     /// no player is near enough for its world area to be active), this call stores the latest order for when it resumes and
-    /// returns <see cref="FlightResult.Suspended"/> instead of <see cref="FlightResult.Accepted"/>. Only at the side of the world Kiln stops a flying body in
+    /// still returns <see cref="FlightResult.Accepted"/> so existing callers do not drop the flight; inspect
+    /// <see cref="CreatureControl.ReadFlight"/> (which reports <see cref="FlightPhase.Suspended"/>,
+    /// <see cref="FlightResult.NotReady"/> and zero velocity) or <see cref="FlightPhaseChangedEvent"/> to detect suspension.
+    /// Only at the side of the world Kiln stops a flying body in
     /// every mode, 1 m before the edge, because the game deletes a creature that leaves it: the body slides along there as along a wall. The game's own
     /// countdown for a player outside the world starts only past the edge itself, so a rider never sees it there. A late call (code of the mod after it unloaded: from a thread, a timer or an await) asks nothing and answers
     /// <see cref="FlightResult.NoAuthority"/>.</remarks>

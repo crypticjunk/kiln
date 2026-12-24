@@ -5,5 +5,5 @@
   "apiVersion": "0.2",
   "entryAssembly": "FlightSuspendedLab.dll",
   "side": "server",
-  "description": "End-phase lab probe for FlightPhase.Suspended and FlightResult.Suspended when every player is horizontally far from a flying creature, vs high straight above."
+  "description": "Automated bot-runnable lab probe for FlightPhase.Suspended and zero velocity when every player is horizontally far from a flying creature, vs high straight above."
 }

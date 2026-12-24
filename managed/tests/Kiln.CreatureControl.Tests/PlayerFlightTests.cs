@@ -561,7 +561,7 @@ public sealed unsafe class PlayerFlightTests
     [InlineData(FlightPhase.Airborne, FlightResult.LandingAborted, 1ul, true)]
     [InlineData(FlightPhase.Landing, FlightResult.NotReady, 1ul, true)]
     [InlineData(FlightPhase.Falling, FlightResult.NotReady, 1ul, true)]
-    [InlineData(FlightPhase.Suspended, FlightResult.Suspended, 1ul, true)]
+    [InlineData(FlightPhase.Suspended, FlightResult.NotReady, 1ul, true)]
     [InlineData(FlightPhase.Suspended, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Airborne, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Grounded, FlightResult.NotStarted, 1ul, false)]
@@ -573,13 +573,13 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(under, CreatureControl.InFlight(new FlightReading { Phase = phase, Result = result, Step = step }));
 
     [Fact]
-    public void Suspended_flight_marshals_phase_result_and_zero_velocity() => OnStub(kiln =>
+    public void Suspended_flight_marshals_phase_result_and_zero_velocity_and_preserves_33_28_callers() => OnStub(kiln =>
     {
-        _stub.NextDriveResult = (uint)FlightResult.Suspended;
+        _stub.NextDriveResult = (uint)FlightResult.Accepted;
         _stub.NextReading = new CreatureControlNative.FlightReadingReply
         {
             Phase = (uint)FlightPhase.Suspended,
-            Result = (uint)FlightResult.Suspended,
+            Result = (uint)FlightResult.NotReady,
             TakeOff = (uint)FlightResult.NotReady,
             Step = 42,
             CommandStep = 42,
@@ -592,9 +592,10 @@ public sealed unsafe class PlayerFlightTests
         var (drive, read) = kiln.Run(() => (
             CreatureControl.DriveFlightVelocity(Authority, new FlightVelocity(new(20, 0, 0), Vector3.UnitX)),
             CreatureControl.ReadFlight(Authority)));
-        Assert.Equal(FlightResult.Suspended, drive);
+        // Old-style 0.2.0-dev.33.28-33.30 callers compare DriveFlightVelocity with Accepted; suspension is surfaced on ReadFlight.
+        Assert.Equal(FlightResult.Accepted, drive);
         Assert.Equal(FlightPhase.Suspended, read.Phase);
-        Assert.Equal(FlightResult.Suspended, read.Result);
+        Assert.Equal(FlightResult.NotReady, read.Result);
         Assert.Equal(Vector3.Zero, read.Velocity);
         Assert.Equal(Vector3.Zero, read.CommandedVelocity);
         Assert.True(CreatureControl.InFlight(read));

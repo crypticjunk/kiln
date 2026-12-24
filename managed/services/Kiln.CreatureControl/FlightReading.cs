@@ -285,9 +285,8 @@ public readonly record struct FlightReading
     public FlightPhase Phase { get; init; }
 
     /// <summary>Accepted while a flight of Kiln's can be steered; else why not: <see cref="FlightResult.NotStarted"/> where
-    /// there is none, <see cref="FlightResult.NotReady"/> also while the lease still waits, and
-    /// <see cref="FlightResult.Suspended"/> when the server is not moving this body now (with
-    /// <see cref="FlightPhase.Suspended"/>). Null only in an empty value.</summary>
+    /// there is none, and <see cref="FlightResult.NotReady"/> while the lease still waits or when the server is not moving
+    /// this body now (with <see cref="FlightPhase.Suspended"/>). Null only in an empty value.</summary>
     public FlightResult? Result { get; init; }
 
     /// <summary>The server step of this reading, zero when nothing was read.</summary>

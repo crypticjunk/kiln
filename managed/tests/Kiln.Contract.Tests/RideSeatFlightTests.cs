@@ -841,23 +841,28 @@ public sealed class RideSeatFlightTests
             {
                 Step = 10,
                 Phase = FlightPhase.Suspended,
-                Result = FlightResult.Suspended,
+                Result = FlightResult.NotReady,
                 Velocity = Vector3.Zero,
                 CommandedVelocity = Vector3.Zero,
             },
-            NextDriveResult = FlightResult.Suspended,
+            NextDriveResult = FlightResult.Accepted,
         };
         var (seats, binding, id) = ActivateFlight(new RideFlight(RideFlightMode.Hover, ValidProfile), api);
         binding.CurrentInput = Input(Vector2.UnitY, Vector3.UnitZ, step: 3);
 
-        // Even beyond the 2 s unready timeout, Suspended reading keeps the ride active and surfaces FlightPhase.Suspended.
+        // Even beyond the 2 s unready timeout, Suspended reading keeps the ride active and surfaces FlightPhase.Suspended,
+        // while an old-style caller checking DriveFlight == Accepted never drops the ride or logs errors.
+        var oldCallerErrors = 0;
         for (var i = 0; i < 6; i++)
         {
             Step(seats, 0.6);
             var snap = seats.Inspect(id, 5);
             Assert.Equal(RideStatus.Active, snap.Status);
             Assert.Equal(FlightPhase.Suspended, snap.FlightPhase);
+            if (api.DriveFlight(binding.Snapshot!, Vector3.UnitX, Vector3.UnitX) != FlightResult.Accepted)
+                oldCallerErrors++;
         }
+        Assert.Equal(0, oldCallerErrors);
 
         // Voluntary landing is refused while suspended (stays Active; does not force teardown).
         var refusedEnd = seats.End(id, 5);

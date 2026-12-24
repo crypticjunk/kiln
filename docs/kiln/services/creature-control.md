@@ -403,9 +403,11 @@ have to stand there first, and your ground orders count again at once.
 **A creature that isn't ready for gameplay keeps its flight.** The game takes that word back (and marks its movement
 collider not ready for the world) while the terrain or the scene around the creature isn't loaded horizontally around any
 player — for example when every player is far away along the ground (height alone does not unload it). The server holds
-the creature in place then. The flight stays in force with its latest order, `ReadFlight` reports `FlightPhase.Suspended`,
-`FlightResult.Suspended` and zero `Velocity` (and `DriveFlightVelocity` returns `FlightResult.Suspended`), while
-`InspectFlight` keeps reporting the underlying phase. It goes on by itself once the server moves the body again. After
+the creature in place then. The flight stays in force with its latest order: `ReadFlight` reports `FlightPhase.Suspended`,
+`FlightResult.NotReady` and zero `Velocity` / `CommandedVelocity` (and `FlightPhaseChangedEvent` fires
+`Airborne` → `Suspended`), while `DriveFlightVelocity` still returns `FlightResult.Accepted` (storing the newest order
+for resume so 0.2.0-dev.33.28–33.30 callers do not drop their flight) and `InspectFlight` keeps reporting the underlying
+phase. It goes on by itself once the server moves the body again. After
 30 seconds it is over (`LostAuthority`). A dead or removed creature ends its flight at once.
 
 **kiln.log says why a flight ended by itself.** One line when it turns to `LostAuthority`, `TimedOut` or `Falling`, or waits and
