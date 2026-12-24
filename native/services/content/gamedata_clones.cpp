@@ -64,7 +64,9 @@
 #include "services/kiln_capacity.h"
 #include "services/kiln_capacity_util.hpp"
 #include "services/kiln_caps.h"
+#include "services/kiln_creatures.h"
 #include "services/kiln_hooks.h"
+#include "services/kiln_world.h"
 
 // kiln.content's loca texts (newcontent.cpp): `json` = "text" or {"en": "...", "de": "..."}. Linked weakly: without
 // it (an older newcontent.cpp) the stub below answers and clones keep the base's texts.
@@ -1652,18 +1654,59 @@ bool grow_arrays(const Def& d, const TType* type, std::vector<uint8_t>* bytes, s
     return true;
 }
 
+constexpr const char* kHitShapeBaseColliderTemplate = "Enemy_Collider_Fogger_Soldier_Chest_and_Weakspot";
+
+bool hit_shapes_ready_for_strip(std::string* why) {
+    if (g_api && g_api->feature && !g_api->feature(KilnStr{"creatures.hit_shapes", 20})) {
+        if (why) *why = "creatures.hit_shapes feature is unavailable on this build";
+        return false;
+    }
+    if (!greg(KILN_GD_TEMPLATES).lookup(kHitShapeBaseColliderTemplate)) {
+        if (why) *why = std::string("base collider template ") + kHitShapeBaseColliderTemplate + " is absent on this build";
+        return false;
+    }
+    const bool server = g_api && g_api->size >= offsetof(KilnApi, side) + sizeof(g_api->side) &&
+                        g_api->side && g_api->side() == KILN_SIDE_SERVER;
+    if (g_api && g_api->service) {
+        const auto* w = static_cast<const KilnWorldApi*>(g_api->service(KilnStr{"kiln.world", 10}, 1));
+        if (w) {
+            if (w->header.size < offsetof(KilnWorldApi, capabilities) + sizeof(w->capabilities) ||
+                !w->capabilities || !(w->capabilities() & KILN_WORLD_CAP_WRITE_OTHER)) {
+                if (why) *why = "kiln.world write_other capability is unavailable";
+                return false;
+            }
+        } else if (server) {
+            if (why) *why = "kiln.world service is not loaded";
+            return false;
+        }
+        const auto* c = static_cast<const KilnCreaturesApi*>(g_api->service(KilnStr{"kiln.creatures", 14}, 1));
+        if (c) {
+            if (c->header.size < offsetof(KilnCreaturesApi, hit_shapes_status) + sizeof(c->hit_shapes_status) ||
+                !c->hit_shapes_bind || !c->hit_shapes_status) {
+                if (why) *why = "kiln.creatures does not expose the 1.0 hit shapes table";
+                return false;
+            }
+        } else if (server) {
+            if (why) *why = "kiln.creatures service is not loaded";
+            return false;
+        }
+    }
+    return true;
+}
+
 // "stripCombatColliders": true (templates): clears the "Combat" bit from every shape's flags.isA and every entry's
 // combinedFlags.isA inside ColliderResourceComponent, disabling shapes whose isA becomes 0, while preserving
 // Interaction (corpse looting), Steering, Solid, etc. Used by bodies with custom joint-attached HitShapes.
 bool strip_combat_colliders(const Def& d, const TType* type, std::vector<uint8_t>* bytes, std::string* err) {
     if (!d.strip_combat_colliders || d.placeholder) return true;
-    // When joint-attached hit shapes are unavailable on this game build, keep the parent's root Combat colliders so
-    // creatures remain hittable instead of losing all combat colliders.
-    if (g_api && g_api->feature && !g_api->feature(KilnStr{"creatures.hit_shapes", 20})) {
+    // When joint-attached hit shapes (or their base collider template / runtime services) are unavailable on this
+    // game build, keep the parent's root Combat colliders so creatures remain hittable instead of losing all colliders.
+    std::string skip_why;
+    if (!hit_shapes_ready_for_strip(&skip_why)) {
         static std::atomic<bool> warned_off{false};
         if (!warned_off.exchange(true, std::memory_order_relaxed)) {
-            LOGW("gamedata: creatures.hit_shapes is unavailable on this build; keeping root combat colliders on %s so creatures remain hittable",
-                 d.name.c_str());
+            LOGW("gamedata: %s; keeping root combat colliders on %s so creatures remain hittable",
+                 skip_why.c_str(), d.name.c_str());
         }
         return true;
     }

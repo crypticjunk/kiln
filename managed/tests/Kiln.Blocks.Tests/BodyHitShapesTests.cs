@@ -24,6 +24,7 @@ public sealed class BodyHitShapesTests : IDisposable
     public void Dispose()
     {
         HitShapesRuntime.BackendOverride = null;
+        HitShapesRuntime.OpsOverride = null;
         _npc.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, true);
     }
@@ -316,5 +317,155 @@ public sealed class BodyHitShapesTests : IDisposable
             creature != target
                 ? []
                 : parts.Select(p => new LiveHitShape(p.Part, p.JointIndex, p.Joint, p.Name, p.Factor, p.Enabled, p.Enabled)).ToList();
+    }
+
+    [Fact]
+    public void Runtime_attach_uses_Transient_and_NoTrack_and_survives_partial_spawn_and_mod_unload_reload()
+    {
+        var ops = new FakeRuntimeOps();
+        HitShapesRuntime.OpsOverride = ops;
+
+        var tplGuid = new Guid("bbbbbbbb-cccc-4ddd-8eee-ffffffff0001");
+        var groups = new List<HitShapeGroup>
+        {
+            new(Guid.NewGuid(), "hs-test.boss.hs.0", 0, "head", "head", 2.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            new(Guid.NewGuid(), "hs-test.boss.hs.1", 1, "guard", "guard", 0.0f, false, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+            new(Guid.NewGuid(), "hs-test.boss.hs.2", 2, "tail", "tail", 1.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+        };
+        var creature = new NpcCreature
+        {
+            Mod = "hs-test",
+            Name = "boss",
+            Variant = "hs-test:boss",
+            Template = "hs-test.boss",
+            TemplateGuid = tplGuid,
+            Owner = Creatures.OwnerKey.Named("test:hs-test"),
+            HitShapeGroups = groups,
+        };
+        NpcRuntime.Register(creature);
+        Assert.NotNull(NpcRuntime.Of("hs-test:boss"));
+
+        // 1. Normal attach: spawns all 3 children with SpawnFlags.Transient | SpawnFlags.NoTrack, binds under blocks:hit_shapes owner (not mod owner!)
+        var parent1 = new EntityId(1001);
+        ops.Alive.Add(parent1);
+        HitShapesRuntime.Attach(creature, parent1);
+        Assert.True(HitShapesRuntime.IsAttached(parent1));
+        Assert.Equal(3, ops.SpawnCalls.Count);
+        Assert.All(ops.SpawnCalls, call =>
+        {
+            Assert.True((call.Options.Flags & SpawnFlags.Transient) != 0);
+            Assert.True((call.Options.Flags & SpawnFlags.NoTrack) != 0);
+        });
+        Assert.NotEqual(creature.Owner.Native, ops.LastBindOwner);
+        Assert.Equal(3, ops.BoundCount(parent1));
+
+        // 2. Partial spawn failure (pool full after 1 of 3 shapes): binds the 1 spawned shape so creature stays hittable!
+        var parent2 = new EntityId(1002);
+        ops.Alive.Add(parent2);
+        ops.FailAfterSpawns = 1;
+        HitShapesRuntime.Attach(creature, parent2);
+        Assert.True(HitShapesRuntime.IsAttached(parent2));
+        Assert.Equal(1, ops.BoundCount(parent2));
+        Assert.Empty(ops.Destroyed);
+
+        // 3. Full spawn failure (0 parts): leaves unbound and retries once pool frees up.
+        var parent3 = new EntityId(1003);
+        ops.Alive.Add(parent3);
+        ops.FailAfterSpawns = 0;
+        HitShapesRuntime.Attach(creature, parent3);
+        Assert.False(HitShapesRuntime.IsAttached(parent3));
+        ops.FailAfterSpawns = int.MaxValue;
+        HitShapesRuntime.Attach(creature, parent3);
+        Assert.True(HitShapesRuntime.IsAttached(parent3));
+        Assert.Equal(3, ops.BoundCount(parent3));
+
+        // 4. Mod unload: NpcRuntime.Forget removes ByVariant (no poll respawn loop), HitShapesRuntime.Unload keeps
+        // living creatures' colliders alive AND re-enables disabled shapes ("guard") so creatures never become unhittable!
+        NpcRuntime.Forget("hs-test");
+        Assert.Null(NpcRuntime.Of("hs-test:boss"));
+        HitShapesRuntime.Unload("hs-test");
+        Assert.True(HitShapesRuntime.IsAttached(parent1));
+        Assert.Empty(ops.Unbound);
+        Assert.Empty(ops.Destroyed);
+        Assert.Contains((parent1, "guard", true), ops.ToggleCalls);
+
+        // 5. Mod reload: Register replaces profile and re-attaches living creatures cleanly (unbind + destroy old + bind new).
+        var reloadedGroups = new List<HitShapeGroup>
+        {
+            new(Guid.NewGuid(), "hs-test.boss.hs.0", 0, "head", "head", 3.0f, true, Vector3.Zero, Quaternion.Identity, HitShapeKind.Box, []),
+        };
+        var reloaded = new NpcCreature
+        {
+            Mod = "hs-test",
+            Name = "boss",
+            Variant = "hs-test:boss",
+            Template = "hs-test.boss",
+            TemplateGuid = tplGuid,
+            Owner = Creatures.OwnerKey.Named("test:hs-test:v2"),
+            HitShapeGroups = reloadedGroups,
+        };
+        NpcRuntime.Register(reloaded);
+        Assert.Contains(parent1, ops.Unbound);
+        Assert.True(ops.Destroyed.Count >= 3);
+        Assert.True(HitShapesRuntime.IsAttached(parent1));
+        Assert.Equal(1, ops.BoundCount(parent1));
+    }
+
+    private sealed class FakeRuntimeOps : IHitShapesRuntimeOps
+    {
+        private uint _nextEntity = 5000;
+        public HashSet<EntityId> Alive { get; } = [];
+        public List<(string Template, SpawnOptions Options)> SpawnCalls { get; } = [];
+        public List<EntityRef> Destroyed { get; } = [];
+        public List<EntityId> Unbound { get; } = [];
+        public List<(EntityId Parent, string Name, bool Enabled)> ToggleCalls { get; } = [];
+        public Dictionary<uint, int> BoundParts { get; } = [];
+        public ulong LastBindOwner { get; private set; }
+        public int FailAfterSpawns { get; set; } = int.MaxValue;
+        private int _spawnsInBatch;
+
+        public bool OnServerTick => true;
+        public bool IsAvailable(out string? reason) { reason = null; return true; }
+        public bool Exists(EntityId entity) => Alive.Contains(entity);
+        public bool IsDead(EntityId entity) => false;
+        public bool TryGetPosition(EntityId entity, out WorldPosition pos) { pos = new WorldPosition(1, 2, 3); return true; }
+        public byte[]? ReadFaction(EntityId entity) => [2];
+
+        public (bool Ok, EntityRef Entity, string? Reason) TrySpawn(string templateName, WorldPosition pos, SpawnOptions options)
+        {
+            if (_spawnsInBatch >= FailAfterSpawns)
+            {
+                _spawnsInBatch = 0;
+                return (false, EntityRef.None, "entity pool full");
+            }
+            _spawnsInBatch++;
+            SpawnCalls.Add((templateName, options));
+            return (true, new EntityRef(new EntityId(_nextEntity++), 0), null);
+        }
+
+        public void DestroyIfAlive(EntityRef entity) => Destroyed.Add(entity);
+
+        public int Bind(ulong owner, EntityId parent, ReadOnlySpan<HitShapesNative.PartDesc> descs)
+        {
+            _spawnsInBatch = 0;
+            LastBindOwner = owner;
+            BoundParts[parent.Value] = descs.Length;
+            return HitShapesNative.Ok;
+        }
+
+        public void Unbind(EntityId parent)
+        {
+            Unbound.Add(parent);
+            BoundParts.Remove(parent.Value);
+        }
+
+        public int SetEnabled(EntityId parent, string name, bool enabled)
+        {
+            ToggleCalls.Add((parent, name, enabled));
+            return 1;
+        }
+
+        public IReadOnlyList<LiveHitShape> Get(EntityId parent, IReadOnlyDictionary<int, string>? jointNames) => [];
+        public int BoundCount(EntityId parent) => BoundParts.GetValueOrDefault(parent.Value);
     }
 }

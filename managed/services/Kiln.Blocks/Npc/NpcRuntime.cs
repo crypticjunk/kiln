@@ -796,9 +796,20 @@ internal static class NpcRuntime
     internal static void Register(NpcCreature c)
     {
         lock (Gate) ByVariant[c.Variant] = c;
+        if (c.HitShapeGroups.Count > 0) HitShapesRuntime.Register(c);
         if (c.Brain == null && c.HitShapeGroups.Count == 0) return;
         EnsureTick();
         if (c.Brain != null) PetsRuntime.Brains ??= PetBrainHost.Instance;   // a creature with a brain may be a brain pet (PetMovementMode.Brain)
+    }
+
+    internal static void Forget(string modId)
+    {
+        if (string.IsNullOrEmpty(modId)) return;
+        lock (Gate)
+        {
+            foreach (var key in ByVariant.Where(kv => string.Equals(kv.Value.Mod, modId, StringComparison.Ordinal)).Select(kv => kv.Key).ToList())
+                ByVariant.Remove(key);
+        }
     }
 
     internal static NpcCreature? Of(string variant)
@@ -1124,9 +1135,9 @@ internal static class NpcRuntime
         HitShapesRuntime.Prune();
         List<NpcCreature> tracked;
         lock (Gate) tracked = ByVariant.Values.Where(c => c.Brain != null || c.HitShapeGroups.Count > 0).ToList();
-        if (tracked.Count == 0) return;
         var anyBrain = tracked.Any(c => c.Brain != null);
-        var anyHitShapes = tracked.Any(c => c.HitShapeGroups.Count > 0);
+        var anyHitShapes = tracked.Any(c => c.HitShapeGroups.Count > 0) || HitShapesRuntime.HasProfiles;
+        if (!anyBrain && !anyHitShapes) return;
         foreach (var e in World.Find("Enemy01BehaviorState"))
         {
             bool driven;
@@ -1134,11 +1145,19 @@ internal static class NpcRuntime
             var attached = !anyHitShapes || HitShapesRuntime.IsAttached(e);
             if (driven && attached) continue;
             var v = CreatureVariants.Of(e);
+            var tpl = Spawn.Inspect(e)?.Template ?? Guid.Empty;
             var c = v != null ? tracked.FirstOrDefault(x => x.Variant == v.Id) : null;
-            if (c == null && Spawn.Inspect(e)?.Template is { } g) c = tracked.FirstOrDefault(x => x.TemplateGuid == g && x.TemplateGuid != Guid.Empty);
-            if (c == null) continue;
-            if (c.HitShapeGroups.Count > 0 && !attached) HitShapesRuntime.Attach(c, e);
-            if (c.Brain != null && !driven) Spawned(c, e);
+            if (c == null && tpl != Guid.Empty) c = tracked.FirstOrDefault(x => x.TemplateGuid == tpl && x.TemplateGuid != Guid.Empty);
+            if (c != null)
+            {
+                if (c.HitShapeGroups.Count > 0 && !attached) HitShapesRuntime.Attach(c, e);
+                if (c.Brain != null && !driven) Spawned(c, e);
+            }
+            else if (!attached && HitShapesRuntime.TryGetProfile(v?.Id, tpl) is { } persistentProfile)
+            {
+                // Persistent stripped template whose defining mod unloaded: keep newly spawned instances hittable.
+                HitShapesRuntime.AttachProfile(persistentProfile, e);
+            }
         }
     }
 

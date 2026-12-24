@@ -2252,11 +2252,8 @@ void test_strip_combat_colliders() {
 
     const char* kStrippedGuid = "70000000-0000-4000-8000-000000000091";
     const char* kKeptGuid = "70000000-0000-4000-8000-000000000092";
+    const char* kMissingBaseColliderGuid = "70000000-0000-4000-8000-000000000090";
     std::string err;
-    check(define_any(KILN_GD_TEMPLATES, {{"guid", kStrippedGuid}, {"name", "Stripped_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
-          "define stripped clone: " + err);
-    check(define_any(KILN_GD_TEMPLATES, {{"guid", kKeptGuid}, {"name", "Kept_Creature"}, {"base", "Base_Creature_Colliders"}}, &err) == KILN_OK,
-          "define unstripped clone: " + err);
 
     auto read_u32_field = [&](const char* guid, const std::string& path) -> uint32_t {
         const auto& bytes = *fake::served_res.at(res_key(guid, fake::t_template));
@@ -2279,6 +2276,26 @@ void test_strip_combat_colliders() {
         return *reinterpret_cast<const uint8_t*>(rs[0].node.addr);
     };
 
+    // 1. Before Enemy_Collider_Fogger_Soldier_Chest_and_Weakspot exists in templates, stripCombatColliders MUST keep
+    // root Combat colliders so creatures never become unhittable on a build where that base template was renamed/removed.
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kMissingBaseColliderGuid}, {"name", "MissingBaseCollider_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define clone when base collider template missing: " + err);
+    check(read_u32_field(kMissingBaseColliderGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
+          "missing base collider template keeps Combat in combinedFlags");
+    check(read_u8_field(kMissingBaseColliderGuid, "ColliderResourceComponent.colliders[0].dataArray[0].enabled") == 1u,
+          "missing base collider template keeps combat shape enabled");
+
+    // Now register the base child collider template so normal stripping activates.
+    add_game_template("Enemy_Collider_Fogger_Soldier_Chest_and_Weakspot", "10000000-0000-4000-8000-000000000098",
+                      fake::make_template("Enemy_Collider_Fogger_Soldier_Chest_and_Weakspot", {
+                          {&fake::t_current_transform, {}, nullptr},
+                      }));
+
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kStrippedGuid}, {"name", "Stripped_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define stripped clone: " + err);
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kKeptGuid}, {"name", "Kept_Creature"}, {"base", "Base_Creature_Colliders"}}, &err) == KILN_OK,
+          "define unstripped clone: " + err);
+
     for (int mode = 0; mode < 2; ++mode) {
         const std::string pfx = "ColliderResourceComponent.colliders[" + std::to_string(mode) + "]";
         // Stripped clone: Combat bit (1) cleared everywhere; Interaction (2) & Steering (4) preserved
@@ -2296,7 +2313,7 @@ void test_strip_combat_colliders() {
         check(read_u8_field(kKeptGuid, pfx + ".dataArray[0].enabled") == 1u, "unstripped combat shape enabled");
     }
 
-    // When creatures.hit_shapes feature is unavailable on a game build, stripCombatColliders must keep the parent's
+    // 2. When creatures.hit_shapes feature is unavailable on a game build, stripCombatColliders must keep the parent's
     // root Combat colliders intact so creatures stay hittable.
     const char* kFallbackGuid = "70000000-0000-4000-8000-000000000093";
     auto prev_feat = kc::g_fake_api.feature;
@@ -2313,6 +2330,35 @@ void test_strip_combat_colliders() {
         check(read_u32_field(kFallbackGuid, pfx + ".dataArray[0].flags.isA") == 1u, "fallback combat shape kept");
         check(read_u8_field(kFallbackGuid, pfx + ".dataArray[0].enabled") == 1u, "fallback combat shape stays enabled");
     }
+
+    // 3. When kiln.world lacks KILN_WORLD_CAP_WRITE_OTHER or kiln.creatures is an older table without hit_shapes rows,
+    // stripCombatColliders must also keep parent root Combat colliders intact.
+    auto prev_svc = kc::g_fake_api.service;
+    static KilnWorldApi s_world_no_write{};
+    s_world_no_write.header = {sizeof(KilnWorldApi), 1};
+    s_world_no_write.capabilities = []() -> uint64_t { return 0; };
+    kc::g_fake_api.service = [](KilnStr name, uint32_t) -> const void* {
+        if (name.ptr && std::string_view(name.ptr, name.len) == "kiln.world") return &s_world_no_write;
+        return nullptr;
+    };
+    const char* kNoWriteGuid = "70000000-0000-4000-8000-000000000094";
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kNoWriteGuid}, {"name", "NoWriteOther_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define clone when kiln.world lacks write_other: " + err);
+    check(read_u32_field(kNoWriteGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
+          "missing write_other keeps root Combat colliders");
+
+    static KilnCreaturesApi s_old_creatures{};
+    s_old_creatures.header = {static_cast<uint32_t>(offsetof(KilnCreaturesApi, hit_shapes_bind)), 1};
+    kc::g_fake_api.service = [](KilnStr name, uint32_t) -> const void* {
+        if (name.ptr && std::string_view(name.ptr, name.len) == "kiln.creatures") return &s_old_creatures;
+        return nullptr;
+    };
+    const char* kOldCreaturesGuid = "70000000-0000-4000-8000-000000000095";
+    check(define_any(KILN_GD_TEMPLATES, {{"guid", kOldCreaturesGuid}, {"name", "OldCreatures_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
+          "define clone when kiln.creatures lacks 1.0 hit shapes rows: " + err);
+    check(read_u32_field(kOldCreaturesGuid, "ColliderResourceComponent.colliders[0].combinedFlags.isA") == 7u,
+          "old kiln.creatures table keeps root Combat colliders");
+    kc::g_fake_api.service = prev_svc;
 }
 
 }  // namespace
