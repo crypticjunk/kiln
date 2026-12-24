@@ -163,7 +163,8 @@ def _recipe_player_states(a, doc):
 
 
 def cmd_recipe(a):
-    doc = recipe.load(a.recipe)
+    mod = B.mod_dir_of(a.recipe)
+    doc = B.leaving_out(mod, lambda: recipe.load(a.recipe))
     recipe.out_dir(a.recipe, doc)  # before anything is read or written: a cook writes into the mod's assets/cooked only
     others = [] if a.no_dispatch else recipe.other_tools(doc)
     if a.check:
@@ -175,7 +176,8 @@ def cmd_recipe(a):
         rc = _dispatch(a, doc, ["--update-manifest"] if a.update_manifest else []) if others else 0
         return _recipe_player_states(a, doc) or rc
     t, k, tinfo = _types(a)
-    r = recipe.Run(a.recipe, t, k).run(update_manifest=a.update_manifest, game_info={"version": k.version} if k else None, types_info=tinfo)
+    r = B.leaving_out(mod, lambda: recipe.Run(a.recipe, t, k).run(update_manifest=a.update_manifest,
+                                                                  game_info={"version": k.version} if k else None, types_info=tinfo))
     _say_run(r)
     rc = _dispatch(a, doc, ["--update-manifest"] if a.update_manifest else []) if others else 0
     # An NPC body's sources include its model's material blocks, which modelcook (dispatched above) makes from the glTF on a mod's first

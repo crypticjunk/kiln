@@ -630,8 +630,13 @@ class Run:
             try:
                 deferred = B.body_step(self.p, st, body_specs)
                 r = fn(st)
+            except RecipeError as e:
+                e.blocks = B.blame(self.doc, st, str(e))
+                raise
             except (B.BlocksError, K.SkeletonError, G.GraphError, ValueError) as e:
-                raise RecipeError(f"step {i} ({st['op']}): {e}") from e
+                failed = RecipeError(f"step {i} ({st['op']}): {e}")
+                failed.blocks = B.blame(self.doc, st, str(e))
+                raise failed from e
             if deferred:
                 deferred_files.update(e["file"] for e in self.entries[before:])
             r["step"] = i

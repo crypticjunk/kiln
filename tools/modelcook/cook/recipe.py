@@ -590,9 +590,13 @@ def _make_models(k, t, plan, jobs, say):
                 args, kwargs, mesh = step["model"]
                 if say and len(models) > 1:
                     say(f"modelcook: model {n + 1} of {len(models)}")
-                made = farm.result(n) if farm else None
-                if made is None:
-                    made = S.model(k, t, *args, shared=shared, mesh=mesh, **kwargs)
+                try:
+                    made = farm.result(n) if farm else None
+                    if made is None:
+                        made = S.model(k, t, *args, shared=shared, mesh=mesh, **kwargs)
+                except Exception as e:
+                    e.blocks = step["blocks"]
+                    raise
                 shared.used(mesh)
                 n += 1
                 yield step, made
@@ -679,7 +683,7 @@ def run(path, k, t, exe_sha256=None, update_manifest=False, given=None, jobs=1, 
             want = {"model": "keen::RenderModel", "visual": "keen::ecs::TemplateResource"}[op]
             if base_id is not None and inputs[base_id]["type"] != want:
                 raise RecipeError(f"step {i} ({op}): base {base_id} is a {inputs[base_id]['type']}, needs {want}")
-            step = {"i": i, "op": op, "st": st, "deferred": deferred}
+            step = {"i": i, "op": op, "st": st, "deferred": deferred, "blocks": AB.blame(doc, st) if AB is not None else []}
             if op == "model":
                 gl = [str(base_dir / st["gltf"])] + [str(base_dir / x) for x in st.get("lods", [])]
                 model_file = model_key(base_dir, st["gltf"], mod_dir)  # the step's own name for it (a loop below takes "key")
@@ -730,6 +734,7 @@ def run(path, k, t, exe_sha256=None, update_manifest=False, given=None, jobs=1, 
                                   dict(name=st.get("name"), stem=st.get("stem"), subdir=out))
             plan.append(step)
     except Exception as e:
+        e.blocks = AB.blame(doc, st) if AB is not None else []
         unreadable = e
 
     boxes = RU.Shared()  # a server's: one mesh's box for all its looks
@@ -742,7 +747,11 @@ def run(path, k, t, exe_sha256=None, update_manifest=False, given=None, jobs=1, 
             if "side" in step:
                 args, kwargs = step["side"]
                 said["sidecar"] = f"{out}/{_stem_of(st)}.model.json"
-                files[said["sidecar"]] = S.server_side(k, t, *args, shared=boxes, **kwargs)
+                try:
+                    files[said["sidecar"]] = S.server_side(k, t, *args, shared=boxes, **kwargs)
+                except Exception as e:
+                    e.blocks = step["blocks"]
+                    raise
             if deferred:
                 deferred_files.update(e["file"] for e in generated)
             else:
