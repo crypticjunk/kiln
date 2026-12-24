@@ -306,6 +306,7 @@ internal static partial class NpcSpeechEngine
 
     private static string? ApplyLines(uint npc, NpcLineKind kind, SpeechEffect eff)
     {
+        if (IsKnownCreature(npc)) return null;
         var key = (npc, kind);
         lock (Gate)
             if (AppliedLines.TryGetValue(key, out var was) ? was.SameLines(eff) && was.Pick.SameAs(eff.Pick) : eff.Mode == SpeechMode.Game)
@@ -341,6 +342,7 @@ internal static partial class NpcSpeechEngine
     /// <summary>Host: the NPC's effective line of <paramref name="kind"/> to every client with kiln:npcdialog.</summary>
     private static void BroadcastLines(uint npc, NpcLineKind kind, SpeechEffect eff)
     {
+        if (IsKnownCreature(npc) || IsPendingClassification(npc)) return;
         var key = (npc, kind);
         lock (Gate)
         {
@@ -672,6 +674,8 @@ internal static partial class NpcSpeechEngine
         if (peer is null) return SpeechResult.No($"{player} has no Kiln client on this server: the game's menu stays as it is");
         if (!peer.Dialog)
             return SpeechResult.No($"{player}'s Kiln has no {DialogChannel} (0.2.0-dev.31.21 or older): the game's menu stays as it is");
+        if (IsKnownCreature(npc.Value) && !peer.CreatureTalk)
+            return SpeechResult.No($"{player}'s Kiln does not support creature talk (1.0 required)");
         SendToPeer(peer, new MenuSayMsg(npc.Value, SpeechText.Json(text)));
         return SpeechResult.Yes;
     }
@@ -716,6 +720,7 @@ internal static partial class NpcSpeechEngine
         if (topics.Select(t => t.Id).Distinct(StringComparer.Ordinal).Count() != topics.Length)
             throw new ArgumentException("two topics with one id", nameof(topics));
         Start();
+        ClassifyEntityIfOnTickThread(npc);
         Book.SetTopics(SpeechLayer.Local, npc.Value, owner, topics.Select(t => (t, TopicId(owner, t.Id))).ToArray());
         var r = ChangedTopics(npc.Value);
         // a page holds 16 with every mod's: say which of this owner's are left out (they come on when room frees up)
@@ -744,6 +749,7 @@ internal static partial class NpcSpeechEngine
 
     private static string? ApplyTopics(uint npc)
     {
+        if (IsKnownCreature(npc)) return null;
         var page = WireOf(Book.EffectiveTopics(npc));
         lock (Gate)
             if (AppliedTopics.TryGetValue(npc, out var was) ? was.SequenceEqual(page) : page.Length == 0) return null;
@@ -772,6 +778,7 @@ internal static partial class NpcSpeechEngine
 
     private static void BroadcastTopics(uint npc)
     {
+        if (IsKnownCreature(npc) || IsPendingClassification(npc)) return;
         var page = WireOf(Book.EffectiveTopics(npc, SpeechLayer.Local));
         lock (Gate)
         {
@@ -798,6 +805,7 @@ internal static partial class NpcSpeechEngine
     internal static void Received(PickedMsg m, SpeechPeer from)
     {
         if (!IsHost || from.Player.IsNone) return;
+        if (!ValidateCreaturePickOnReceive(m.Npc, from)) return;
         if (Book.EffectiveTopics(m.Npc, SpeechLayer.Local).Any(t => t.Wire == m.Id) && Within(from.Player, pick: true))
             PickWork.Enqueue((m.Npc, m.Id, from.Player));
     }
@@ -806,7 +814,9 @@ internal static partial class NpcSpeechEngine
     private static void RunPick(uint npc, uint id, EntityId player)
     {
         var e = Book.EffectiveTopics(npc, SpeechLayer.Local).FirstOrDefault(t => t.Wire == id);
-        if (e?.Topic.OnPick is not { } onPick) return;
+        if (e is null) return;
+        if (!ValidateAndAdvanceCreaturePickOnTick(npc, player, e.Topic)) return;
+        if (e.Topic.OnPick is not { } onPick) return;
         var outer = ModAttribution.Capture();
         try
         {
@@ -931,6 +941,8 @@ internal static partial class NpcSpeechEngine
             }
             Put(new DialogResetMsg(true));
             foreach (var npc in Book.Npcs())
+            {
+                if (IsKnownCreature(npc) || IsPendingClassification(npc)) continue;
                 foreach (var kind in new[] { NpcLineKind.Greeting, NpcLineKind.Farewell, NpcLineKind.MenuLine })
                 {
                     var eff = Book.Effective(npc, kind, now);
@@ -938,8 +950,12 @@ internal static partial class NpcSpeechEngine
                     Put(LinesOf(npc, kind, eff));
                     if (eff.Pick.Choose is not null) ByWork.Enqueue((npc, kind, peer));
                 }
+            }
             foreach (var npc in Book.Npcs())
+            {
+                if (IsKnownCreature(npc) || IsPendingClassification(npc)) continue;
                 if (WireOf(Book.EffectiveTopics(npc, SpeechLayer.Local)) is { Length: > 0 } page) Put(new TopicsMsg(npc, page));
+            }
         }
     }
 

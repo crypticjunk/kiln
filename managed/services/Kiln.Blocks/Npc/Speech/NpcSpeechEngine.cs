@@ -167,6 +167,7 @@ internal static partial class NpcSpeechEngine
     internal static SpeechResult Set(EntityId npc, string owner, NpcLineKind kind, SpeechMode mode, UiText[] lines, int priority, SpeechPick pick)
     {
         Start();
+        ClassifyEntityIfOnTickThread(npc);
         Book.Set(SpeechLayer.Local, npc.Value, owner, kind, mode, lines, priority, pick);
         return kind == NpcLineKind.Greeting ? Changed(npc.Value) : ChangedLines(npc.Value, kind);
     }
@@ -308,7 +309,8 @@ internal static partial class NpcSpeechEngine
             else Sent[npc] = eff;
         }
         was ??= SpeechEffect.None;
-        if (eff.Mode != was.Mode || !eff.Lines.Select(SpeechText.Json).SequenceEqual(was.Lines.Select(SpeechText.Json)))
+        if ((eff.Mode != was.Mode || !eff.Lines.Select(SpeechText.Json).SequenceEqual(was.Lines.Select(SpeechText.Json))) &&
+            !IsKnownCreature(npc) && !IsPendingClassification(npc))
             Send(new SpeechMsg(npc, eff.Mode, eff.Lines.Select(SpeechText.Json).ToArray()));
         if (eff.SayUntilMs != was.SayUntilMs || SpeechText.Json(eff.Say) != SpeechText.Json(was.Say))
             BroadcastSayMessage(npc, eff.Say is { } s && eff.SayUntilMs > now
@@ -391,8 +393,10 @@ internal static partial class NpcSpeechEngine
             foreach (var npc in Book.Npcs())
             {
                 var eff = Book.Effective(npc, now);
-                if (eff.Mode != SpeechMode.Game) Put(new SpeechMsg(npc, eff.Mode, eff.Lines.Select(SpeechText.Json).ToArray()));
-                if (eff.Say is { } s && eff.SayUntilMs > now && (creatureTalk || !IsKnownCreature(npc)))
+                var creatureOrPending = IsKnownCreature(npc) || IsPendingClassification(npc);
+                if (eff.Mode != SpeechMode.Game && !creatureOrPending)
+                    Put(new SpeechMsg(npc, eff.Mode, eff.Lines.Select(SpeechText.Json).ToArray()));
+                if (eff.Say is { } s && eff.SayUntilMs > now && (creatureTalk || !creatureOrPending))
                     Put(new SayMsg(npc, SpeechText.Json(s), (uint)Math.Clamp(eff.SayUntilMs - now, 1, (long)Npcs.MaxSay.TotalMilliseconds)));
             }
         }

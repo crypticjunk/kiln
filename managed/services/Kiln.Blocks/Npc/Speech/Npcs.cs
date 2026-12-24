@@ -397,22 +397,137 @@ public static class Npcs
     /// <summary>Test seam for <see cref="SpeechCapabilitiesOf"/>.</summary>
     internal static Func<EntityId, EntitySpeechCapabilities>? CapabilitiesHook;
 
+    /// <summary>Pure snapshot of the entity facts that decide creature bubble vs calm creature talk eligibility.</summary>
+    internal readonly record struct CreatureTalkProbe(
+        bool Exists,
+        bool IsPlayer,
+        bool HasTransform,
+        bool IsDead,
+        bool IsLootOrCorpse,
+        bool IsFarmAnimal,
+        bool IsTameableWild,
+        bool IsPet,
+        bool IsRidden,
+        bool HasOtherOffer,
+        Faction Faction,
+        EnemyState EnemyState,
+        bool HasCombatTarget,
+        bool CombatDisabled);
+
+    internal static bool IsHostileFaction(Faction f) =>
+        f is not (Faction.None or Faction.Environment or Faction.Player or Faction.AutomatedPlayer or Faction.PlayerAlly
+            or Faction.FarmAnimal or Faction.Wildlife);
+
+    /// <summary>Evaluates creature speech capabilities from probed entity state (pure, unit-tested).</summary>
+    internal static EntitySpeechCapabilities SpeechCapabilitiesForProbe(CreatureTalkProbe p)
+    {
+        if (!p.Exists || p.IsPlayer || !p.HasTransform || p.IsDead || p.IsLootOrCorpse)
+            return EntitySpeechCapabilities.None;
+
+        var hostile = p.EnemyState is EnemyState.Combat or EnemyState.Dead ||
+                      p.HasCombatTarget ||
+                      (IsHostileFaction(p.Faction) && !p.CombatDisabled);
+        var blocked = hostile || p.IsFarmAnimal || p.IsTameableWild || p.IsPet || p.IsRidden || p.HasOtherOffer;
+
+        return blocked
+            ? EntitySpeechCapabilities.CreatureBubble
+            : EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
+    }
+
+    private static CreatureTalkProbe ProbeCreature(EntityId entity)
+    {
+        var exists = World.Exists(entity);
+        var isPlayer = entity.IsPlayer || World.Has(entity, "Player") || World.Has(entity, "ClientPlayer") ||
+                       World.Has(entity, "LocalPlayer") || World.Has(entity, "PlayerInput");
+        var hasTransform = exists && (World.Has(entity, "CurrentTransform") || World.Has(entity, "RenderTransform"));
+        if (!exists || isPlayer || !hasTransform)
+            return new CreatureTalkProbe(exists, isPlayer, hasTransform, false, false, false, false, false, false, false,
+                Faction.None, EnemyState.Invalid, false, false);
+
+        var isLootOrCorpse = World.Has(entity, "DestroyOnLoot") || World.Has(entity, "InventoryEmptyState");
+        var isFarmAnimal = World.Has(entity, "DynamicAnimal");
+        var isDead = false;
+        var isTameableWild = false;
+        var isPet = false;
+        var isRidden = false;
+        var hasOtherOffer = false;
+        var faction = Faction.None;
+        var enemyState = EnemyState.Invalid;
+        var hasTarget = false;
+        var combatDisabled = false;
+
+        if (Lifecycle.IsServerRunning)
+        {
+            try
+            {
+                if (Combat.Available && Combat.TryGetHealth(entity, out var health))
+                    isDead = health.Dead || (health.HasActor && health.Current <= 0);
+            }
+            catch (Exception) { }
+
+            try
+            {
+                if (Creatures.Available)
+                {
+                    var c = Creatures.Of(entity);
+                    if (c.Inspect() is { } info)
+                    {
+                        faction = info.Faction;
+                        enemyState = info.State;
+                        hasTarget = !info.Target.IsNone;
+                        if (enemyState == EnemyState.Dead) isDead = true;
+                    }
+                    else
+                    {
+                        faction = c.Faction;
+                    }
+                    try
+                    {
+                        if ((c.Features.Disabled & EnemyFeatures.Combat) != 0) combatDisabled = true;
+                    }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception) { }
+
+            try
+            {
+                if (NativeTaming.Available && NativeTaming.Read(entity) is { Tameable: true })
+                    isTameableWild = true;
+            }
+            catch (Exception) { }
+
+            try { isPet = PetsRuntime.IsPetBody(entity); }
+            catch (Exception) { }
+
+            try { isRidden = RideSeats.IsBodyRidden(entity); }
+            catch (Exception) { }
+
+            try
+            {
+                var isOurOffer = Offers.IsKilnOfferActive(entity.Value);
+                hasOtherOffer = Offers.HasOtherOffer(entity.Value, null) ||
+                                (!isOurOffer && World.Has(entity, "InteractionOfferRuntime"));
+            }
+            catch (Exception) { }
+        }
+
+        return new CreatureTalkProbe(exists, isPlayer, hasTransform, isDead, isLootOrCorpse, isFarmAnimal,
+            isTameableWild, isPet, isRidden, hasOtherOffer, faction, enemyState, hasTarget, combatDisabled);
+    }
+
     /// <summary>Reports which speech bubbles and talk menus <paramref name="entity"/> supports: friendly NPCs
     /// (matching <see cref="CanSpeak"/>) return <see cref="EntitySpeechCapabilities.NativeNpcBubble"/> and
-    /// <see cref="EntitySpeechCapabilities.NativeNpcMenu"/>; other non-player entities with a world transform
-    /// (hostile or calm creatures) return <see cref="EntitySpeechCapabilities.CreatureBubble"/> and
-    /// <see cref="EntitySpeechCapabilities.CreatureTalkMenu"/>. Tick thread. Since 1.0.</summary>
+    /// <see cref="EntitySpeechCapabilities.NativeNpcMenu"/>; living non-player creatures return
+    /// <see cref="EntitySpeechCapabilities.CreatureBubble"/>, plus <see cref="EntitySpeechCapabilities.CreatureTalkMenu"/>
+    /// only when calm, alive, not a farm/tameable animal, pet, or ridden mount, and carrying no game or other-mod offer.
+    /// Tick thread. Since 1.0.</summary>
     [TickThreadOnly]
     public static EntitySpeechCapabilities SpeechCapabilitiesOf(EntityId entity)
     {
         if (CapabilitiesHook is { } hook) return hook(entity);
         if (entity.IsNone) return EntitySpeechCapabilities.None;
         if (CanSpeak(entity)) return EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
-        if (entity.IsPlayer || World.Has(entity, "Player") || World.Has(entity, "ClientPlayer") ||
-            World.Has(entity, "LocalPlayer"))
-            return EntitySpeechCapabilities.None;
-        if (World.Has(entity, "CurrentTransform") || World.Has(entity, "RenderTransform"))
-            return EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
-        return EntitySpeechCapabilities.None;
+        return SpeechCapabilitiesForProbe(ProbeCreature(entity));
     }
 }

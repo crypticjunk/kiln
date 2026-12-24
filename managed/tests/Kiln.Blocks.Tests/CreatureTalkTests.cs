@@ -356,4 +356,189 @@ public sealed unsafe class CreatureTalkTests : IDisposable
         Assert.Equal("Seid gegrüßt!", remoteSession.MenuLine?.For("de-de"));
         Assert.Equal("Handeln", remoteSession.Topics[0].Label.For("de-de"));
     }
+
+    [Fact]
+    public void SpeechCapabilitiesForProbe_excludes_hostile_dead_loot_animals_tameable_pets_ridden_and_existing_offers()
+    {
+        var calm = new Npcs.CreatureTalkProbe(
+            Exists: true, IsPlayer: false, HasTransform: true,
+            IsDead: false, IsLootOrCorpse: false, IsFarmAnimal: false,
+            IsTameableWild: false, IsPet: false, IsRidden: false, HasOtherOffer: false,
+            Faction: Faction.PlayerAlly, EnemyState: EnemyState.Idle, HasCombatTarget: false, CombatDisabled: false);
+
+        // Calm ally creature gets both bubble and talk menu.
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu,
+            Npcs.SpeechCapabilitiesForProbe(calm));
+
+        // Hostile factions (Scavenger, Vukah, WildBeast) get bubble only, NEVER a Talk menu.
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble,
+            Npcs.SpeechCapabilitiesForProbe(calm with { Faction = Faction.Scavenger }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble,
+            Npcs.SpeechCapabilitiesForProbe(calm with { Faction = Faction.Vukah }));
+
+        // Pacified Vukah (Combat disabled, not attacking) gets Talk menu; attacking or acquiring a target drops it.
+        var pacifiedVukah = calm with { Faction = Faction.Vukah, CombatDisabled = true };
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu,
+            Npcs.SpeechCapabilitiesForProbe(pacifiedVukah));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble,
+            Npcs.SpeechCapabilitiesForProbe(calm with { EnemyState = EnemyState.Combat }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble,
+            Npcs.SpeechCapabilitiesForProbe(calm with { HasCombatTarget = true }));
+
+        // Dead creature or loot bag gets None (never blocks corpse looting).
+        Assert.Equal(EntitySpeechCapabilities.None, Npcs.SpeechCapabilitiesForProbe(calm with { IsDead = true }));
+        Assert.Equal(EntitySpeechCapabilities.None, Npcs.SpeechCapabilitiesForProbe(calm with { IsLootOrCorpse = true }));
+
+        // Farm animal, tameable wild animal, Kiln pet, ridden mount, or existing game/mod offer -> bubble only, no Talk.
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble, Npcs.SpeechCapabilitiesForProbe(calm with { IsFarmAnimal = true }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble, Npcs.SpeechCapabilitiesForProbe(calm with { IsTameableWild = true }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble, Npcs.SpeechCapabilitiesForProbe(calm with { IsPet = true }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble, Npcs.SpeechCapabilitiesForProbe(calm with { IsRidden = true }));
+        Assert.Equal(EntitySpeechCapabilities.CreatureBubble, Npcs.SpeechCapabilitiesForProbe(calm with { HasOtherOffer = true }));
+    }
+
+    [Fact]
+    public void Talk_offer_drops_on_hostile_death_and_recovers_after_conflict_reload_or_late_1_0_join()
+    {
+        var peer10 = new SpeechPeer(1, Remote10Player, Dialog: true, CreatureTalk: true);
+        var peer33 = new SpeechPeer(2, Remote33Player, Dialog: true, CreatureTalk: false);
+
+        // Dedicated server (no local player) with ONLY a 33.x peer -> no Talk offer is placed!
+        NpcSpeechEngine.LocalPlayerHook = () => EntityId.None;
+        Peers.Add(peer33);
+        Npcs.Topics(CalmMerchant).Set(new NpcTopic("wares", "Show your wares"));
+        NpcSpeechEngine.Tick();
+        Assert.False(ActiveOffers.ContainsKey(CalmMerchant.Value));
+
+        // A 1.0 player joins later -> Talk offer appears automatically!
+        Peers.Add(peer10);
+        NpcSpeechEngine.Tick();
+        Assert.True(ActiveOffers.ContainsKey(CalmMerchant.Value));
+
+        // 1.0 player opens the talk menu, then creature turns hostile -> offer removed AND CreatureTalkCloseMsg sent!
+        ActiveOffers[CalmMerchant.Value](new OfferAccepted(Remote10Player, CalmMerchant));
+        ToPeers.Clear();
+        Caps[CalmMerchant.Value] = EntitySpeechCapabilities.CreatureBubble;
+        NpcSpeechEngine.Tick();
+        Assert.False(ActiveOffers.ContainsKey(CalmMerchant.Value));
+        Assert.Contains(ToPeers, x => x.Peer == 1 && x.Msg is CreatureTalkCloseMsg cm && cm.Entity == CalmMerchant.Value);
+
+        // Creature calms down again -> Talk offer returns.
+        Caps[CalmMerchant.Value] = EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
+        NpcSpeechEngine.Tick();
+        Assert.True(ActiveOffers.ContainsKey(CalmMerchant.Value));
+
+        // Creature dies -> Talk offer removed.
+        Caps[CalmMerchant.Value] = EntitySpeechCapabilities.None;
+        NpcSpeechEngine.Tick();
+        Assert.False(ActiveOffers.ContainsKey(CalmMerchant.Value));
+
+        // Another mod puts an offer on it -> refused while busy, then returns once the other offer leaves after backoff.
+        Caps[CalmMerchant.Value] = EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
+        RefusedOffers.Add(CalmMerchant.Value);
+        NpcSpeechEngine.Tick();
+        Assert.False(ActiveOffers.ContainsKey(CalmMerchant.Value));
+        RefusedOffers.Remove(CalmMerchant.Value);
+        _now += 3_000;
+        NpcSpeechEngine.Tick();
+        Assert.True(ActiveOffers.ContainsKey(CalmMerchant.Value));
+
+        // External offer loss (e.g. chunk unload/reload drops offer components) -> OfferStatusHook reports None -> re-added.
+        NpcSpeechEngine.OfferStatusHook = e => ActiveOffers.ContainsKey(e.Value) ? OfferStatus.Active : OfferStatus.None;
+        try
+        {
+            ActiveOffers.Remove(CalmMerchant.Value);
+            NpcSpeechEngine.Tick();
+            Assert.True(ActiveOffers.ContainsKey(CalmMerchant.Value));
+        }
+        finally
+        {
+            NpcSpeechEngine.OfferStatusHook = null;
+        }
+    }
+
+    [Fact]
+    public void Host_validates_creature_picks_session_peer_range_and_close_while_keeping_33_x_quiet()
+    {
+        var peer10 = new SpeechPeer(1, Remote10Player, Dialog: true, CreatureTalk: true);
+        var peer33 = new SpeechPeer(2, Remote33Player, Dialog: true, CreatureTalk: false);
+        Peers.AddRange([peer10, peer33]);
+
+        var picks = new List<(EntityId Player, string TopicId)>();
+        Npcs.MenuLine(CalmMerchant).Replace("Welcome!");
+        Npcs.Farewells(CalmMerchant).Replace("Farewell!");
+        Npcs.Topics(CalmMerchant).Set(
+            new NpcTopic("ask", "Ask") { OnPick = ctx => picks.Add((ctx.Player, ctx.Topic.Id)) },
+            new NpcTopic("bye", "Bye") { Reply = new UiText("See you!"), Close = true, OnPick = ctx => picks.Add((ctx.Player, ctx.Topic.Id)) });
+        NpcSpeechEngine.Tick();
+
+        // 33.x peer received ZERO creature LinesMsg / TopicsMsg / MenuSayMsg / SayMsg on broadcast or snapshot!
+        ToPeers.Clear();
+        NpcSpeechEngine.JoinSnapshot(peer33);
+        Assert.DoesNotContain(ToPeers, x => x.Peer == 2 && x.Msg is LinesMsg lm && lm.Npc == CalmMerchant.Value);
+        Assert.DoesNotContain(ToPeers, x => x.Peer == 2 && x.Msg is TopicsMsg tm && tm.Npc == CalmMerchant.Value);
+        Assert.DoesNotContain(ToPeers, x => x.Peer == 2 && x.Msg is SayMsg sm && sm.Npc == CalmMerchant.Value);
+        var menuSayRes = Npcs.MenuSay(CalmMerchant, Remote33Player, "Should not reach 33.x");
+        Assert.False(menuSayRes.Ok);
+        Assert.DoesNotContain(ToPeers, x => x.Peer == 2 && x.Msg is MenuSayMsg);
+
+        // Obtain the topic wire IDs by opening for 1.0 peer once, then close first to test forged picks.
+        var askWire = NpcSpeechEngine.TopicId("kiln", "ask");
+        var byeWire = NpcSpeechEngine.TopicId("kiln", "bye");
+
+        // Forged PickedMsg without an open session (1.0 or 33.x) -> ignored!
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, askWire), peer10);
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, askWire), peer33);
+        NpcSpeechEngine.Tick();
+        Assert.Empty(picks);
+
+        // Open legitimate session for 1.0 peer -> in-range pick succeeds.
+        ActiveOffers[CalmMerchant.Value](new OfferAccepted(Remote10Player, CalmMerchant));
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, askWire), peer10);
+        NpcSpeechEngine.Tick();
+        Assert.Single(picks);
+        Assert.Equal((Remote10Player, "ask"), picks[0]);
+
+        // Player walks out of range -> pick is rejected and CreatureTalkCloseMsg is sent.
+        ToPeers.Clear();
+        _inRange = false;
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, askWire), peer10);
+        NpcSpeechEngine.Tick();
+        Assert.Single(picks);
+        Assert.Contains(ToPeers, x => x.Peer == 1 && x.Msg is CreatureTalkCloseMsg cm && cm.Entity == CalmMerchant.Value);
+
+        // Re-open in range, pick Close topic -> runs once, then a second pick on the closed session is rejected.
+        _inRange = true;
+        ActiveOffers[CalmMerchant.Value](new OfferAccepted(Remote10Player, CalmMerchant));
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, byeWire), peer10);
+        NpcSpeechEngine.Tick();
+        Assert.Equal(2, picks.Count);
+        NpcSpeechEngine.Received(new PickedMsg(CalmMerchant.Value, askWire), peer10);
+        NpcSpeechEngine.Tick();
+        Assert.Equal(2, picks.Count);
+
+        // Long multi-byte speaker name (> 128 UTF-8 bytes) clamps cleanly on a UTF-8 boundary and round-trips.
+        ToPeers.Clear();
+        NpcSpeechEngine.SpeakerNameHook = _ => new string('ヴ', 80);  // 240 UTF-8 bytes
+        ActiveOffers[CalmMerchant.Value](new OfferAccepted(Remote10Player, CalmMerchant));
+        var openMsg = (CreatureTalkOpenMsg)Assert.Single(ToPeers, x => x.Peer == 1 && x.Msg is CreatureTalkOpenMsg).Msg;
+        Assert.True(System.Text.Encoding.UTF8.GetByteCount(openMsg.SpeakerName) <= 128);
+        var w = new NetWriter();
+        NpcSpeechEngine.EncodeCreatureTalkOpen(openMsg, w);
+        var r = new NetReader(w.ToArray());
+        var decoded = NpcSpeechEngine.DecodeCreatureTalkOpen(ref r);
+        Assert.Equal(openMsg.SpeakerName, decoded.SpeakerName);
+    }
+
+    [Fact]
+    public void LeaveLabel_covers_all_11_kiln_languages_including_polish()
+    {
+        var langs = new[] { "de-de", "en-us", "es-es", "fr-fr", "it-it", "ja-jp", "ko-kr", "pl-pl", "pt-br", "ru-ru", "zh-cn" };
+        foreach (var lang in langs)
+        {
+            var text = CreatureTalkWindow.LeaveLabelFor(lang);
+            Assert.False(string.IsNullOrWhiteSpace(text));
+            if (lang != "en-us") Assert.NotEqual("Leave", text);
+        }
+    }
 }

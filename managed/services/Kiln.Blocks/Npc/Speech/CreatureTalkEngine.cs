@@ -2,11 +2,16 @@
 // Server/client coordination for creature speech bubbles and creature talk menus (1.0, kiln#426):
 //   - Handshake property kiln.npc.creature_talk = "1" identifies 1.0 clients capable of creature speech bubbles and
 //     Kiln's creature talk window; 33.x and vanilla clients receive none of these messages and stay quiet.
-//   - On the host, any non-NPC creature entity (SpeechCapabilitiesOf includes CreatureTalkMenu) with effective
-//     Npcs.Topics or Npcs.MenuLine automatically gets a Kiln-owned Talk interaction offer (OfferVerbs.Talk, range 5 m)
-//     via Offers.TryAddAs (never clobbering existing game or mod offers; removed on clear/despawn/unload/world end).
+//   - On the host, any calm, living non-NPC creature entity (SpeechCapabilitiesOf includes CreatureTalkMenu) with
+//     effective Npcs.Topics or Npcs.MenuLine automatically gets a yielding Kiln-owned Talk interaction offer
+//     (OfferVerbs.Talk, range 5 m) via Offers.TryAddYielding while at least one 1.0 player can use it (never
+//     clobbering existing game or mod offers, yielding immediately if another mod adds an offer, removed when the
+//     creature turns hostile, dies, despawns, clears topics, or the mod unloads, and re-added on reload/late join).
 //   - Accepting the Talk offer opens CreatureTalkWindow locally (host's player) or via gated CreatureTalkOpenMsg on
-//     kiln:npcdialog v1 (joined 1.0 clients), honoring MenuLine, MenuSay, Topics (with OpenScreen), and Farewells.
+//     kiln:npcdialog v1 (joined 1.0 clients), tracking active sessions so the host validates every creature PickedMsg
+//     against open session, 1.0 peer capability, calm/alive state, range, and close/screen transitions.
+using System.Text;
+
 namespace Kiln;
 
 internal sealed record CreatureTopicWire(
@@ -35,19 +40,28 @@ internal static partial class NpcSpeechEngine
 
     private const byte CreatureTalkOfferRangeMeters = 5;
     private const double CreatureTalkMaxAcceptDistanceMeters = 7.5;
+    private const long CreatureTalkOfferBackoffMs = 2_000;
+    private const int CreatureTalkSpeakerMaxBytes = 128;
 
     // Entities currently carrying a Kiln-owned creature Talk offer on the host.
     private static readonly HashSet<uint> CreatureTalkOffers = new();
-    // Entities where Offers.TryAddAs refused (e.g. already has a game/mod offer): avoid spamming every tick.
-    private static readonly HashSet<uint> CreatureTalkOfferRefused = new();
-    // Entities classified on the tick thread as non-NPC creatures (used to keep creature SayMsg off 33.x peers).
+    // Backoff deadline (ms) after Offers refused a creature Talk offer so transient conflicts recover without tick spam.
+    private static readonly Dictionary<uint, long> CreatureTalkOfferRetryAt = new();
+    // Entities classified on the tick thread as real friendly NPCs vs non-NPC creatures.
+    private static readonly HashSet<uint> KnownNativeNpcs = new();
     private static readonly HashSet<uint> KnownCreatures = new();
+    // Entities touched off the tick thread on a live world before classification: 33.x peers wait until Tick classifies.
+    private static readonly HashSet<uint> PendingClassify = new();
+    private static readonly Dictionary<uint, SayMsg> PendingSay = new();
+    // Active host-side creature talk sessions per player (player entity id -> creature entity id, opened timestamp).
+    private static readonly Dictionary<uint, (uint Creature, long OpenedAt)> ActiveCreatureTalks = new();
     // Per-(entity, kind, player) open counts for creature MenuLine/Farewell SpeechPick selection on the host.
     private static readonly Dictionary<(uint Entity, NpcLineKind Kind, uint Player), (int Opens, int Last)> CreatureLineOpens = new();
 
     // Test seams for creature talk offer lifecycle and client dispatch (null in production).
     internal static Func<EntityId, Action<OfferAccepted>, (bool Ok, string Reason)>? AddOfferHook;
     internal static Func<EntityId, bool>? RemoveOfferHook;
+    internal static Func<EntityId, OfferStatus>? OfferStatusHook;
     internal static Func<EntityId, EntityId, bool>? InTalkRangeHook;
     internal static Func<EntityId, string>? SpeakerNameHook;
     internal static Action<Action>? ClientPostHook;
@@ -66,20 +80,78 @@ internal static partial class NpcSpeechEngine
         lock (Gate) return KnownCreatures.Contains(entity);
     }
 
+    internal static bool IsPendingClassification(uint entity)
+    {
+        lock (Gate) return PendingClassify.Contains(entity);
+    }
+
     internal static void ClassifyEntityIfOnTickThread(EntityId entity)
     {
         if (entity.IsNone) return;
-        EntitySpeechCapabilities caps;
-        try
+        if (Npcs.CapabilitiesHook is null && !World.Available) return;
+        if (Npcs.CapabilitiesHook is null && !Game.IsTickThread)
         {
-            if (Npcs.CapabilitiesHook is null && (!Game.IsTickThread || !World.Available)) return;
-            caps = Npcs.SpeechCapabilitiesOf(entity);
+            lock (Gate)
+            {
+                if (!KnownNativeNpcs.Contains(entity.Value) && !KnownCreatures.Contains(entity.Value))
+                    PendingClassify.Add(entity.Value);
+            }
+            return;
         }
+        EntitySpeechCapabilities caps;
+        try { caps = Npcs.SpeechCapabilitiesOf(entity); }
         catch (Exception) { return; }
+        RecordClassification(entity.Value, caps);
+    }
+
+    private static void RecordClassification(uint entity, EntitySpeechCapabilities caps)
+    {
         lock (Gate)
         {
-            if (caps.HasFlag(EntitySpeechCapabilities.CreatureBubble)) KnownCreatures.Add(entity.Value);
-            else KnownCreatures.Remove(entity.Value);
+            PendingClassify.Remove(entity);
+            if (caps.HasFlag(EntitySpeechCapabilities.NativeNpcBubble))
+            {
+                KnownNativeNpcs.Add(entity);
+                KnownCreatures.Remove(entity);
+            }
+            else
+            {
+                KnownCreatures.Add(entity);
+                KnownNativeNpcs.Remove(entity);
+            }
+        }
+    }
+
+    private static void FlushPendingClassifications()
+    {
+        uint[] pending;
+        lock (Gate)
+        {
+            if (PendingClassify.Count == 0) return;
+            pending = PendingClassify.ToArray();
+        }
+        foreach (var id in pending)
+        {
+            ClassifyEntityIfOnTickThread(new EntityId(id));
+            bool isNative;
+            SayMsg? deferredSay = null;
+            lock (Gate)
+            {
+                isNative = KnownNativeNpcs.Contains(id);
+                if (PendingSay.TryGetValue(id, out var s))
+                {
+                    deferredSay = s;
+                    PendingSay.Remove(id);
+                }
+            }
+            if (!isNative) continue;
+            // Entity turned out to be a real friendly NPC: deliver any deferred Say and sync lines/topics to older peers.
+            if (deferredSay is not null)
+            {
+                foreach (var peer in DialogPeers())
+                    if (!peer.CreatureTalk) SendSpeechTo(peer, deferredSay);
+            }
+            ChangedAll(id);
         }
     }
 
@@ -106,14 +178,19 @@ internal static partial class NpcSpeechEngine
     }
 
     /// <summary>Broadcasts a SayMsg: friendly NPCs go to all kiln:npcspeech peers; classified non-NPC creatures go ONLY
-    /// to 1.0 peers announcing <see cref="CreatureTalkProperty"/> so 33.x clients receive nothing and stay quiet.</summary>
+    /// to 1.0 peers announcing <see cref="CreatureTalkProperty"/> so 33.x clients receive nothing and stay quiet.
+    /// Off-tick calls for an unclassified entity on a live world reach 1.0 peers immediately and defer older peers until
+    /// the next server tick classifies the entity.</summary>
     private static void BroadcastSayMessage(uint entity, SayMsg msg)
     {
-        if (!IsKnownCreature(entity))
+        var pending = IsPendingClassification(entity);
+        if (!IsKnownCreature(entity) && !pending)
         {
             Send(msg);
             return;
         }
+        if (pending)
+            lock (Gate) PendingSay[entity] = msg;
         if (PeersHook is not null || _channel is not null)
         {
             foreach (var peer in DialogPeers())
@@ -123,68 +200,181 @@ internal static partial class NpcSpeechEngine
         if (SendHook is { } hook) hook(msg);
     }
 
-    /// <summary>Runs on the server tick inside <see cref="Tick"/> to keep Kiln-owned creature Talk offers in sync
-    /// with entities that have Topics or MenuLine.</summary>
+    private static bool HasCreatureTalkViewer()
+    {
+        if (!LocalPlayer().IsNone) return true;
+        foreach (var peer in DialogPeers())
+            if (peer.CreatureTalk) return true;
+        return false;
+    }
+
+    private static bool CanPlayerUseCreatureTalk(EntityId player)
+    {
+        if (player.IsNone) return false;
+        if (LocalPlayer() is { IsNone: false } local && local == player) return true;
+        foreach (var peer in DialogPeers())
+            if (peer.CreatureTalk && PlayerOf(peer) == player) return true;
+        return false;
+    }
+
+    /// <summary>Runs on the server tick inside <see cref="Tick"/> to keep Kiln-owned creature Talk offers and active
+    /// creature talk sessions in sync. Exits immediately with zero allocations when idle.</summary>
     internal static void TickCreatureTalk()
     {
         if (!IsHost) return;
-        var npcs = Book.Npcs();
-        var now = Clock();
-        var wanted = new HashSet<uint>();
-        foreach (var id in npcs)
+        var hasBookEntries = Book.Count > 0;
+        if (!hasBookEntries)
         {
-            var hasTopics = Book.EffectiveTopics(id, SpeechLayer.Local).Count > 0;
-            var hasMenuLine = Book.Effective(id, NpcLineKind.MenuLine, now).Mode == SpeechMode.Replace;
-            if (!hasTopics && !hasMenuLine) continue;
-
-            var entity = new EntityId(id);
-            EntitySpeechCapabilities caps;
-            try
-            {
-                if (Npcs.CapabilitiesHook is null && !World.Available) continue;
-                caps = Npcs.SpeechCapabilitiesOf(entity);
-            }
-            catch (Exception) { continue; }
+            bool anyState;
             lock (Gate)
-            {
-                if (caps.HasFlag(EntitySpeechCapabilities.CreatureBubble)) KnownCreatures.Add(id);
-                else KnownCreatures.Remove(id);
-            }
-            if (!caps.HasFlag(EntitySpeechCapabilities.CreatureTalkMenu)) continue;
-            wanted.Add(id);
+                anyState = CreatureTalkOffers.Count > 0 || ActiveCreatureTalks.Count > 0 ||
+                           CreatureTalkOfferRetryAt.Count > 0 || PendingClassify.Count > 0;
+            if (!anyState) return;
         }
 
-        // Remove offers for creatures that no longer have topics/menu lines or despawned/died.
-        uint[] toRemove;
+        FlushPendingClassifications();
+
+        var now = Clock();
+        var hasViewer = HasCreatureTalkViewer();
+        HashSet<uint>? wanted = null;
+
+        if (hasBookEntries)
+        {
+            var canProbe = Npcs.CapabilitiesHook is not null || World.Available;
+            if (canProbe)
+            {
+                foreach (var id in Book.Npcs())
+                {
+                    var hasTopics = Book.EffectiveTopics(id, SpeechLayer.Local).Count > 0;
+                    var hasMenuLine = Book.Effective(id, NpcLineKind.MenuLine, now).Mode == SpeechMode.Replace;
+                    if (!hasTopics && !hasMenuLine)
+                    {
+                        // Still classify unknown entries once so Say/Farewell broadcasts know creature vs native NPC.
+                        bool classified;
+                        lock (Gate) classified = KnownNativeNpcs.Contains(id) || KnownCreatures.Contains(id);
+                        if (!classified) ClassifyEntityIfOnTickThread(new EntityId(id));
+                        continue;
+                    }
+
+                    var entity = new EntityId(id);
+                    EntitySpeechCapabilities caps;
+                    try { caps = Npcs.SpeechCapabilitiesOf(entity); }
+                    catch (Exception) { continue; }
+                    RecordClassification(id, caps);
+                    if (hasViewer && caps.HasFlag(EntitySpeechCapabilities.CreatureTalkMenu))
+                    {
+                        wanted ??= new HashSet<uint>();
+                        wanted.Add(id);
+                    }
+                }
+            }
+        }
+
+        // Remove offers for creatures that turned hostile, died, despawned, cleared topics, or when no 1.0 viewer is online.
+        List<uint>? toRemove = null;
+        List<uint>? toCheck = null;
         lock (Gate)
         {
-            toRemove = CreatureTalkOffers.Where(id => !wanted.Contains(id)).ToArray();
-            foreach (var id in toRemove) CreatureTalkOffers.Remove(id);
-            foreach (var id in CreatureTalkOfferRefused.Where(id => !wanted.Contains(id)).ToArray())
-                CreatureTalkOfferRefused.Remove(id);
-        }
-        foreach (var id in toRemove)
-        {
-            RemoveCreatureOffer(new EntityId(id));
-            CloseCreatureTalkEverywhere(id);
+            if (CreatureTalkOffers.Count > 0)
+            {
+                foreach (var id in CreatureTalkOffers)
+                {
+                    if (wanted is null || !wanted.Contains(id)) (toRemove ??= []).Add(id);
+                    else (toCheck ??= []).Add(id);
+                }
+                if (toRemove is not null)
+                    foreach (var id in toRemove) CreatureTalkOffers.Remove(id);
+            }
+            if (CreatureTalkOfferRetryAt.Count > 0)
+            {
+                List<uint>? staleRetry = null;
+                foreach (var id in CreatureTalkOfferRetryAt.Keys)
+                    if (wanted is null || !wanted.Contains(id)) (staleRetry ??= []).Add(id);
+                if (staleRetry is not null)
+                    foreach (var id in staleRetry) CreatureTalkOfferRetryAt.Remove(id);
+            }
         }
 
-        // Ensure offers for wanted creatures.
+        if (toRemove is not null)
+        {
+            foreach (var id in toRemove)
+            {
+                RemoveCreatureOffer(new EntityId(id));
+                CloseCreatureTalkEverywhere(id);
+            }
+        }
+
+        // Detect external offer loss (chunk unload/reload, component cleared) so the offer returns cleanly.
+        if (toCheck is not null)
+        {
+            foreach (var id in toCheck)
+            {
+                if (GetCreatureOfferStatus(new EntityId(id)) == OfferStatus.None)
+                    lock (Gate) CreatureTalkOffers.Remove(id);
+            }
+        }
+
+        // Prune active creature talk sessions whose creature became ineligible, player walked away, or peer left.
+        List<(uint Player, uint Creature)>? sessionsToClose = null;
+        lock (Gate)
+        {
+            if (ActiveCreatureTalks.Count > 0)
+            {
+                foreach (var (playerId, s) in ActiveCreatureTalks)
+                {
+                    if (wanted is null || !wanted.Contains(s.Creature) ||
+                        !CanPlayerUseCreatureTalk(new EntityId(playerId)) ||
+                        !IsWithinCreatureTalkRange(new EntityId(playerId), new EntityId(s.Creature)))
+                    {
+                        (sessionsToClose ??= []).Add((playerId, s.Creature));
+                    }
+                }
+                if (sessionsToClose is not null)
+                    foreach (var (playerId, _) in sessionsToClose) ActiveCreatureTalks.Remove(playerId);
+            }
+        }
+        if (sessionsToClose is not null)
+        {
+            foreach (var (playerId, creatureId) in sessionsToClose)
+                CloseCreatureTalkForPlayer(new EntityId(playerId), creatureId);
+        }
+
+        // Ensure offers for wanted calm creatures (with backoff retry if another offer temporarily blocked it).
+        if (wanted is null) return;
         foreach (var id in wanted)
         {
             bool needAdd;
-            lock (Gate) needAdd = !CreatureTalkOffers.Contains(id) && !CreatureTalkOfferRefused.Contains(id);
+            lock (Gate)
+            {
+                needAdd = !CreatureTalkOffers.Contains(id) &&
+                          (!CreatureTalkOfferRetryAt.TryGetValue(id, out var retryAt) || now >= retryAt);
+            }
             if (!needAdd) continue;
             var entity = new EntityId(id);
             var (ok, reason) = TryAddCreatureOffer(entity);
             lock (Gate)
             {
-                if (ok) CreatureTalkOffers.Add(id);
-                else CreatureTalkOfferRefused.Add(id);
+                if (ok)
+                {
+                    CreatureTalkOffers.Add(id);
+                    CreatureTalkOfferRetryAt.Remove(id);
+                }
+                else
+                {
+                    CreatureTalkOfferRetryAt[id] = now + CreatureTalkOfferBackoffMs;
+                }
             }
             if (!ok && Interlocked.Increment(ref _warned) <= 5)
                 ModLog.Info($"kiln.npcspeech: did not add Talk offer to creature {entity}: {reason}");
         }
+    }
+
+    private static OfferStatus GetCreatureOfferStatus(EntityId entity)
+    {
+        if (OfferStatusHook is { } hook) return hook(entity);
+        if (AddOfferHook is not null) return OfferStatus.Active;
+        try { return Offers.StatusAs(null, entity); }
+        catch (Exception) { return OfferStatus.Active; }
     }
 
     private static (bool Ok, string Reason) TryAddCreatureOffer(EntityId entity)
@@ -192,7 +382,8 @@ internal static partial class NpcSpeechEngine
         if (AddOfferHook is { } hook) return hook(entity, OnCreatureTalkAccepted);
         try
         {
-            var ok = Offers.TryAddAs(null, entity, null, OfferVerbs.Talk, OnCreatureTalkAccepted, out var reason,
+            var ok = Offers.TryAddYielding(entity, OfferVerbs.Talk, OnCreatureTalkAccepted,
+                OnCreatureOfferYielded, CanPlayerUseCreatureTalk, out var reason,
                 new OfferOptions { Sequence = OfferSequences.Touch, RangeMeters = CreatureTalkOfferRangeMeters });
             return (ok, reason);
         }
@@ -200,6 +391,17 @@ internal static partial class NpcSpeechEngine
         {
             return (false, ex.Message);
         }
+    }
+
+    private static void OnCreatureOfferYielded(EntityId entity)
+    {
+        var now = Clock();
+        lock (Gate)
+        {
+            CreatureTalkOffers.Remove(entity.Value);
+            CreatureTalkOfferRetryAt[entity.Value] = now + CreatureTalkOfferBackoffMs;
+        }
+        CloseCreatureTalkEverywhere(entity.Value);
     }
 
     private static void RemoveCreatureOffer(EntityId entity)
@@ -215,17 +417,106 @@ internal static partial class NpcSpeechEngine
 
     private static void CloseCreatureTalkEverywhere(uint entity)
     {
-        CreatureTalkWindow.CloseIfEntity(entity);
+        lock (Gate)
+        {
+            if (ActiveCreatureTalks.Count > 0)
+            {
+                List<uint>? drop = null;
+                foreach (var (playerId, s) in ActiveCreatureTalks)
+                    if (s.Creature == entity) (drop ??= []).Add(playerId);
+                if (drop is not null)
+                    foreach (var playerId in drop) ActiveCreatureTalks.Remove(playerId);
+            }
+        }
+        PostToClient(() => CreatureTalkWindow.CloseIfEntity(entity));
         var close = new CreatureTalkCloseMsg(entity);
         foreach (var peer in DialogPeers())
             if (peer.CreatureTalk) SendCreatureTalkToPeer(peer, close);
+    }
+
+    private static void CloseCreatureTalkForPlayer(EntityId player, uint entity)
+    {
+        if (LocalPlayer() is { IsNone: false } local && local == player)
+        {
+            PostToClient(() => CreatureTalkWindow.CloseIfEntity(entity));
+            return;
+        }
+        foreach (var peer in DialogPeers())
+        {
+            if (peer.CreatureTalk && PlayerOf(peer) == player)
+            {
+                SendCreatureTalkToPeer(peer, new CreatureTalkCloseMsg(entity));
+                return;
+            }
+        }
+    }
+
+    internal static void OnLocalCreatureTalkClosed(uint entity)
+    {
+        if (!IsHost) return;
+        var local = LocalPlayer();
+        if (local.IsNone) return;
+        lock (Gate)
+        {
+            if (ActiveCreatureTalks.TryGetValue(local.Value, out var s) && s.Creature == entity)
+                ActiveCreatureTalks.Remove(local.Value);
+        }
+    }
+
+    internal static bool ValidateCreaturePickOnReceive(uint npc, SpeechPeer from)
+    {
+        if (!IsKnownCreature(npc)) return true;
+        if (!from.CreatureTalk) return false;
+        lock (Gate)
+            return ActiveCreatureTalks.TryGetValue(from.Player.Value, out var s) && s.Creature == npc;
+    }
+
+    internal static bool ValidateAndAdvanceCreaturePickOnTick(uint npc, EntityId player, NpcTopic topic)
+    {
+        if (!IsKnownCreature(npc)) return true;
+        lock (Gate)
+        {
+            if (!ActiveCreatureTalks.TryGetValue(player.Value, out var s) || s.Creature != npc)
+                return false;
+        }
+        var entity = new EntityId(npc);
+        var eligible = true;
+        if (Npcs.CapabilitiesHook is not null || World.Available)
+        {
+            try { eligible = Npcs.SpeechCapabilitiesOf(entity).HasFlag(EntitySpeechCapabilities.CreatureTalkMenu); }
+            catch (Exception) { eligible = false; }
+        }
+        if (!eligible || !IsWithinCreatureTalkRange(player, entity))
+        {
+            lock (Gate) ActiveCreatureTalks.Remove(player.Value);
+            CloseCreatureTalkForPlayer(player, npc);
+            return false;
+        }
+        if (topic.Close || topic.OpenScreen is not null)
+        {
+            lock (Gate) ActiveCreatureTalks.Remove(player.Value);
+        }
+        return true;
     }
 
     /// <summary>Host tick callback invoked when a player presses Talk (E) on a creature.</summary>
     internal static void OnCreatureTalkAccepted(OfferAccepted ev)
     {
         if (!IsHost || ev.Entity.IsNone || ev.Player.IsNone) return;
+        if (!CanPlayerUseCreatureTalk(ev.Player)) return;
+        if (!Within(ev.Player, pick: false)) return;
         if (!IsWithinCreatureTalkRange(ev.Player, ev.Entity)) return;
+
+        if (Npcs.CapabilitiesHook is not null || World.Available)
+        {
+            try
+            {
+                var caps = Npcs.SpeechCapabilitiesOf(ev.Entity);
+                RecordClassification(ev.Entity.Value, caps);
+                if (!caps.HasFlag(EntitySpeechCapabilities.CreatureTalkMenu)) return;
+            }
+            catch (Exception) { return; }
+        }
 
         var now = Clock();
         var topics = Book.EffectiveTopics(ev.Entity.Value, SpeechLayer.Local);
@@ -235,11 +526,12 @@ internal static partial class NpcSpeechEngine
         var farewellEff = Book.Effective(ev.Entity.Value, NpcLineKind.Farewell, now);
         var menuLine = PickCreatureLine(ev.Entity.Value, NpcLineKind.MenuLine, ev.Player, menuLineEff);
         var farewell = PickCreatureLine(ev.Entity.Value, NpcLineKind.Farewell, ev.Player, farewellEff);
-        var speakerName = ResolveCreatureSpeakerName(ev.Entity);
+        var speakerName = ClampUtf8(ResolveCreatureSpeakerName(ev.Entity), CreatureTalkSpeakerMaxBytes);
 
         var local = LocalPlayer();
         if (!local.IsNone && local == ev.Player)
         {
+            lock (Gate) ActiveCreatureTalks[ev.Player.Value] = (ev.Entity.Value, now);
             var localTopics = topics.Select(e => new CreatureTalkTopic(
                 e.Wire, e.Topic.Label, e.Topic.Reply, e.Topic.Hint, e.Topic.Close,
                 e.Topic.OpenScreen, e.Topic.OpenScreenTarget)).ToArray();
@@ -252,6 +544,7 @@ internal static partial class NpcSpeechEngine
         var peer = DialogPeers().FirstOrDefault(p => PlayerOf(p) == ev.Player);
         if (peer is null || !peer.CreatureTalk) return;
 
+        lock (Gate) ActiveCreatureTalks[ev.Player.Value] = (ev.Entity.Value, now);
         var wireTopics = topics.Select(e => new CreatureTopicWire(
             e.Wire,
             SpeechText.Json(e.Topic.Label),
@@ -267,6 +560,21 @@ internal static partial class NpcSpeechEngine
             menuLine is not null ? SpeechText.Json(menuLine) : "",
             farewell is not null ? SpeechText.Json(farewell) : "",
             wireTopics));
+    }
+
+    internal static string ClampUtf8(string value, int maxBytes)
+    {
+        if (string.IsNullOrEmpty(value) || Encoding.UTF8.GetByteCount(value) <= maxBytes) return value;
+        var sb = new StringBuilder(value.Length);
+        var used = 0;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            var len = rune.Utf8SequenceLength;
+            if (used + len > maxBytes) break;
+            sb.Append(rune);
+            used += len;
+        }
+        return sb.ToString();
     }
 
     private static bool IsWithinCreatureTalkRange(EntityId player, EntityId creature)
@@ -407,7 +715,8 @@ internal static partial class NpcSpeechEngine
     internal static void EncodeCreatureTalkOpen(CreatureTalkOpenMsg m, NetWriter w)
     {
         if (m.Topics.Length > NpcTopics.MaxTopics) throw new NetFormatException("too many creature topics");
-        w.UInt32(m.Entity).String(m.SpeakerName).String(m.MenuLine).String(m.Farewell).Byte((byte)m.Topics.Length);
+        w.UInt32(m.Entity).String(ClampUtf8(m.SpeakerName, CreatureTalkSpeakerMaxBytes)).String(m.MenuLine).String(m.Farewell)
+            .Byte((byte)m.Topics.Length);
         foreach (var t in m.Topics)
             w.UInt32(t.Id).String(t.Label).String(t.Reply).Byte(t.Hint).Bool(t.Close).Byte(t.OpenScreen).UInt32(t.OpenScreenTarget);
     }
@@ -415,7 +724,7 @@ internal static partial class NpcSpeechEngine
     internal static CreatureTalkOpenMsg DecodeCreatureTalkOpen(ref NetReader r)
     {
         var entity = r.UInt32();
-        var speaker = r.String(128);
+        var speaker = r.String(CreatureTalkSpeakerMaxBytes);
         var menuLine = r.String(MaxLineBytes);
         var farewell = r.String(MaxLineBytes);
         var n = r.Byte();
@@ -443,8 +752,12 @@ internal static partial class NpcSpeechEngine
         {
             offers = CreatureTalkOffers.ToArray();
             CreatureTalkOffers.Clear();
-            CreatureTalkOfferRefused.Clear();
+            CreatureTalkOfferRetryAt.Clear();
+            KnownNativeNpcs.Clear();
             KnownCreatures.Clear();
+            PendingClassify.Clear();
+            PendingSay.Clear();
+            ActiveCreatureTalks.Clear();
             CreatureLineOpens.Clear();
         }
         foreach (var id in offers) RemoveCreatureOffer(new EntityId(id));

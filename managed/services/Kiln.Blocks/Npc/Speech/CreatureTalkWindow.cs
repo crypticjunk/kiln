@@ -32,14 +32,22 @@ internal static class CreatureTalkWindow
         ("es", "Salir"),
         ("pt", "Sair"),
         ("it", "Esci"),
+        ("pl", "Odejdź"),
         ("ru", "Уйти"),
         ("ja", "立ち去る"),
         ("ko", "떠나기"),
-        ("zh", "离开"));
+        ("zh", "离开"),
+        ("zh-tw", "離開"),
+        ("uk", "Піти"),
+        ("tr", "Ayrıl"),
+        ("th", "ออก"));
+
+    internal static string LeaveLabelFor(string language) => LeaveLabel.For(language);
 
     private const uint CloseReplyBubbleMs = 5000;
     private const uint FarewellBubbleMs = 4000;
     private const long PendingReplyLifetimeMs = 5000;
+    private const int MaxPendingReplies = 16;
 
     private static readonly object Gate = new();
     private static ActiveTalk? _active;
@@ -121,7 +129,26 @@ internal static class CreatureTalkWindow
                 a.CurrentSpeech = text;
                 return true;
             }
-            PendingReplies[entity] = (text, NpcSpeechEngine.Clock() + PendingReplyLifetimeMs);
+            // On a host, do not buffer replies for real friendly NPCs (which use HUD 26, not CreatureTalkWindow).
+            if (NpcSpeechEngine.IsHost && !NpcSpeechEngine.IsKnownCreature(entity)) return false;
+            var now = NpcSpeechEngine.Clock();
+            if (PendingReplies.Count > 0)
+            {
+                List<uint>? expired = null;
+                foreach (var (k, v) in PendingReplies)
+                    if (v.UntilMs < now) (expired ??= []).Add(k);
+                if (expired is not null)
+                    foreach (var k in expired) PendingReplies.Remove(k);
+            }
+            if (PendingReplies.Count >= MaxPendingReplies && !PendingReplies.ContainsKey(entity))
+            {
+                uint oldestKey = 0;
+                var oldestUntil = long.MaxValue;
+                foreach (var (k, v) in PendingReplies)
+                    if (v.UntilMs < oldestUntil) { oldestUntil = v.UntilMs; oldestKey = k; }
+                if (oldestKey != 0) PendingReplies.Remove(oldestKey);
+            }
+            PendingReplies[entity] = (text, now + PendingReplyLifetimeMs);
             return false;
         }
     }
@@ -270,8 +297,12 @@ internal static class CreatureTalkWindow
         {
             if (ReferenceEquals(_active, state)) _active = null;
         }
-        if (!state.OpenedScreen && !state.ClosedByCloseTopic && state.Session.Farewell is { } farewell)
-            ShowCreatureBubble(state.Session.Entity, farewell, FarewellBubbleMs);
+        if (!state.OpenedScreen && !state.ClosedByCloseTopic)
+        {
+            if (!state.Session.IsRemote) NpcSpeechEngine.OnLocalCreatureTalkClosed(state.Session.Entity);
+            if (state.Session.Farewell is { } farewell)
+                ShowCreatureBubble(state.Session.Entity, farewell, FarewellBubbleMs);
+        }
         try { state.Screen?.Dispose(); }
         catch (Exception) { }
     }
