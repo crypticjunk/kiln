@@ -2159,6 +2159,7 @@
 "Kiln.FlameLevelChangedEvent",
 "Kiln.FlightPhaseChangedEvent",
 "Kiln.GameDataEvent",
+"Kiln.GameNodeUnlockingEvent",
 "Kiln.GameNodesRefundedEvent",
 "Kiln.GameSoundEvent",
 "Kiln.GamepadVibrationEvent",
