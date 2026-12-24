@@ -93,6 +93,7 @@ struct State {
     bool merge_unavailable = false;  // the merge failed before this state could go live
     std::optional<std::string> kind, machine, status, reason;
     std::vector<std::string> warnings;
+    std::string log_as;  // the log's: states refused with the same share a line; empty: the reason itself (refusal_lines)
 
     // Record a warning once per state.
     void warn(const std::string& text);
@@ -108,6 +109,10 @@ struct State {
     // The report's line: mod, name, guid, id, kind, like, machine, status, reason, "numbers" when it has any, "start" when it is timed.
     nlohmann::ordered_json entry() const;
 };
+
+// The log's lines for the refused states, in the states' order: those refused for one and the same thing share a line (how many, of
+// which mods, the first few), any other keeps its reason. Every state keeps its own reason in the report and for the mod that asks.
+std::vector<std::string> refusal_lines(const std::vector<State>& states);
 
 struct ModStates {
     std::string mod;

@@ -1292,7 +1292,10 @@ private:
     std::optional<std::string> check_clip(Work& w, const Neighbour& nb, const std::string& ref, const std::string& guid) const {
         const std::string clip = "clip " + py_repr(std::string_view(ref)) + " (" + guid + ")";
         const std::optional<ClipFacts> facts = facts_(guid);
-        if (!facts) return clip + " is not served: no " + kJointAnim + " under that GUID in the mods' assets or the game";
+        if (!facts) {
+            w.st.log_as = "machine " + w.st.machine.value_or("") + ": their clips are not served (no " + kJointAnim + " under those GUIDs in the mods' assets or the game)";
+            return clip + " is not served: no " + kJointAnim + " under that GUID in the mods' assets or the game";
+        }
         if (!facts->fps) return clip + " has 0 frames a second";
         if (w.st.pose && facts->root_motion) return "a player pose cannot have root motion";
         const std::string own_guid = py_str(nb.clip->at("animation"));

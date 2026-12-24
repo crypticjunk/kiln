@@ -566,6 +566,37 @@ void mods_watch() {
     check("mods.json watch: " + std::to_string(cases.size()) + " cases (unloaded, loaded again, reloaded fast, the last mod, a broken file, ...)", bad == 0);
 }
 
+// The log's lines: one per thing refused for, with how many, of which mods and the first few; a lone one keeps its reason.
+void refusal_log() {
+    std::vector<State> states;
+    auto add = [&](const char* mod, const std::string& name, const std::string& why, const std::string& log_as = "") {
+        State st;
+        st.mod = mod, st.name = name, st.log_as = log_as;
+        if (why.empty()) st.status = "live";
+        else st.refuse(why);
+        states.push_back(std::move(st));
+    };
+    add("alpha", "ok", "");
+    add("alpha", "lone", "like 'x': no state has that name");
+    for (int i = 0; i < 200; ++i) add("alpha", "a" + std::to_string(i), "machine SM_Main is full");
+    for (int i = 0; i < 69; ++i) add("beta", "b" + std::to_string(i), "machine SM_Main is full");
+    add("beta", "c1", "clip 'one' is not served", "machine SM_Main: their clips are not served");
+    add("beta", "c2", "clip 'two' is not served", "machine SM_Main: their clips are not served");
+    State off;
+    off.mod = "gamma", off.name = "u";
+    off.mark_unavailable("why");
+    states.push_back(std::move(off));
+    const std::vector<std::string> want = {
+        "mod alpha, state lone: like 'x': no state has that name",
+        "269 player states refused (mod alpha: 200, mod beta: 69; first alpha/a0, alpha/a1, alpha/a2, alpha/a3, alpha/a4): machine SM_Main is full. "
+        "Each has its own reason in kiln/data/playeranim/status.json",
+        "2 player states refused (mod beta: 2; beta/c1, beta/c2): machine SM_Main: their clips are not served. Each has its own reason in kiln/data/playeranim/status.json"};
+    const std::vector<std::string> got = refusal_lines(states);
+    std::string shown;
+    for (const std::string& line : got) shown += line + " | ";
+    check("the log groups states refused for one thing", got == want, shown);
+}
+
 void fuzz(Ctx& c, const json& cases) {
     const auto facts = facts_of(cases["fuzz_facts"]);
     const std::vector<ModStates> mods = {parse(R"({"format": 1, "states": {"a": {"clip": "x", "like": "Parry_FullBody"}}})", "m", "both", "mod")};
@@ -787,6 +818,7 @@ int main(int argc, char** argv) {
         joint_animations(c, cases);
         clip_facts(c, cases);
         mods_watch();
+        refusal_log();
         lookups(c.bundled, slurp_bytes(c.dir + "/" + cases["lookup"]["graph"].get<std::string>()), cases["lookup"]["names"], "the synthetic graph");
         fuzz(c, cases);
     }
