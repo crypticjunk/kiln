@@ -270,10 +270,10 @@
             "anim/instance.stride"
           ],
           "layouts": [
-            "keen::ecs::CurrentTransform",
-            "keen::ecs::LastTransform",
-            "keen::ecs::ServerToggleState",
-            "keen::ecs::Faction"
+            "keen::ecs::CurrentTransform@size",
+            "keen::ecs::LastTransform@size",
+            "keen::ecs::ServerToggleState@size",
+            "keen::ecs::Faction@size"
           ],
           "at": "native/services/creatures/hit_shapes.cpp:292-336"
         }
