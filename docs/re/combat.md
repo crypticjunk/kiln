@@ -732,3 +732,40 @@ data, **refl** = the game's type reflection.
   base protection/ownership equivalence, and despawn/id-reuse between queueing and execution are unverified. Resolution
   keeps no per-id cache, but a stale DynamicUpgrade id reused for another eligible node has no generation in that
   field to establish its original identity.
+
+### A creature's or nobody's blow, and without drops (Harvesting.HitWith, since 0.2.0-dev.33.31; server 27410843)
+
+Static reads of the server program (capstone) and the build's templates and type reflection; scratch:
+`/mnt/Dongus/kiln-wave/dev33/out/fell-trees-3331` (`re/*.asm`, `game/nodes.json`). Asked for felling by a mod's creature
+and by nobody, and without wood. Tags as above. Nothing here has run in a game.
+
+- **Where the game decides about drops.** `mining_node_events` (update `0x1ac8f0`), per `HitEvent` with
+  `healthChange < 0` on a node with `Health`, `CurrentTransform` and `DynamicMiningNode.canBeDestroyed == 0`, without
+  `DefaultInventory`. It gives drops only when `ResourceNodePickupDrops.drops` is not empty (`0x1acce8`) and the new
+  "drops left" (`numberOfDrops` minus the share of health still there, 0 on death) is **below**
+  `DynamicMiningNode.remainingDropCount`: `0x1acd4a cmp bl, byte [r15+2]; jae` (skip). So `remainingDropCount = 0` pays
+  nothing to anyone. `dropInWorld` then puts them on the ground, else into `sourceId`'s `Inventory` (nothing without
+  one); the extra drop of a skill reads `sourceId`'s `PlayerSkillsUi` (none: no bonus). **static**
+- **`DynamicMiningNode`** is reflected: `isInitialized` 0, `canBeDestroyed` 1, `remainingDropCount` 2 (u8).
+  `mining_node_init` (`0x1ad840`) sets the count from `MiningNode.numberOfDrops` once, at spawn. **refl** **static**
+- **A killing blow counts only from a player's id.** Before depleting a node the program calls `0x1a4be0(rootSourceId)`,
+  which fails unless `rootSourceId - 1 <= 0x3fe` (`0x1a4c0d`), and the whole event is then skipped (`0x1acc93`): no
+  dissolve, no drops. A tree struck with a creature (or 0) as root keeps standing at 0 health (`destructible`,
+  `0xf5870`, leaves entities with `DynamicDissolve` to the node program; a rock without it would break with no drops).
+  **static**
+- **The permission check is applyDamage's, not the conclusion's.** For a root in the player range the native
+  (`0x17ff90`, around `0x181066`) reads the player table and drops the hit without `CanEditWorld` (or `CanEditBase` in a
+  build area); a root with no player has no rights, so `applyDamage` cannot strike for a free id. A raw HitCandidate
+  (kiln.combat) does not pass the native. The conclusion (`0x1941d0`) adds `Health` from `Destructible.maxHealth` to a
+  target without it, sets `WasKillingBlow` and posts the `HitEvent`. **static**
+- **So HitWith.** For a creature or nobody Kiln queues a raw true-damage hit (1,000,000, `AsGameHit`) with
+  `rootSourceId` = a free player id (1..16, the player table's size) and `sourceId` = the creature. No entity has that
+  id, so nothing is counted for anyone. For `HarvestDrops.None` Kiln writes `remainingDropCount = 0` first and, 25
+  steps later, gives a node that still stands its count back.
+- **Not the node's drops.** `RandomLootOnDestroy` (2 templates, `Prop_Ancients_Container_Mining_02_B`/`03_B`) pays on
+  destruction whatever the node's count says; `MiningNodeKnowledge` (14 skill-point plants) teaches the root's player.
+  HitWith refuses the first without drops and the second without a player. **data**
+- **The way a tree falls.** The server writes no direction: `DynamicDissolve` carries a time and a flag, and the client's
+  dissolve (client 27410447 `0x30bfc0`) turns the model by the template's `Dissolve` (`rotationAngle`,
+  `rotationOriginOffset`, `duration`) from its own transform. `HitEvent`'s direction is not read. No `Way` parameter.
+  **static** **data**

@@ -186,7 +186,7 @@ internal sealed class KilnHarvestWorld : IHarvestWorld
 
     public string? Strike(EntityId target, EntityId by)
     {
-        var nobody = HarvestCaps.UnusedPlayerId(Players.IsPlayer);
+        var nobody = HarvestCaps.UnusedPlayerId(static id => Players.Find(id) is not null);  // joining or leaving too
         if (nobody.IsNone) return HarvestCaps.NoFreeIdText;
         return Combat.RawHit(target, nobody, by.IsNone ? nobody : by, HarvestCaps.FellingDamage);
     }

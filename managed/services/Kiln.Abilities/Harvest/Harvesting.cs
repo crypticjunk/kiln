@@ -3,6 +3,8 @@
 // so the game makes its own drops. The hit is Kiln's program Harvest/programs/harvest_hit.kimp (the game's ApplyDamage
 // from the player, run with Abilities.RunProgram at the target): the game's mining_node_events turns its HitEvent into
 // the node's drops (the yield, the player's skills, into the backpack or onto the ground), as for a player's swing.
+// Since 0.2.0-dev.33.31 (HitWith) also struck by a creature or nobody: a raw kiln.combat hit, not ApplyDamage (so no
+// permission check), its root a player id no player has; and without drops (HarvestWithheld.cs).
 // Kiln finds the target itself from the game's data: the entity is a resource node (its template has the game's
 // MiningNode), or a growing plant whose current stage is one (DynamicUpgrade.entityId). Evidence: docs/re/combat.md
 // "Resource nodes and harvest hits"; guide: docs/kiln/services/abilities.md "Harvesting".
@@ -63,8 +65,9 @@ public enum HarvestResource
     Stone = 2,
 }
 
-/// <summary>The answer of <see cref="Harvesting.Hit"/> or <see cref="Harvesting.TargetOf"/>: whether the entity was (or can
-/// be) harvested with a hit, which entity the hit lands on, and why not. Since 0.2.0-dev.32.17.</summary>
+/// <summary>The answer of <see cref="Harvesting.Hit"/>, <see cref="Harvesting.HitWith"/> or
+/// <see cref="Harvesting.TargetOf"/>: whether the entity was (or can be) harvested with a hit, which entity the hit lands
+/// on, and why not. Since 0.2.0-dev.32.17.</summary>
 public sealed record HarvestResult : IKilnResult
 {
     internal HarvestResult(HarvestStatus status, EntityId entity, string? reason)
@@ -139,6 +142,7 @@ public sealed record HarvestResult : IKilnResult
 /// One harvesting hit on one plant, bush, tree, rock or ore vein, credited to a player, so the game makes its own
 /// drops: the node's yield, the player's skill bonuses, regrowth where the game regrows, and the items go into the
 /// player's backpack or onto the ground as the game decides. Kiln adds no loot of its own. Since 0.2.0-dev.32.17.
+/// <see cref="HitWith"/> strikes the same way for a creature or nobody, and without drops.
 /// </summary>
 /// <remarks>
 /// <para>Kiln finds what to hit: pass a wild plant, bush, tree, rock or ore vein, or a planted crop (Kiln hits its current
@@ -153,7 +157,7 @@ public sealed record HarvestResult : IKilnResult
 /// (<see cref="Combat"/> is for those).</para>
 /// <para>Server only (a dedicated server, or a game that hosts its world), tick thread. Capability
 /// <see cref="Capability"/>; a call while it is off answers <see cref="HarvestStatus.Unavailable"/> with the reason,
-/// rather than throwing for that state. Both methods throw <see cref="InvalidOperationException"/> off the tick
+/// rather than throwing for that state. All three methods throw <see cref="InvalidOperationException"/> off the tick
 /// thread, including while unavailable or on a joined client. Guide: docs/kiln/services/abilities.md "Harvesting".</para>
 /// </remarks>
 /// <example>
@@ -164,7 +168,8 @@ public sealed record HarvestResult : IKilnResult
 /// </example>
 public static class Harvesting
 {
-    /// <summary>The capability row of <see cref="Hit"/> and <see cref="TargetOf"/>: <c>abilities.harvest</c>.</summary>
+    /// <summary>The capability row of <see cref="Hit"/>, <see cref="HitWith"/> and <see cref="TargetOf"/>:
+    /// <c>abilities.harvest</c>.</summary>
     public const string Capability = "abilities.harvest";
 
     /// <summary>Kiln's harvesting program (Harvest/programs/harvest_hit.kimp; fixed forever).</summary>

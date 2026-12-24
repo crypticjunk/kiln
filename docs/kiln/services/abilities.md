@@ -879,9 +879,9 @@ if (t.Ok && t.Planted) Log.Info($"{t.DisplayName} is ready to hit ({t.Resource})
 
 | `HarvestStatus` | Meaning |
 |---|---|
-| `Ok` | The hit is on its way (the game applies it in its next step); `Impact` is the short-lived impact entity |
-| `NotHarvestable` | Nothing to hit: not a resource node, a creature, a crop whose current stage is not a node yet, or one gathered by hand with E (use `Gameplay.Inject.Loot` for those) |
-| `NotLoaded` | The entity, or the crop's current growth stage, is not in the server world |
+| `Ok` | The hit is on its way (the game applies it in its next step); `Impact` is the short-lived impact entity (none for a creature's or nobody's blow) |
+| `NotHarvestable` | Nothing to hit: not a resource node, a creature, a crop whose current stage is not a node yet, or one gathered by hand with E (use `Gameplay.Inject.Loot` for those). From `HitWith` also: the two refusals under "By a creature or nobody, and without drops" |
+| `NotLoaded` | The entity, or the crop's current growth stage, is not in the server world (from `HitWith`: or the creature said to have struck) |
 | `WrongSide` | A game joined to a server: the server harvests |
 | `Unavailable` | Capability `abilities.harvest` is off or pending; `Reason` says why. Returned on the tick thread rather than throwing for that state |
 | `NotAPlayer` | The entity to credit is not a player in the game |
@@ -914,6 +914,41 @@ protected-base case matches a player's swing has **not been verified in game**. 
 that it was accepted or that drops appeared.
 Evidence: [docs/re/combat.md](../../re/combat.md) "Resource nodes and harvest hits".
 
+### By a creature or nobody, and without drops (since 0.2.0-dev.33.31)
+
+`Harvesting.HitWith(entity, hit)` is the same hit with two choices: who strikes, and what it pays.
+
+```csharp
+var r = Harvesting.HitWith(tree, new HarvestHit { By = dragon, Drops = HarvestDrops.None });
+if (!r.Ok) Log.Info($"not felled: {r}");
+Harvesting.HitWith(tree, new HarvestHit());      // by nobody, with the game's own drops
+```
+
+`HarvestHit.By` is a player, a creature (a mod's own too) or nobody (the default, `EntityId.None`);
+`HarvestHit.Drops` is `Normal` (the default) or `None`. The result reads both back (`By`, `Drops`), and every refusal
+of `Hit` applies. What the game does:
+
+| Struck by | With `Normal` | Counted for | Permission check |
+|---|---|---|---|
+| a player | that player's drops, as `Hit` | the player | the game's, for that player |
+| a creature | the node's drops fall on the ground | no player | none |
+| nobody | the node's drops fall on the ground | no player | none |
+
+- **No player gets credit** for a creature's or nobody's blow: no XP, quest, statistic or skill bonus.
+- **Nobody is asked for permission**, so such a blow also fells a tree inside a player's base. Where it must not, that is
+  your mod's to check.
+- **What other mods see:** the damage events show a game hit on the node whose attacker is a player id that no player
+  has (there is no such entity) and whose source is the creature (for nobody, the same id). It needs one of the game's
+  sixteen player ids to be free; with all taken the answer is `Unavailable`.
+- **A skill-point plant** teaches the one who harvests it, so only a player's hit takes it (`NotHarvestable` else).
+- **`HarvestDrops.None`**: the node has no drops left when the blow lands, so nothing goes to a backpack or onto the
+  ground, whoever strikes. Another hit on the same node in that moment gets nothing either. A node still standing a
+  second later (the game or a mod's damage handler refused the blow) has its drops again. A node that breaks into random
+  loot of its own (two ancient mining containers) is refused with `None`: that loot is not the node's drops.
+
+A felled tree falls, sounds and grows again by the node's own data, as after a player's hit. Which way it falls comes
+from the tree (its template's `Dissolve` and how it stands), not from the hit, so there is no direction to give.
+
 Entity ids are read afresh on each call, never cached as node classifications or growth stages. They identify what is
 loaded **now**, not an earlier occupant of the same id; keep an `EntityRef` and check `IsAlive` before using a stored
 id. `TargetOf` is not a reservation. A missing stage is `NotLoaded`, and a stage that is an Actor or not a node is
@@ -931,6 +966,10 @@ programs and instance hooks; kiln.spawn with components), kiln.players, kiln.wor
 resource reads, and the item registry's `Skill` category. Pending until a server world is here; `WrongSide` in a game
 joined to a server; held (`SymbolMissing`) on a build whose types or item registry lack those parts, so a call answers
 `Unavailable` instead of failing.
+
+Unverified in game for `HitWith` (0.2.0-dev.33.31): all of it. What it does is read from the game's programs and
+tested on a fake game: that a creature's or nobody's blow fells a node and pays onto the ground, that `None` pays
+nothing, how the fall looks and sounds, and that the tree grows again.
 
 Unverified in game for 0.2.0-dev.32.17: no lab run of Kiln's own program (the same hit as Kiln Auto Loot's smash,
 proven in game, and Archer's Aloe test with it); `DynamicUpgrade.entityId` is read from the game's reflection, not
