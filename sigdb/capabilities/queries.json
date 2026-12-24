@@ -45,7 +45,7 @@
         "KilnQueriesApi"
       ],
       "evidence": [
-        "native/services/queries/queries.cpp:709-735",
+        "native/services/queries/queries.cpp:775-801",
         "native/services/queries/path.cpp:137-157"
       ],
       "confidence": "checked",
@@ -68,7 +68,7 @@
         "Queries.GroundBelow"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:62",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:65",
         "managed/services/Kiln.Queries/Queries.cs:39-43",
         "native/services/queries/queries.cpp:102"
       ],
@@ -97,7 +97,7 @@
         "NpcPerception"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:63",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:66",
         "managed/services/Kiln.Queries/Queries.cs:58-92",
         "managed/services/Kiln.Blocks/Npc/NpcPerception.cs:61"
       ],
@@ -135,7 +135,7 @@
         "CropStageEvent"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:66-72",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:69-75",
         "managed/services/Kiln.Queries/CropWorld.cs:55-70",
         "managed/services/Kiln.Queries/CropWorld.cs:102-114",
         "managed/services/Kiln.Queries/CropReads.cs:127-151",
@@ -176,7 +176,7 @@
         "VoxelSightOptions.SeeDoors"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:65-70",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:68-73",
         "managed/services/Kiln.Queries/Doors.cs:125-138",
         "managed/services/Kiln.Queries/Doors.cs:161-181",
         "managed/services/Kiln.Queries/DoorSight.cs:71-184",
@@ -207,9 +207,9 @@
         "Queries.EntitiesInBox"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:64",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:67",
         "native/services/queries/queries.cpp:333-357",
-        "native/services/queries/queries.cpp:686-689"
+        "native/services/queries/queries.cpp:752-755"
       ],
       "confidence": "checked",
       "note": "kiln.world find(CurrentTransform) and position() per entity; read only. kiln.queries also honors a capability hold on this row."
@@ -338,7 +338,7 @@
         "Queries.CanReach"
       ],
       "evidence": [
-        "managed/services/Kiln.Queries/QueriesCapabilities.cs:64",
+        "managed/services/Kiln.Queries/QueriesCapabilities.cs:67",
         "managed/services/Kiln.Queries/Paths.cs:63-74",
         "native/services/queries/path.cpp:60-63"
       ],
@@ -847,7 +847,7 @@
         "native/services/queries/queries.cpp:396-413",
         "native/services/queries/queries.cpp:431",
         "native/services/queries/queries.cpp:515",
-        "native/services/queries/queries.cpp:642-655",
+        "native/services/queries/queries.cpp:708-721",
         "managed/services/Kiln.Queries/BodyPlacement.cs:166"
       ],
       "confidence": "checked",
