@@ -1083,9 +1083,16 @@ need the same mod and boot graph. Check the served state with `Find` after boot.
   player's own graph has 81 today: the nested machines of all mods share the 174 left, which is room for about 5,700 nested
   states. What is past that, in the machines' order in the graph and then by mod id and state name, is refused, each state
   with its reason.
+- **Every state costs memory, once per player.** The game keeps the animation of all players, villagers and creatures in one
+  block of a fixed size: 25 MB on a client and 44 MB on a server, 8 MB of either taken from the start. When it is full, the
+  game can stop with "Out of memory". A player takes about 0.7 MB of it without mods. 250 mod states add about 0.04 MB to
+  every player, 480 add 0.24 MB, 2,000 add 0.8 MB and 5,700 add 2 MB (worked out from the game's code, not measured). Kiln
+  doesn't refuse a state for this, so keep thousands of states to small groups: with 2,000, sixteen players close together
+  are too many for a client.
 - **More states can move others** to another nested machine at a later start. State ids stay, and nothing needs doing. A
   nested state's own `blendIn` counts when the state before it sits in the same nested machine; coming from anywhere else,
-  the fade takes the length of the neighbour's way in.
+  the fade takes the length of the way in of one neighbour: the `like` of the first state in the machine it goes into, not
+  always its own.
 - **One clip for every weapon.** The game picks the clip of a jump attack or a guard per weapon family; your state plays its
   one clip for every weapon.
 - **No way from one mod state to another** but the next sequence: your states copy the game's transitions, never each

@@ -382,6 +382,14 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        the poses are worked out on is another one: 131,072 bytes whatever the graph (`0x920670`), its end not checked, 26 poses
        for the player's 102 joints. The player graph itself takes about 13 at its deepest, and a nested machine one more, two when
        one of its changes takes no time.
+     - **What an instance takes of the heap** **[dis]**, sizes worked out, not measured: every instance lives in one TLSF heap of
+       a fixed size, `AnimationGraph_Client` 26,214,400 bytes (`0x84adb5`; `AnimationGraph_Prediction` 16,777,216 for 8 instances)
+       and `AnimationGraph_Server` 46,137,344 (`0x4a21b0`). It doesn't grow and has no fallback (flags 6, `0x8c2f70`); the pose
+       stack's allocation ends the game when it fails (`0x88d1a0`). 2,048 instance records take 8,290,304 of it. A player takes
+       about 727,000: 131,072 the pose stack, 313,344 the 64 kept poses, about 112,000 the nodes' data, and 164,864 the node
+       map (`0x94a650`): 20 bytes and a bit for each slot, twice the next power of two of the node count. The map doubles past
+       4,096 nodes (2,944 today, a nested mod state adds about 4.3) and again past 8,192 and 16,384. More for each player: about
+       236,000 at 480 states in `SM_Main`, 787,000 at 2,000.
      - **Proof** **[rt]** (lab server svn 1287369, a `1_Player` with no client, the hand slot from the server every 2 steps):
        a state like `Attack_Sword_Shield_02` with the hammer's `Attack_Heavy_01` clip: control (the game's graph) moves the hand
        at most 0.22 m, 0.569 m on average from the reference; merged 1.20 m, 0.116 m from the game's own state with that clip
