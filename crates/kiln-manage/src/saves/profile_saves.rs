@@ -675,9 +675,7 @@ fn apply_set_to_live(
             let src = restore_path(stash, &format!("{}/{}", e.dir, e.rel))?;
             refuse_symlink_path(stash, &src)?;
             let target = if let Some(kiln_rel) = kiln_restore_folder(&e.dir) {
-                let target = restore_path(&install.path, &format!("{kiln_rel}/{}", e.rel))?;
-                refuse_symlink_path(&install.path, &target)?;
-                target
+                restore_path(&install.path, &format!("{kiln_rel}/{}", e.rel))?
             } else {
                 let d = saves
                     .iter()
@@ -694,10 +692,9 @@ fn apply_set_to_live(
                         format!("unexpected nested save path in {}: {}", e.dir, e.rel),
                     ));
                 }
-                refuse_symlink_leaf(&d.path)?;
-                let target = restore_path(&d.path, &e.rel)?;
-                refuse_symlink_path(&d.path, &target)?;
-                target
+                // No link below the save folder is followed. The folder may be one (its saves were taken out through it),
+                // and OneDrive or a deduplicated drive may hold its files: what a switch took away it also puts back.
+                restore_path(&d.path, &e.rel)?
             };
             let key = path_key(&target);
             if !target_keys.insert(key) {
@@ -2659,5 +2656,29 @@ mod tests {
         let played = crate::saves::backups(&env.dirs, &env.install).unwrap().into_iter()
             .find(|b| b.note.as_deref() == Some(PLAYED_NOTE)).unwrap_or_else(|| panic!("{said}"));
         assert!(said.contains(&format!("are in backup {}", played.id)), "{said}");
+    }
+
+    /// The save folder leads to another disk: the switch away took the worlds out through the link, and the switch back was
+    /// refused for it, with the worlds in the kept set.
+    #[cfg(unix)]
+    #[test]
+    fn a_switch_puts_back_what_it_took_out_of_a_linked_save_folder() {
+        let env = TempEnv::new("linked-saves");
+        let creative = profile::create(&env.dirs, "Creative", None).unwrap();
+        std::fs::rename(&env.remote, env.root.join("other-disk")).unwrap();
+        std::os::unix::fs::symlink(env.root.join("other-disk"), &env.remote).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        set_profile_isolation_in(&env.dirs, &creative.id, Some((&env.install, &env.saves)), true, Some(SeedMode::Empty),
+            &|| Ok(false)).unwrap();
+        switch(&env, &SaveOwner::Profile { profile_id: creative.id.clone() }).unwrap();
+        assert!(!env.remote.join("world0.ksd").exists());
+        switch(&env, &SaveOwner::Shared).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        // a link in the folder is still never written through
+        std::fs::write(env.root.join("outside"), b"not a save").unwrap();
+        switch(&env, &SaveOwner::Profile { profile_id: creative.id.clone() }).unwrap();
+        std::os::unix::fs::symlink(env.root.join("outside"), env.remote.join("world0.ksd")).unwrap();
+        assert_eq!(switch(&env, &SaveOwner::Shared).unwrap_err().code, ErrorCode::Refused);
+        assert_eq!(std::fs::read(env.root.join("outside")).unwrap(), b"not a save");
     }
 }
