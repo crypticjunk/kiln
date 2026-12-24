@@ -6,7 +6,7 @@
         --timeout 2400 --out <dir> -- python3 -I mods/tests/bigsave-test/drive.py
 
 A lab with a new world (no --save). It starts the server four times, so not on win1 (a driver can't restart one there).
-  1  places up to --grid X Z altars whose zones are 160 m wide, digs in each, reads the terrain, saves, stops.
+  1  places up to --most altars on --grid X Z places (zones 160 m wide), digs in each, reads the terrain, saves, stops.
   2  asks for a world save as soon as the world is loaded, before any player is there, and is killed when it's written:
      the save with the least terrain loaded is what start 3 loads.
   3  the terrain at every altar must be what start 1 read, dug and untouched. Then two rounds of a world save whose first
@@ -35,7 +35,8 @@ import labbot  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--at", type=float, nargs=2, default=(3000, 1000), help="the first altar's x z")
-ap.add_argument("--grid", type=int, nargs=2, default=(4, 3), help="altars along x and z")
+ap.add_argument("--grid", type=int, nargs=2, default=(6, 4), help="places tried along x and z")
+ap.add_argument("--most", type=int, default=12, help="altars at most")
 ap.add_argument("--step", type=float, default=200, help="metres between altars (a zone is 160 m wide)")
 ap.add_argument("--need", type=int, default=8, help="altars needed to ask the question")
 a = ap.parse_args()
@@ -161,6 +162,8 @@ def first():
     zones = []
     for i in range(a.grid[0]):
         for k in range(a.grid[1]):
+            if len(zones) == a.most:
+                break
             x, z = a.at[0] + i * a.step, a.at[1] + k * a.step
             if not go(x, z) or (told := bs(f"altar {x} {z}", must=False)) is None:
                 continue  # no ground, too steep, or the game refuses it there: the next place
