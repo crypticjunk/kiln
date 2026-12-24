@@ -122,6 +122,7 @@ internal static class MapRuntime
             { MapCalls.Log(LogLevel.Warn, $"native map-action transport could not start: {e.Message}"); }
             MapOfferRuntime.Start();  // kiln:map.offers (0.2.0-dev.32.17): a server's offers, opened before anyone joins
         }
+        if (MapCustomPinStore.HasSavedFilesOnDisk()) EnsureClient();
     }
 
     /// <summary>Runs Kiln.Map's own subscriptions as Kiln's (no mod), whatever mod's call got here: they must outlive it.</summary>

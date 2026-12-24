@@ -692,6 +692,19 @@ internal static class MapCustomPinStore
         return Path.Combine(dir, safe + ".json");
     }
 
+    internal static bool HasSavedFilesOnDisk()
+    {
+        try
+        {
+            var dir = DirectoryOverride ?? Path.Combine(KilnPaths.Root, "data", "custom-pins");
+            return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.json").Any();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static bool Readable(string path) => TryParseFile(path, out _);
 
     private static List<MapCustomPin> LoadFile(string characterKey)

@@ -240,4 +240,14 @@ public sealed class MapCustomPinsTests : MapTestBase, IDisposable
         finally { MapMenuModel.TestCaller = prevCaller; }
         Assert.Null(MapCustomPins.FindKind("late.pin", "late"));
     }
+
+    [Fact]
+    public void HasSavedFilesOnDisk_detects_saved_pin_files_for_auto_load_without_mod()
+    {
+        Assert.False(MapCustomPinStore.HasSavedFilesOnDisk());
+        MapMenuModel.TestCaller = ("mod.map", "Map Mod");
+        using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec("herb", "Herb", Chest));
+        MapCustomPins.Place(MapCustomPins.FindKind("mod.map", "herb")!, new WorldPosition(1, 2, 3), "Keep me");
+        Assert.True(MapCustomPinStore.HasSavedFilesOnDisk());
+    }
 }
