@@ -793,7 +793,8 @@ replaces it at the next visit.
    `CarriedItemValue`: `Item`, `Mod`, `Key`, `Json`, a never-null `DisplayName`; `Reason` says why) comes
    before anything is applied: a mod that cancels it refuses the whole offer, which is kept here, and the player's copy
    stays as it is. `CarriedItemsImportedEvent` lists what was applied and how many values were kept.
-   Each listener sees the same read-only list of values.
+   Each listener sees the same read-only list of values. The visit is still being decided while `CarriedItemsImportingEvent`
+   runs, for a late copy too: a Carried value of the player's items can't be read or written then (the same retry reason).
 5. The world tells the player its verdict, and while the visit takes part sends every published snapshot as an
    update. The player's Kiln hands it to Kiln.Saves' writer, off the tick: the writer reads it and checks it (character,
    visit, id), and writes it atomically through to the disk the way character data's file is written (the copy before

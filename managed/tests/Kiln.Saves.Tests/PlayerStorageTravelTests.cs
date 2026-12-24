@@ -65,6 +65,9 @@ public sealed partial class PlayerStorageStoreTests
         internal JsonObject Live = [], Parked = [];
         internal string Backpack = "new";
 
+        /// <summary>Whether the worlds take storage from a player's copy at all.</summary>
+        internal bool Trusted = true;
+
         internal Stack[] Held => StacksOf(Parked);
 
         internal static PlayerStorageStore Store => InstanceHarness.Store.Storage;
@@ -91,6 +94,7 @@ public sealed partial class PlayerStorageStoreTests
             var type = _player.Session.GetType();
             var next = Activator.CreateInstance(type, Hidden, null, [Key, new EntityId(1), "hosted player"], null)!;
             type.GetField("Local")!.SetValue(next, true);
+            type.GetField("StorageTrusted")!.SetValue(next, Trusted);
             HostedSession.Sessions[1u] = next;
             typeof(HostedSession).GetField("Session", Hidden)!.SetValue(_player, next);
             if (answers) Offer(_player);
@@ -546,5 +550,42 @@ public sealed partial class PlayerStorageStoreTests
         p.Enter("a");
         Assert.Equal([1, 2], StacksOf(p.Live).OrderBy(s => s.Item));
         Assert.Equal([9], p.Held);
+    }
+
+    [Fact]
+    public void When_the_whole_storage_is_held_what_waited_for_its_mod_is_held_too()
+    {
+        using var p = new Traveller();
+        p.Enter("a");
+        p.Put("mod:bag", 1);
+        p.Backpack = "one";
+        p.Save();
+        p.Put("mod:bag", 1, 9);
+        p.Backpack = "two";
+        p.Save(arrives: false);
+        p.Leave();
+        p.Native.Definitions.Remove("mod:bag");
+        p.Enter("b");
+        p.Backpack = "b";
+        p.Save();
+        p.Leave();
+        p.Enter("a");  // 1 waits for its mod, 9 is held, in one bag
+        p.Backpack = "a again";
+        p.Save();
+        p.Leave();
+        p.Enter("b");
+        p.Backpack = "b again";
+        p.Save();
+        p.Leave();
+        // The server stops taking players' copies, and the backpack is one it has never seen: 1 may be in there by now.
+        p.Trusted = false;
+        p.Backpack = "changed outside";
+        p.Enter("a");
+        p.Save();
+        p.Leave();
+        p.Native.Definitions["mod:bag"] = 64;
+        p.Enter("a");
+        Assert.Empty(StacksOf(p.Live));
+        Assert.Equal([1, 9], p.Held.OrderBy(s => s.Item));
     }
 }
