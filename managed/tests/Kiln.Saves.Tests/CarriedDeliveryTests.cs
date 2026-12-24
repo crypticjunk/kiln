@@ -1570,6 +1570,89 @@ public sealed class CarriedDeliveryTests : IDisposable
         Assert.Empty(slow.Sent);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AModThatIsAskedAboutACopyCannotWriteIntoWhatTheCopyReplaces(bool late)
+    {
+        FirstVisit();
+        var b = Join(Enter(_rootB, "world-b", load: null));
+        var link = new TestLink(b) { LostHellos = late ? InWindow : 0 };
+        if (late) TimeOut(b, link);
+        Exception? refused = null;
+        using (Events.On<CarriedItemsImportingEvent>(_ => refused = Record.Exception(() => SetTravels(_h.World.At(b, 3), 1))))
+        {
+            if (late) AskedLate(b, link);
+            else Step((b, link));
+        }
+        Assert.Contains("still being decided", refused?.Message);  // told, and not taken away again a moment later
+        Assert.Equal(CarriedVerdict.Accept, CarriedSync.VisitOf(b)!.Verdict);
+        Assert.Equal(7, Travels(_h.World.At(b, 3)));
+        SetTravels(_h.World.At(b, 3), 8);  // decided: it can
+    }
+
+    [Theory]
+    [InlineData("chest")]
+    [InlineData("other player")]
+    [InlineData("used up")]
+    public void AnItemThatLeftTheBackpackBeforeALateAnswerKeepsItsValueHereOnce(string went)
+    {
+        var (_, s1) = FirstVisit();
+        var w = Enter(_rootB, "world-b", load: null);
+        var b = Join(w);
+        var link = new TestLink(b) { LostHellos = InWindow };
+        TimeOut(b, link);
+        var sword = w.At(b, 3);
+        if (went == "chest") w.Move(sword, w.Chest(ChestTemplate, A), 0);
+        else if (went == "other player") w.Move(sword, w.Join(new CharacterKey(77, Guid.NewGuid())), 0);
+        else w.Destroy(sword);
+        AskedLate(b, link);
+        Save(b, 1);
+        // no value on an item that is not in their backpack any more
+        Assert.False(Store.Instances.LiveOf(sword)?.Values.ByMod.ContainsKey(_h.Mod.Info.Id) == true);
+        var kept = Assert.Single(KeptHere());
+        Assert.Equal(7, kept.Value!.Count);
+        // and after a restart it is still there, once
+        Enter(_rootB, "world-b", load: 1);
+        Assert.Equal(7, Assert.Single(KeptHere()).Value!.Count);
+        Assert.Equal(s1.Id, Assert.Single(RecordHere().Parked).Snapshot);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APlayerWhoLeavesInTheStepTheirLateAnswerArrivesKeepsTheirValues(bool listed)
+    {
+        var (_, s1) = FirstVisit();
+        var w = Enter(_rootB, "world-b", load: null);
+        var b = Join(w);
+        var link = new TestLink(b) { HoldOffers = true };
+        TimeOut(b, link);
+        link.Deliver();
+        w.BeginLeave(b);
+        if (listed) Step((b, link));  // still counted as here: taken, and the leave save has it
+        else Step();                  // gone: nothing is taken
+        Save(b, 1);
+        w.Crash(b);
+        Assert.Equal(s1.Id, Copy()!.Id);
+        Assert.Empty(RecordHere().Parked);
+        var again = Join(w);
+        Step((again, new TestLink(again)));
+        Assert.Equal(listed ? CarriedVerdict.Same : CarriedVerdict.Accept, CarriedSync.VisitOf(again)!.Verdict);
+        Assert.Equal(7, Travels(w.At(again, 3)));
+        Assert.Empty(RecordHere().Parked);
+    }
+
+    [Fact]
+    public void AHelloOfAnEarlierKilnThatNeverAsksAgainIsRead()
+    {
+        var hello = new CarriedHello(Hero.Id, Guid.NewGuid(), CarriedSync.Format, 5, true, Late: true);
+        var w = new NetWriter();
+        hello.Encode(w);
+        var r = new NetReader(w.WrittenSpan[..^1]);  // without the last field
+        Assert.Equal(hello with { Late = false }, CarriedHello.Decode(ref r));
+    }
+
     [Fact]
     public void APlayersKilnAnswersALateHelloAfterTheVerdictMadeWithoutIt()
     {

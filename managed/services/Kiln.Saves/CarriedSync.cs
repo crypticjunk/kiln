@@ -29,7 +29,8 @@ internal sealed record CarriedHello(Guid Character, Guid Visit, int Format, int 
 {
     public void Encode(NetWriter w) => w.Guid(Character).Guid(Visit).Int32(Format).Int32(MaxBytes).Bool(Imports).Bool(Late);
 
-    public static CarriedHello Decode(ref NetReader r) => new(r.Guid(), r.Guid(), r.Int32(), r.Int32(), r.Bool(), r.Bool());
+    // (a Kiln from before Late sends none; its own reader passes over it)
+    public static CarriedHello Decode(ref NetReader r) => new(r.Guid(), r.Guid(), r.Int32(), r.Int32(), r.Bool(), !r.End && r.Bool());
 }
 
 /// <summary>The player's copy: <see cref="Snapshot"/> (null: none), or <see cref="Withheld"/> with why it was kept back.
@@ -568,6 +569,7 @@ internal static class CarriedSync
             CharacterSync.ProgressGate(v.Entity, v.Key, out _) == CharacterSync.Progress.Waiting) return;
         SavesRuntime.Log(LogLevel.Info, $"carried: {v}: the player's Kiln answered {_steps - v.Started} seconds after the join");
         var instances = SavesRuntime.Store.Instances;
+        v.Decided = false;  // for a mod that is asked about the copy too: a value it wrote now would be replaced a moment later
         instances.BeginPass();
         try { Admit(v); }
         finally { instances.EndPass(); }
