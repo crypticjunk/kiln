@@ -52,16 +52,104 @@ public sealed partial class PlayerStorageStoreTests
         }
     }
 
+    private static StorageOfferWindow WindowOf(HostedSession hosted) =>
+        (StorageOfferWindow)hosted.Session.GetType().GetField("StorageWindow", Hidden)!.GetValue(hosted.Session)!;
+
+    [Fact]
+    public void A_hello_that_did_not_go_out_is_tried_again_only_while_the_offer_window_is_open()
+    {
+        using var h = new InstanceHarness();
+        var clock = CharacterSync.Clock;
+        var sender = CharacterSync.HelloSender;
+        var now = TimeSpan.FromHours(1);
+        try
+        {
+            CharacterSync.Clock = () => now;
+            var delivers = false;
+            var tries = 0;
+            CharacterSync.HelloSender = (_, _) =>
+            {
+                tries++;
+                return delivers;
+            };
+            var peer = (NetPeer)Activator.CreateInstance(typeof(NetPeer), Hidden, null, [7u], null)!;
+            var greet = typeof(CharacterSync).GetMethod("Greet", Hidden)!;
+            using (var hosted = new HostedSession())
+            {
+                greet.Invoke(null, [hosted.Session, peer]);
+                delivers = true;
+                greet.Invoke(null, [hosted.Session, peer]);  // the next check: tried again, and it goes out
+                greet.Invoke(null, [hosted.Session, peer]);  // sent: never repeated
+                Assert.Equal(2, tries);
+            }
+            using (var hosted = new HostedSession())
+            {
+                delivers = false;
+                tries = 0;
+                greet.Invoke(null, [hosted.Session, peer]);
+                Assert.True(WindowOf(hosted).Poll(now + TimeSpan.FromSeconds(15), false));
+                delivers = true;
+                greet.Invoke(null, [hosted.Session, peer]);  // the server has decided: no further try
+                Assert.Equal(1, tries);
+            }
+            using (var hosted = new HostedSession())
+            {
+                // A peer ready only after the window closed still gets its hello (the client's progress travels with the offer).
+                tries = 0;
+                Assert.True(WindowOf(hosted).Poll(now + TimeSpan.FromSeconds(15), false));
+                greet.Invoke(null, [hosted.Session, peer]);
+                greet.Invoke(null, [hosted.Session, peer]);
+                Assert.Equal(1, tries);
+            }
+        }
+        finally
+        {
+            CharacterSync.Clock = clock;
+            CharacterSync.HelloSender = sender;
+        }
+    }
+
+    [Fact]
+    public void A_closed_sessions_storage_is_followed_for_120_seconds()
+    {
+        using var h = new InstanceHarness();
+        var leaving = (System.Collections.IList)typeof(CharacterSync).GetField("Leaving", Hidden)!.GetValue(null)!;
+        var store = InstanceHarness.Store.Storage;
+        var clock = CharacterSync.Clock;
+        var now = TimeSpan.FromHours(1);
+        leaving.Clear();
+        store.Native = new Persist();
+        try
+        {
+            CharacterSync.Clock = () => now;
+            using var hosted = new HostedSession();
+            typeof(CharacterSync).GetMethod("Close", Hidden)!.Invoke(null, [hosted.Session]);
+            HostedSession.Sessions.Clear();
+            now += TimeSpan.FromSeconds(120);
+            CharacterSync.DropExpiredLeaving();
+            Assert.Single(leaving);
+            now += TimeSpan.FromMilliseconds(1);
+            CharacterSync.DropExpiredLeaving();
+            Assert.Empty(leaving);
+        }
+        finally
+        {
+            CharacterSync.Clock = clock;
+            leaving.Clear();
+            store.Native = null;
+        }
+    }
+
     [Theory]
-    [InlineData(0UL)]
-    [InlineData(40UL * 25)] // a new character joins at a world save, long into its session, while the writer is busy with it
-    public void A_restore_still_waiting_after_30_seconds_says_what_it_waits_for_once(ulong inSession)
+    [InlineData(0)]
+    [InlineData(40)] // a new character joins at a world save, long into its session, while the writer is busy with it
+    public void A_restore_still_waiting_after_30_seconds_says_what_it_waits_for_once(int secondsInSession)
     {
         using var h = new InstanceHarness();
         var persist = new Persist();
         var store = InstanceHarness.Store.Storage;
-        var ticks = typeof(CharacterSync).GetField("_ticks", Hidden)!;
-        var oldTicks = ticks.GetValue(null);
+        var clock = CharacterSync.Clock;
+        var now = TimeSpan.FromHours(1);
         var hook = WorldStore.IoHook;
         var backend = Backend.Current;
         try
@@ -76,12 +164,11 @@ public sealed partial class PlayerStorageStoreTests
             h.Restart(1, new FakeInstanceWorld(), tick: false);
             Assert.True(InstanceHarness.Store.LoadDeferred);
             store.Native = persist;
-            ticks.SetValue(null, 100UL);
+            CharacterSync.Clock = () => now;
             using var hosted = new HostedSession();
-            var first = 100UL + inSession;
-            ticks.SetValue(null, first);
-            var window = (StorageOfferWindow)hosted.Session.GetType().GetField("StorageWindow", Hidden)!.GetValue(hosted.Session)!;
-            window.Offer();
+            var first = now + TimeSpan.FromSeconds(secondsInSession);
+            now = first;
+            WindowOf(hosted).Offer();
             var tap = new LogTap(backend);
             Backend.Current = tap;
             var restore = typeof(CharacterSync).GetMethod("RestoreStorage", Hidden)!;
@@ -90,12 +177,12 @@ public sealed partial class PlayerStorageStoreTests
                 lock (tap.Lines) return tap.Lines.Count(l => l.Contains("still not restored", StringComparison.Ordinal));
             }
             restore.Invoke(null, [hosted.Session]);
-            ticks.SetValue(null, first + 30 * 25 - 1);
+            now = first + TimeSpan.FromSeconds(29.9);
             restore.Invoke(null, [hosted.Session]);
             Assert.Equal(0, Said());
-            ticks.SetValue(null, first + 30 * 25);
+            now = first + TimeSpan.FromSeconds(30);
             restore.Invoke(null, [hosted.Session]);
-            ticks.SetValue(null, first + 60 * 25);
+            now = first + TimeSpan.FromSeconds(60);
             restore.Invoke(null, [hosted.Session]);
             Assert.Equal(1, Said());
             lock (tap.Lines)
@@ -106,7 +193,7 @@ public sealed partial class PlayerStorageStoreTests
         {
             Backend.Current = backend;
             WorldStore.IoHook = hook;
-            ticks.SetValue(null, oldTicks);
+            CharacterSync.Clock = clock;
             store.Native = null;
         }
     }
