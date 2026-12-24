@@ -87,7 +87,6 @@ internal static unsafe partial class RiderViews
     public static void Start()
     {
         if (_channel is not null || !Network.Available) return;
-        SeatedRiders.Somebody += RiderSplash.Want;
         try
         {
             _channel = Network.Channel(ChannelName, "1", required: false)
@@ -101,6 +100,8 @@ internal static unsafe partial class RiderViews
                     static (m, _) => { SeatedRiders.Heard(m); RiderBlows.Heard(m); }, NetDirection.ToClient);
             // This game strikes as on the ground from a seat that asks for it (RiderBlows.cs): a server asks before it does.
             Network.SetHandshakeProperty(RiderBlows.Property, static () => "1");
+            SeatedRiders.Somebody += RiderSplash.Want;
+            Network.Disconnected += static _ => SeatedRiders.Clear();
         }
         catch (Exception e)
         {

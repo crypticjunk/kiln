@@ -33,7 +33,8 @@ internal static class RiderSplash
 
     private static readonly SeatStages Stages = new("water_fx", WorldKind.Client, Ready, "somebody seated may splash near water");
 
-    internal static void Want() => Stages.Want();
+    // The game has the water of its own player in any case, and that of others only while it has their bodies.
+    internal static void Want(EntityId rider) => Stages.Want(meets: SeatedRiders.Own(rider));
 
     /// <summary>One frame of somebody seated, before the game's program: no lower than now before, the same state, and no
     /// splash waiting.</summary>
@@ -50,6 +51,7 @@ internal static class RiderSplash
         return wrap => wrap.When(static _ => SeatedRiders.Any).BeforeEach((ref EntityView e) =>
         {
             if (!SeatedRiders.Sits(e.Entity, out _)) return;
+            Stages.Met();
             var state = Unsafe.Add(ref Unsafe.AsRef(in e.Read<byte>(Moves)), at.State);
             // The game's own program writes this component unmarked: it is this screen's alone.
             Still(MemoryMarshal.CreateSpan(ref e.WriteUnmarked<byte>(Water), at.Size), state, at);

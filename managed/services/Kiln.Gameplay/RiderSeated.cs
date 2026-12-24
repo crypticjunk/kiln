@@ -18,6 +18,9 @@ internal readonly record struct RiderSeated(EntityId Rider, EntityId Body, byte 
     internal static RiderSeated Decode(ref NetReader r) => new(r.Entity(), r.Entity(), r.Byte());
 
     internal bool Sound => !Rider.IsNone && !Body.IsNone;
+
+    /// <summary>They sit, and strike as on the ground. Bits a later Kiln adds change nothing about it.</summary>
+    internal bool Strikes => (Flags & (Over | GroundBlows)) == GroundBlows;
 }
 
 /// <summary>A player's own game: who the server says is seated, their own player and everybody near. Any thread.</summary>
@@ -27,8 +30,11 @@ internal static class SeatedRiders
     private static readonly ConcurrentDictionary<EntityId, (long Until, byte Flags)> Known = new();
     internal static Func<long> Now = static () => Environment.TickCount64;
 
-    /// <summary>Somebody is seated: what acts on it can put itself in.</summary>
-    internal static event Action? Somebody;
+    /// <summary>Whether that is this game's own player.</summary>
+    internal static Func<EntityId, bool> Own = static player => Client.Available && Client.HasLocalPlayer && Client.LocalPlayer == player;
+
+    /// <summary>This one is seated: what acts on it can put itself in.</summary>
+    internal static event Action<EntityId>? Somebody;
 
     /// <summary>Somebody may be seated.</summary>
     internal static bool Any => !Known.IsEmpty;
@@ -45,7 +51,7 @@ internal static class SeatedRiders
             return;
         }
         Known[seated.Rider] = (now + Forgets, seated.Flags);
-        Somebody?.Invoke();
+        Somebody?.Invoke(seated.Rider);
     }
 
     internal static bool Sits(EntityId rider, out byte flags)
@@ -55,5 +61,6 @@ internal static class SeatedRiders
         return sits;
     }
 
-    internal static void Clear() => Known.Clear();  // tests
+    /// <summary>Off the server: the next one may give the numbers to others.</summary>
+    internal static void Clear() => Known.Clear();
 }
