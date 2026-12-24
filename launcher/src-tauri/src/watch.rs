@@ -328,7 +328,7 @@ pub fn start(app: AppHandle) {
                     games_at = Instant::now();
                 }
                 if !games.is_empty() {
-                    processes.look();
+                    processes.look(crate::commands::launch::start_asked());
                 }
                 for g in &games {
                     let now = Seen::of(g, game_pid(&mut processes, g, seen.get(&g.id).and_then(|s| s.pid)));

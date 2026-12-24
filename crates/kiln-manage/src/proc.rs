@@ -196,6 +196,8 @@ const RENAME_LOOKS: u64 = 10;
 
 #[cfg(not(windows))]
 struct Row {
+    /// Which process of its pid it is ([`Source::pids`]).
+    life: u64,
     name: String,
     argv0: Option<String>,
     /// Looks left in which it is read again whole.
@@ -205,39 +207,44 @@ struct Row {
 /// What a look reads (/proc; the tests count it).
 #[cfg(not(windows))]
 trait Source {
-    fn pids(&mut self) -> Vec<u32>;
+    /// Every pid, with what tells its process from a later one of the same pid (the inode of its /proc folder: part of
+    /// the listing, no read of its own).
+    fn pids(&mut self) -> Vec<(u32, u64)>;
     fn name(&mut self, pid: u32) -> Option<String>;
     fn argv0(&mut self, pid: u32) -> Option<String>;
 }
 
 #[cfg(not(windows))]
-fn read(source: &mut impl Source, pid: u32, young: u8) -> Option<Row> {
-    source.name(pid).map(|name| Row { name, argv0: source.argv0(pid), young })
+fn read(source: &mut impl Source, pid: u32, life: u64, young: u8) -> Option<Row> {
+    source.name(pid).map(|name| Row { life, name, argv0: source.argv0(pid), young })
 }
 
 #[cfg(not(windows))]
 impl Table {
-    /// Looks at the process table: once a round, before the round's [`Table::find`]s.
-    pub fn look(&mut self) {
-        self.look_with(&mut imp::Procfs);
+    /// Looks at the process table: once a round, before the round's [`Table::find`]s. `whole`: every process is read, as
+    /// [`find_exe`] does (while a start waits for its game: a Wine that updated its prefix first becomes the game after
+    /// more than its [`YOUNG_LOOKS`]).
+    pub fn look(&mut self, whole: bool) {
+        self.look_with(&mut imp::Procfs, whole);
     }
 
-    fn look_with(&mut self, source: &mut impl Source) {
+    fn look_with(&mut self, source: &mut impl Source, whole: bool) {
         let first = self.looks == 0;
         self.looks += 1;
         let renames = self.looks % RENAME_LOOKS == 0;
         let mut rows = std::collections::BTreeMap::new();
-        for pid in source.pids() {
-            let row = match self.rows.remove(&pid) {
-                Some(row) if row.young > 0 => read(source, pid, row.young - 1),
+        for (pid, life) in source.pids() {
+            // a pid another process got meanwhile is a new process
+            let row = match self.rows.remove(&pid).filter(|row| row.life == life) {
+                Some(row) if whole || row.young > 0 => read(source, pid, life, row.young.saturating_sub(1)),
                 Some(row) if renames => match source.name(pid) {
                     Some(name) if name == row.name => Some(row),
-                    Some(_) => read(source, pid, YOUNG_LOOKS),
+                    Some(_) => read(source, pid, life, YOUNG_LOOKS),
                     None => None,
                 },
                 Some(row) => Some(row),
                 // the first look's processes have been running for a while
-                None => read(source, pid, if first { 0 } else { YOUNG_LOOKS }),
+                None => read(source, pid, life, if first { 0 } else { YOUNG_LOOKS }),
             };
             if let Some(row) = row {
                 rows.insert(pid, row);
@@ -259,7 +266,7 @@ impl Table {
 
 #[cfg(windows)]
 impl Table {
-    pub fn look(&mut self) {
+    pub fn look(&mut self, _whole: bool) {
         self.finder = Finder::default();
     }
 
@@ -584,8 +591,10 @@ mod imp {
     pub struct Procfs;
 
     impl super::Source for Procfs {
-        fn pids(&mut self) -> Vec<u32> {
-            pids()
+        fn pids(&mut self) -> Vec<(u32, u64)> {
+            use std::os::unix::fs::DirEntryExt;
+            let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+            entries.filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.ino()))).collect()
         }
         fn name(&mut self, pid: u32) -> Option<String> {
             fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|c| c.trim_end().to_string())
@@ -802,15 +811,17 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         processes: std::collections::BTreeMap<u32, (&'static str, &'static str)>,
+        /// The pids used again: which process of that pid runs now.
+        lives: std::collections::BTreeMap<u32, u64>,
         listings: usize,
         reads: usize,
     }
 
     #[cfg(not(windows))]
     impl Source for Fake {
-        fn pids(&mut self) -> Vec<u32> {
+        fn pids(&mut self) -> Vec<(u32, u64)> {
             self.listings += 1;
-            self.processes.keys().copied().collect()
+            self.processes.keys().map(|pid| (*pid, self.lives.get(pid).copied().unwrap_or(0))).collect()
         }
         fn name(&mut self, pid: u32) -> Option<String> {
             self.reads += 1;
@@ -830,18 +841,18 @@ mod tests {
     fn a_minute_of_the_watchers_looks_reads_every_name_six_times_and_no_more() {
         let mut fake = Fake { processes: (1..=1000).map(|pid| (pid, ("bash", "/bin/bash"))).collect(), ..Default::default() };
         let mut table = Table::default();
-        table.look_with(&mut fake);
+        table.look_with(&mut fake, false);
         assert_eq!(fake.reads, 2000, "the first look reads every process");
         (fake.listings, fake.reads) = (0, 0);
         for _ in 0..60 {
-            table.look_with(&mut fake);
+            table.look_with(&mut fake, false);
         }
         assert_eq!((fake.listings, fake.reads), (60, 6000));
         // one new process: its two reads in the look it appears in and in the ten after
         fake.processes.insert(2000, ("sleep", "sleep"));
         fake.reads = 0;
         for _ in 0..20 {
-            table.look_with(&mut fake);
+            table.look_with(&mut fake, false);
         }
         assert_eq!(fake.reads, 2 * 11 + 2 * 1000 + 1, "22 for the new one, two rename rounds (the new one is in one)");
     }
@@ -854,28 +865,70 @@ mod tests {
         const EXE: &str = "enshrouded.exe";
         let mut fake = Fake { processes: [(10, ("bash", "/bin/bash"))].into(), ..Default::default() };
         let mut table = Table::default();
-        table.look_with(&mut fake);
+        table.look_with(&mut fake, false);
         let found = |t: &Table| t.named(EXE).collect::<Vec<_>>();
         assert!(found(&table).is_empty());
         fake.processes.insert(20, ("enshrouded.exe", "Z:\\game\\enshrouded.exe"));
         fake.processes.insert(30, ("wine64", "wine64"));
-        table.look_with(&mut fake);
+        table.look_with(&mut fake, false);
         assert_eq!(found(&table), [20], "a new process");
         fake.processes.insert(30, ("GameThread", "Z:\\game\\enshrouded.exe"));
-        table.look_with(&mut fake);
+        table.look_with(&mut fake, false);
         assert_eq!(found(&table), [20, 30], "a young process that exec'd, matched by its first argument");
         fake.processes.remove(&20);
-        table.look_with(&mut fake);
+        table.look_with(&mut fake, false);
         assert_eq!(found(&table), [30], "it ended");
         for _ in 0..30 {
-            table.look_with(&mut fake);
+            table.look_with(&mut fake, false);
         }
         fake.processes.insert(10, ("enshrouded.exe", "enshrouded.exe"));
         let looks = (1..=20).find(|_| {
-            table.look_with(&mut fake);
+            table.look_with(&mut fake, false);
             found(&table).contains(&10)
         });
         assert!(looks.is_some_and(|n| n <= 10), "an old process that became the game: {looks:?}");
+    }
+
+    /// A pid that another process got between two looks is a new process: read at once, not at the next rename round.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_watchers_looks_see_a_game_that_got_an_old_processs_pid() {
+        let mut fake = Fake { processes: [(10, ("bash", "/bin/bash"))].into(), ..Default::default() };
+        let mut table = Table::default();
+        for _ in 0..12 {
+            table.look_with(&mut fake, false);
+        }
+        fake.processes.insert(10, ("enshrouded.exe", "Z:\\game\\enshrouded.exe"));
+        fake.lives.insert(10, 1);
+        table.look_with(&mut fake, false);
+        assert_eq!(table.named("enshrouded.exe").collect::<Vec<_>>(), [10]);
+    }
+
+    /// While a start of the launcher waits for its game, every process is read each look: one that ran for a while (a
+    /// Wine that first updated its prefix) and then became the game is seen at once.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_whole_look_sees_an_old_process_that_became_the_game_at_once() {
+        let mut fake = Fake { processes: [(10, ("wine64", "wine64"))].into(), ..Default::default() };
+        let mut table = Table::default();
+        for _ in 0..12 {
+            table.look_with(&mut fake, true);
+        }
+        fake.processes.insert(10, ("enshrouded.exe", "Z:\\game\\enshrouded.exe"));
+        table.look_with(&mut fake, true);
+        assert_eq!(table.named("enshrouded.exe").collect::<Vec<_>>(), [10]);
+    }
+
+    /// The listing tells one process from another, and says the same of a process that goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_keeps_its_life_from_look_to_look() {
+        let me = std::process::id();
+        let life = |pid: u32| imp::Procfs.pids().into_iter().find(|(p, _)| *p == pid).map(|(_, life)| life);
+        let first = life(me).unwrap();
+        assert_ne!(first, 0);
+        assert_eq!(life(me), Some(first));
+        assert_ne!(life(1), Some(first));
     }
 
     #[cfg(target_os = "linux")]
@@ -885,7 +938,7 @@ mod tests {
         let name = me.file_name().unwrap().to_str().unwrap();
         let dir = std::env::current_dir().unwrap();
         let mut table = Table::default();
-        table.look();
+        table.look(false);
         let found = table.find(&dir, name).map(|p| p.pid);
         assert_eq!(found, find_exe(&dir, name).unwrap().map(|p| p.pid));
         assert!(found.is_some(), "this test's own process");

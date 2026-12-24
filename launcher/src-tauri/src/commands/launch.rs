@@ -585,6 +585,11 @@ pub(crate) fn start_coming(game_id: &str) -> bool {
     coming || PLAYING.lock().unwrap_or_else(|e| e.into_inner()).contains(game_id)
 }
 
+/// A start of this launcher is on its way: Steam (or Wine) was asked, and its game has not been seen yet.
+pub(crate) fn start_asked() -> bool {
+    STARTS.lock().unwrap_or_else(|e| e.into_inner()).values().any(|t| t.asked && !t.seen)
+}
+
 /// Whether the launcher is currently tracking a Vanilla launch for `game_id`.
 pub(crate) fn is_vanilla_start(game_id: &str) -> bool {
     STARTS.lock().unwrap_or_else(|e| e.into_inner()).get(game_id).is_some_and(|t| t.vanilla())
@@ -1162,6 +1167,8 @@ struct StopRun {
 /// How often the files of a stop are read again while they look the same: one could not be opened a moment ago (a virus
 /// scanner).
 const STOP_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long after a change they are read at every look.
+const STOP_SETTLES: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What a look for a stop was made from: the run it is about, and the times and sizes of the files it reads.
 #[derive(Clone, PartialEq)]
@@ -1182,16 +1189,30 @@ impl StopInputs {
 }
 
 /// The last look for a stop. The watcher asks every second, for as long as the launcher is open after a game: the files
-/// are read and parsed only when one of them or the run changed (33.30 read them every second, also while the game ran).
+/// are read and parsed only when one of them or the run changed (33.30 read them every second, also while the game ran),
+/// and for [`STOP_SETTLES`] after that: a second write in the same tick of the file system's clock changes no time, and a
+/// file may not be whole at the first look.
 #[derive(Default)]
-struct Looked(Option<(StopInputs, std::time::Instant)>);
+struct Looked(Option<LastLook>);
+
+struct LastLook {
+    inputs: StopInputs,
+    changed: std::time::Instant,
+    at: std::time::Instant,
+}
 
 impl Looked {
     fn due(&mut self, inputs: StopInputs, now: std::time::Instant) -> bool {
-        if self.0.as_ref().is_some_and(|(seen, at)| *seen == inputs && now.duration_since(*at) < STOP_AGAIN) {
-            return false;
-        }
-        self.0 = Some((inputs, now));
+        let changed = match &self.0 {
+            Some(l) if l.inputs == inputs => {
+                if now.duration_since(l.changed) >= STOP_SETTLES && now.duration_since(l.at) < STOP_AGAIN {
+                    return false;
+                }
+                l.changed
+            }
+            _ => now,
+        };
+        self.0 = Some(LastLook { inputs, changed, at: now });
         true
     }
 }
@@ -1268,13 +1289,16 @@ mod stop_process_tests {
         let mut reads = |run: &kiln_manage::stopped_start::StartIdentity, from: u64, to: u64| {
             (from..to).filter(|s| looked.due(StopInputs::of(tmp.path(), run), at(*s))).count()
         };
-        assert_eq!(reads(&run, 0, 60), 2);
+        // each second while they may still be written (a second write in the same tick of the file system's clock, a file
+        // that was not whole yet), then twice a minute
+        assert_eq!(reads(&run, 0, 60), 6);
         std::fs::write(tmp.path().join("kiln/state/boot.json"), b"{\"format\":1}").unwrap();
-        assert_eq!(reads(&run, 60, 70), 1, "a file was written");
+        assert_eq!(reads(&run, 60, 80), 5, "a file was written");
         run.ended_ms = Some(2000);
-        assert_eq!(reads(&run, 70, 80), 1, "the game ended");
+        assert_eq!(reads(&run, 80, 100), 5, "the game ended");
         std::fs::write(tmp.path().join("kiln/state/roster-refused.json"), b"{}").unwrap();
-        assert_eq!(reads(&run, 80, 90), 1, "a file appeared");
+        assert_eq!(reads(&run, 100, 120), 5, "a file appeared");
+        assert_eq!(reads(&run, 120, 420), 10, "an open launcher after a game");
     }
     #[test]
     fn a_later_external_process_replaces_the_refused_run_without_a_launcher_request() {
@@ -1343,6 +1367,20 @@ mod guard_tests {
             }
             Ok(()) => false,
         }
+    }
+
+    /// The watcher reads every process each second only while a start waits for its game.
+    #[test]
+    fn a_start_is_asked_from_steam_until_its_game_is_seen() {
+        let id = "guard-asked";
+        let mine = || STARTS.lock().unwrap().get(id).is_some_and(|t| t.asked && !t.seen);
+        begin(id, LaunchMode::Vanilla, now_ms());
+        assert!(!mine());
+        play(id, &steam_ok).unwrap();
+        assert!(mine() && start_asked(), "Steam was asked");
+        track(id, |t| t.seen = true);
+        assert!(!mine());
+        forget(id);
     }
 
     /// "Cook again" waits for a start with mods from Play to Steam asked: the start takes the game's lock next.
