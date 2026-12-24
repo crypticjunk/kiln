@@ -4048,7 +4048,8 @@ look, 8 scaled pixels in other looks) as the panel opens or closes, stacks clear
 when the panel is gone. During arrangement (`Hud.IsArranging`) line boxes stay at their home positions. A collapsible
 or animating panel can set `panel.OccupiedRect` during `RenderFrameEvent` or `Ui.Frame` to report its current drawn
 bounds (or a zero-area rect when collapsed) so line boxes and toasts track its animated edge in the same frame without
-changing its saved editor layout.
+changing its saved editor layout. Line-box avoidance and `OccupiedRect` animation are verified by native and managed
+tests and have not yet been checked visually in a live game client.
 
 Kiln saves applied layouts per mod id and panel id in `_hud-layout.json` in the active profile's config
 folder. It keeps [screen and window placements](#placing-screens-and-windows-since-020-dev3111-mod-api-0220)

@@ -96,8 +96,8 @@ public sealed class HudPanel : IDisposable
     /// occupies a different region than <see cref="Rect"/> (such as a compact header bar while closed or an expanding
     /// drawer). Kiln's HUD line boxes and toasts avoid this rectangle in the same frame when set during
     /// <see cref="RenderFrameEvent"/> or <see cref="Ui.Frame"/>, without changing the player's saved layout or editor
-    /// bounds. Set to <c>null</c> (default) to use <see cref="Rect"/>; set to an empty rectangle (zero width or height)
-    /// to occupy no space. Since 1.0.</summary>
+    /// bounds. Set to <c>null</c> (default) to use <see cref="Rect"/>; set to <c>new UiRect(0, 0, 0, 0)</c> (zero width
+    /// or height, not <c>null</c>) to occupy no space. Since 1.0.</summary>
     [AnyThread]
     public UiRect? OccupiedRect
     {

@@ -95,8 +95,20 @@ internal static unsafe class UiHudLook
             }
             if (hasAvoid)
             {
-                var rects = panels as UiRect[] ?? panels!.ToArray();
-                fixed (UiRect* p = rects) ext->HudLayoutAvoiding((uint)anchor, native, (uint)n, &box, p, (uint)rects.Length);
+                if (panels is List<UiRect> list)
+                {
+                    var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list);
+                    fixed (UiRect* p = span) ext->HudLayoutAvoiding((uint)anchor, native, (uint)n, &box, p, (uint)span.Length);
+                }
+                else if (panels is UiRect[] arr)
+                {
+                    fixed (UiRect* p = arr) ext->HudLayoutAvoiding((uint)anchor, native, (uint)n, &box, p, (uint)arr.Length);
+                }
+                else
+                {
+                    var rects = panels!.ToArray();
+                    fixed (UiRect* p = rects) ext->HudLayoutAvoiding((uint)anchor, native, (uint)n, &box, p, (uint)rects.Length);
+                }
             }
             else ext->HudLayout((uint)anchor, native, (uint)n, &box);
             return box.AppliedScale > 0 && box.BaseScale > 0 ? new HudBox(box.Rect, box.Original, box.AppliedScale, box.BaseScale) : null;

@@ -1292,8 +1292,14 @@ internal static unsafe partial class UiEngine
         if (!arranging && playHudOnly) hud = HudShown(hud, screen);
         var gameLook = UiHudLook.Active;  // the game look's boxes (UiHudLook.cs)
         // Outside arrangement, line boxes avoid registered panels and earlier drawn line boxes in deterministic anchor order.
-        var obstacles = arranging ? null : new List<UiRect>(HudPanels.Boxes(includeLines: false));
-        foreach (var group in hud.GroupBy(h => h.Anchor).OrderBy(g => g.Key))
+        var groups = hud.GroupBy(h => h.Anchor).OrderBy(g => g.Key).ToArray();
+        List<UiRect>? obstacles = null;
+        if (!arranging)
+        {
+            var panels = HudPanels.Boxes(includeLines: false);
+            if (panels.Count > 0) obstacles = new List<UiRect>(panels);
+        }
+        foreach (var group in groups)
         {
             var lines = new List<(string Text, Color Color, float W, float H)>();
             var rows = gameLook ? new List<HudRow>() : null;
@@ -1347,14 +1353,15 @@ internal static unsafe partial class UiEngine
                 }
                 layout = (layout ?? new HudPanelLayout(group.Key, 0, 0)) with { Hidden = true };
             }
-            var avoid = !arranging && !measuredOnly ? obstacles : null;
+            var avoid = !arranging && !measuredOnly && obstacles is { Count: > 0 } ? obstacles : null;
             var drawn = rows != null ? UiHudLook.Draw(group.Key, rows, layout, avoid)
                 : UiHudLook.DrawFallback(ui, group.Key, lines, layout, avoid);
             if (drawn is { } box)
             {
                 HudPanels.LineDrawn(group.Key, original ? new(box.Original, box.Original, box.BaseScale, box.BaseScale) : box, measuredOnly);
-                if (obstacles != null && !measuredOnly && layout is not { Hidden: true } && box.Rect.Width > 0 && box.Rect.Height > 0)
-                    obstacles.Add(box.Rect);
+                if (!arranging && !measuredOnly && layout is not { Hidden: true } && box.Rect.Width > 0 && box.Rect.Height > 0 &&
+                    (obstacles != null || groups.Length > 1))
+                    (obstacles ??= new List<UiRect>()).Add(box.Rect);
             }
         }
     }

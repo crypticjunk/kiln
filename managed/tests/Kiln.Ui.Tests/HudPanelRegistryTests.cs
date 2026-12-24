@@ -133,9 +133,9 @@ public sealed class HudPanelRegistryTests : IDisposable
         Assert.Equal(closed, panel.OccupiedRect);
         Assert.Equal([closed], HudPanels.Boxes(includeLines: false));
 
-        // Zero-height collapsed state removes the obstacle without changing panel.Rect
+        // Zero-height collapsed state removes the obstacle without changing panel.Rect or allocating an obstacle list
         panel.OccupiedRect = new UiRect(closed.X, closed.Y, closed.Width, 0);
-        Assert.Empty(HudPanels.Boxes(includeLines: false));
+        Assert.Same(Array.Empty<UiRect>(), HudPanels.Boxes(includeLines: false));
         Assert.True(panel.Rect.Height > 0);
 
         // Null returns to panel.Rect

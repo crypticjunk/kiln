@@ -891,6 +891,30 @@ public sealed unsafe class WindowChromeTests : IDisposable
             DrawnRects.Clear();
             UiEngine.DrawHud(ui, [h1, h2]);
             Assert.Contains(DrawnRects, r => r.Y + r.Height > 500f);
+
+            // Animated collapsible drawer (HTR scenario): collapsed -> rising -> fully open -> closing -> disposed
+            panel.Visible = true;
+            panel.OccupiedRect = default(UiRect);
+            DrawnRects.Clear();
+            UiEngine.DrawHud(ui, [h1]);
+            var homeBox = Assert.Single(DrawnRects);
+            var prevTop = float.MaxValue;
+            for (var h = 60f; h <= 240f; h += 30f)
+            {
+                var panelTop = 600f - h;
+                panel.OccupiedRect = new UiRect(640, panelTop, 260, h);
+                DrawnRects.Clear();
+                UiEngine.DrawHud(ui, [h1]);
+                var moved = Assert.Single(DrawnRects);
+                Assert.Equal(homeBox.X, moved.X, precision: 3);
+                Assert.Equal(8f, panelTop - (moved.Y + moved.Height), precision: 2);
+                Assert.True(moved.Y < prevTop);
+                prevTop = moved.Y;
+            }
+            panel.Dispose();
+            DrawnRects.Clear();
+            UiEngine.DrawHud(ui, [h1]);
+            Assert.Equal(homeBox, Assert.Single(DrawnRects));
         }
         finally
         {
