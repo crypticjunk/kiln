@@ -17,7 +17,8 @@ public enum HarvestStatus
     /// <summary>Nothing to harvest with a hit: not a plant, bush, tree, rock or ore vein (the game's resource nodes), a
     /// creature, a crop still growing, or one that is gathered by hand (with E: <c>Gameplay.Inject.Loot</c>).</summary>
     NotHarvestable = 1,
-    /// <summary>The entity (or its current growth stage) is not in the server world: gone, or never loaded.</summary>
+    /// <summary>The entity (or its current growth stage) is not in the server world: gone, or never loaded. From
+    /// <see cref="Harvesting.HitWith"/> also: the creature said to have struck is not.</summary>
     NotLoaded = 2,
     /// <summary>A game joined to a server: harvesting is the server's (call it from the server's mods).</summary>
     WrongSide = 3,
@@ -27,6 +28,28 @@ public enum HarvestStatus
     Unavailable = 4,
     /// <summary>The player to credit is not a player in the game.</summary>
     NotAPlayer = 5,
+}
+
+/// <summary>What a harvesting hit pays (<see cref="HarvestHit.Drops"/>). Since 0.2.0-dev.33.31.</summary>
+public enum HarvestDrops
+{
+    /// <summary>The game's own drops: into the striking player's backpack or onto the ground, as the node says.</summary>
+    Normal = 0,
+    /// <summary>Nothing: the tree falls (the rock breaks) and gives neither a backpack nor the ground anything.</summary>
+    None = 1,
+}
+
+/// <summary>Who strikes and what the strike pays, for <see cref="Harvesting.HitWith"/>. The default is a blow of
+/// nobody's with the game's own drops. Since 0.2.0-dev.33.31.</summary>
+public sealed record HarvestHit
+{
+    /// <summary>Who strikes: a player (the harvest is theirs, as with <see cref="Harvesting.Hit"/>), a creature (a
+    /// mod's own too), or <see cref="EntityId.None"/> (the default) for nobody. A creature's or nobody's blow counts for
+    /// no player.</summary>
+    public EntityId By { get; init; }
+
+    /// <summary>What the hit pays: the game's own drops (the default), or nothing.</summary>
+    public HarvestDrops Drops { get; init; }
 }
 
 /// <summary>What a resource node gives when it is hit: the game's kind of gathered resource. Since 0.2.0-dev.32.17.</summary>
@@ -94,9 +117,21 @@ public sealed record HarvestResult : IKilnResult
     /// second later). None for <see cref="Harvesting.TargetOf"/> and when nothing was hit.</summary>
     public EntityId Impact { get; init; }
 
+    /// <summary>Who struck, as asked: the player, the creature, or <see cref="EntityId.None"/> for nobody (and from
+    /// <see cref="Harvesting.TargetOf"/>). Since 0.2.0-dev.33.31.</summary>
+    public EntityId By { get; init; }
+
+    /// <summary>What the hit pays, as asked: <see cref="HarvestDrops.Normal"/> the game's own drops,
+    /// <see cref="HarvestDrops.None"/> nothing. Since 0.2.0-dev.33.31.</summary>
+    public HarvestDrops Drops { get; init; }
+
+    /// <summary>A blow went to the game (not only <see cref="Harvesting.TargetOf"/>): a creature's and nobody's have no
+    /// <see cref="Impact"/> entity to tell it by.</summary>
+    internal bool Sent { get; init; }
+
     /// <summary>"harvest hit on …", or the status and the reason.</summary>
     public override string ToString() => Ok
-        ? $"harvest {(Impact.IsNone ? "target" : "hit on")} {DisplayName} ({Target}{(Planted ? $", the stage of {Entity}" : "")}, {Resource})"
+        ? $"harvest {(Sent ? "hit on" : "target")} {DisplayName} ({Target}{(Planted ? $", the stage of {Entity}" : "")}, {Resource}{(Drops == HarvestDrops.None ? ", no drops" : "")})"
         : $"no harvest of {Entity}: {Status}: {Reason}";
 }
 
@@ -157,27 +192,105 @@ public static class Harvesting
     public static HarvestResult Hit(EntityId entity, EntityId player)
     {
         Game.AssertTickThread();
+        return Send(entity, new HarvestHit { By = player }, playersOnly: true);
+    }
+
+    /// <summary>
+    /// Gives <paramref name="entity"/> one harvesting hit struck by a player, a creature or nobody, with the game's own
+    /// drops or none: a dragon that rams a tree down, a storm that fells one, a felling that leaves no wood behind.
+    /// The tree falls as from a player's hit, with the game's own sounds and dust, and grows back where the game regrows
+    /// it. Server, tick thread. Since 0.2.0-dev.33.31.
+    /// </summary>
+    /// <remarks>
+    /// <para><b>A player</b> (<see cref="HarvestHit.By"/>): the hit of <see cref="Hit"/>. The harvest is the player's (their
+    /// backpack or the ground as the node says, their skills, the game's permission check for them).</para>
+    /// <para><b>A creature or nobody</b>: the blow counts for no player: no XP, quests, statistics or skill bonus, and a
+    /// node's drops fall onto the ground. The game asks nobody's permission for such a blow, so it also fells a tree
+    /// inside a player's base: where it must not, that is your mod's to check. Mods' damage events see it as a game
+    /// hit on the node, the attacker a player id no player has (there is no such entity) and the source the creature
+    /// (nobody's blow: that same id); it needs one of the game's sixteen player ids to be free. A skill-point plant is
+    /// refused (<see cref="HarvestStatus.NotHarvestable"/>): it teaches the one who harvests it.</para>
+    /// <para><b>Without drops</b> (<see cref="HarvestDrops.None"/>): the node has no drops left when the blow lands, so
+    /// nothing goes to a backpack or the ground, whoever strikes. Another hit on the same node in that moment gets nothing
+    /// either. A node still standing a second later (the game refused the blow) has its drops again. A node that breaks
+    /// into random loot of its own (some ancient containers) is refused with <see cref="HarvestDrops.None"/>.</para>
+    /// <para>The answer says what was sent, not what the game then did with it: <see cref="TargetOf"/> or the node's
+    /// health in a later step says that.</para>
+    /// </remarks>
+    /// <param name="entity">What to strike: a plant, bush, tree, rock or ore vein, or a planted crop.</param>
+    /// <param name="hit">Who strikes and what it pays.</param>
+    /// <returns><see cref="HarvestStatus.Ok"/> once the hit is on its way, with <see cref="HarvestResult.By"/> and
+    /// <see cref="HarvestResult.Drops"/> read back; otherwise why not, and nothing was hit.
+    /// <see cref="HarvestResult.Impact"/> is None for a creature's and nobody's blow.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="hit"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><see cref="HarvestHit.Drops"/> is no <see cref="HarvestDrops"/> value.</exception>
+    /// <exception cref="InvalidOperationException">Called off the tick thread.</exception>
+    /// <example>
+    /// <code>
+    /// var r = Harvesting.HitWith(tree, new HarvestHit { By = dragon, Drops = HarvestDrops.None });
+    /// if (!r.Ok) Log.Info($"not felled: {r.Reason}");
+    /// </code>
+    /// </example>
+    [ServerOnly]
+    [TickThreadOnly]
+    public static HarvestResult HitWith(EntityId entity, HarvestHit hit)
+    {
+        ArgumentNullException.ThrowIfNull(hit);
+        if (hit.Drops is not (HarvestDrops.Normal or HarvestDrops.None))
+            throw new ArgumentOutOfRangeException(nameof(hit), hit.Drops, "HarvestHit.Drops is Normal or None");
+        Game.AssertTickThread();
+        return Send(entity, hit, playersOnly: false);
+    }
+
+    // Both hits. playersOnly: the released Hit, whose "nobody" is not a player.
+    private static HarvestResult Send(EntityId entity, HarvestHit hit, bool playersOnly)
+    {
+        HarvestResult No(HarvestStatus status, string? why) => AsAsked(new HarvestResult(status, entity, why), hit);
         try
         {
-            if (Refuse(entity) is { } no) return no;
-            if (!Backend.IsPlayer(player, out var playerWhy))
-                return new HarvestResult(playerWhy is null ? HarvestStatus.NotAPlayer : HarvestStatus.Unavailable, entity,
-                    playerWhy ?? $"{player} is not a player in the game");
+            if (Refuse(entity) is { } no) return AsAsked(no, hit);
+            var player = false;
+            if (playersOnly || !hit.By.IsNone)
+            {
+                player = Backend.IsPlayer(hit.By, out var playerWhy);
+                if (playerWhy is not null) return No(HarvestStatus.Unavailable, playerWhy);
+                if (!player && (playersOnly || HarvestCaps.IsPlayerId(hit.By)))
+                    return No(HarvestStatus.NotAPlayer, $"{hit.By} is not a player in the game");
+                if (!player && Backend.Describe(hit.By) is null)
+                    return No(HarvestStatus.NotLoaded, $"{hit.By}, said to have struck, is not in the server world");
+            }
             var found = HarvestTargets.Resolve(Backend, entity);
-            if (!found.Ok) return found;
-            if (Backend.Hit(found.Target, player, out var impact) is { } why)
-                return new HarvestResult(HarvestStatus.Unavailable, entity, why) with
-                {
-                    Target = found.Target, Planted = found.Planted, Resource = found.Resource, Template = found.Template,
-                    TemplateName = found.TemplateName, DisplayName = found.DisplayName, DisplayNameSource = found.DisplayNameSource,
-                };
-            return found with { Impact = impact };
+            if (!found.Ok) return AsAsked(found, hit);
+            HarvestResult Not(HarvestStatus status, string why) => AsAsked(new HarvestResult(status, entity, why) with
+            {
+                Target = found.Target, Planted = found.Planted, Resource = found.Resource, Template = found.Template,
+                TemplateName = found.TemplateName, DisplayName = found.DisplayName, DisplayNameSource = found.DisplayNameSource,
+            }, hit);
+            if (!player && Backend.Teaches(found.Target)) return Not(HarvestStatus.NotHarvestable, HarvestTargets.TeachesText);
+            var withheld = false;
+            if (hit.Drops == HarvestDrops.None)
+            {
+                if (Backend.LootsOnDestroy(found.Target))
+                    return Not(HarvestStatus.NotHarvestable, HarvestTargets.BreaksIntoLootText);
+                if (HarvestWithheld.Withhold(Backend, found.Target, out withheld) is { } cannot)
+                    return Not(HarvestStatus.Unavailable, cannot);
+            }
+            var impact = EntityId.None;
+            var failed = player ? Backend.Hit(found.Target, hit.By, out impact) : Backend.Strike(found.Target, hit.By);
+            if (failed is not null)
+            {
+                if (withheld) HarvestWithheld.Undo(Backend, found.Target);
+                return Not(HarvestStatus.Unavailable, failed);
+            }
+            return AsAsked(found with { Impact = impact, Sent = true }, hit);
         }
         catch (Exception e) when (Gone(e))
         {
-            return new HarvestResult(HarvestStatus.Unavailable, entity, e.Message);
+            return No(HarvestStatus.Unavailable, e.Message);
         }
     }
+
+    private static HarvestResult AsAsked(HarvestResult result, HarvestHit hit) => result with { By = hit.By, Drops = hit.Drops };
 
     /// <summary>
     /// What <see cref="Hit"/> would hit for <paramref name="entity"/> now, without hitting: <see cref="HarvestResult.Ok"/>
