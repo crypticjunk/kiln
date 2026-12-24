@@ -15,7 +15,9 @@
 //!
 //! Restore with the server stopped: a `kilnctl` or `kiln` backup is first unpacked whole into a staging folder in the
 //! server folder; only then what it replaces moves to `<backup_dir>/before-restore-<stamp>/` and its files into place,
-//! all of it or none ([`restore_over`]). A `mods-off` backup is put back file by file, all or nothing, after a backup of
+//! all of it or none ([`restore_over`]); one that was cut short is taken back before the next start ([`settle_restore`]),
+//! unless the server ran without Kiln since and its world was played on: that one stays.
+//! These folders are listed too (`replaced`). A `mods-off` backup is put back file by file, all or nothing, after a backup of
 //! what it replaces into its own set (crate::saves::restore_server). While it runs: a kiln backup is staged for the
 //! next start (Kiln.Saves `backup_restore`); the others are refused.
 
@@ -35,7 +37,8 @@ pub struct ServerBackup {
     pub bytes: u64,
     /// "kilnctl" (tar.gz) | "kiln" (Kiln.Saves) | "mods-off" (before a start without Kiln's mods, 0.2.0-dev.32.9) |
     /// "new-build" (by Kiln's core before a new game version's first start, 0.2.0-dev.32.14) | "missing-content" (by Kiln's
-    /// core before a world lost things from mods it was saved with, 0.2.0-dev.33.23; in the same folder)
+    /// core before a world lost things from mods it was saved with, 0.2.0-dev.33.23; in the same folder) | "replaced" (what a
+    /// restore of a tarball or a Kiln.Saves backup put aside: `<backup_dir>/before-restore-<stamp>/`, 0.2.0-dev.33.31)
     pub source: String,
 }
 
@@ -109,7 +112,20 @@ fn without_mods_text(why: WithoutMods) -> &'static str {
 /// unchanged since the newest one), and returns the line that says where; a start with Kiln's mods is only remembered
 /// for that pin. An error refuses the start (the world would lose its Kiln blocks and items at its next save with no
 /// copy); its line names the backup folder and the ways out. A failed pruning after the backup does not refuse it.
+///
+/// (0.2.0-dev.33.31) A restore that was cut short is taken back before all that ([`settle_restore`]); an error refuses
+/// the start too: the game would make a new world where the old one belongs.
 pub fn before_start(dir: &Path, save_dir: &Path, backup_dir: &Path, id: &str) -> Result<Option<String>> {
+    let settled = settle_restore(dir, backup_dir, id)
+        .map_err(|e| Error::new(e.code, format!("the server was not started: {}", e.message)))?;
+    let backed_up = backup_before_start(dir, save_dir, backup_dir, id)?;
+    Ok(match (settled, backed_up) {
+        (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+        (a, b) => a.or(b),
+    })
+}
+
+fn backup_before_start(dir: &Path, save_dir: &Path, backup_dir: &Path, id: &str) -> Result<Option<String>> {
     let Some(why) = without_mods(dir) else {
         // only a backup or restore of the set in progress refuses a start with mods; starts.json not written is a note lost
         if let Err(e) = crate::saves::note_server_start_with_mods(backup_dir, id) {
@@ -180,11 +196,18 @@ pub fn list(instance: &ServerInstance) -> Result<Vec<ServerBackup>> {
     if let Ok(b) = backup_dir(instance) {
         for e in std::fs::read_dir(&b).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if !name.ends_with(".tar.gz") {
+            let replaced = name.starts_with(MODS_OFF_RESTORE) && real_dir(&e.path());
+            if !replaced && !name.ends_with(".tar.gz") {
                 continue;
             }
             let md = e.metadata()?;
             let created = md.modified().map(crate::util::fmt_utc).unwrap_or_default();
+            if replaced {
+                if ["savegame", "kiln-data"].iter().any(|d| e.path().join(d).read_dir().is_ok_and(|mut r| r.next().is_some())) {
+                    out.push(ServerBackup { name, created, bytes: dir_size(&e.path()), source: "replaced".into() });
+                }
+                continue;
+            }
             out.push(ServerBackup { name, created, bytes: md.len(), source: "kilnctl".into() });
         }
     }
@@ -229,6 +252,29 @@ pub fn create(instance: &ServerInstance, progress: &mut dyn Progress) -> Result<
         let folder = r.get("folder").and_then(|f| f.as_str()).unwrap_or_default().to_string();
         return list(instance)?.into_iter().find(|b| b.name == folder).ok_or_else(|| Error::new(ErrorCode::Internal, format!("backup {folder} not found after creating it")));
     }
+    let stopped = || match super::run::pid(instance) {
+        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {p})"))),
+        None => Ok(()),
+    };
+    if super::run::pid(instance).is_none() {
+        match settle_restore_checked(instance.local_dir()?, &backup_dir(instance)?, mods_off_id(instance), &stopped) {
+            Ok(Some(line)) => progress.report(None, &line),
+            Ok(None) => {}
+            // If the server started between the pid check and taking the lock, skip settling and let tarball back up live.
+            Err(e) if e.code == ErrorCode::Conflict && super::run::pid(instance).is_some() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // No restore or reset moves the world while it is read. A running server takes only the shared world read lock
+    // (not `server_lock`) so a crashed server can start again immediately, while any restore, reset, or cut-restore
+    // recovery that starts if the server stops mid-backup is refused until tar finishes.
+    let b = backup_dir(instance)?;
+    let id = mods_off_id(instance);
+    let _lock = match super::run::pid(instance) {
+        Some(_) => None,
+        None => Some(crate::saves::server_lock(&b, id)?),
+    };
+    let _world = crate::saves::server_world_read_lock(&b, id)?;
     tarball(instance, &super::run::save_dir(instance)?, false, progress)
 }
 
@@ -239,7 +285,7 @@ pub(super) fn tarball(instance: &ServerInstance, save: &Path, for_reset: bool, p
         return Err(Error::not_found(format!("no savegame folder yet ({})", save.display())));
     }
     let b = backup_dir(instance)?;
-    std::fs::create_dir_all(&b).map_err(crate::util::io_at(&b, "creating"))?;
+    crate::durable::ensure_dir(&b)?;
     let stamp = crate::util::stamp(std::time::SystemTime::now());
     let mut file = b.join(format!("{}-savegame-{stamp}.tar.gz", instance.id));
     let mut n = 1;
@@ -267,55 +313,22 @@ pub(super) fn tarball(instance: &ServerInstance, save: &Path, for_reset: bool, p
     }
     progress.report(None, &format!("tar -czf {}", file.display()));
     for attempt in 1..=3 {
-        let before_tr = if !for_reset && with_data {
-            match crate::saves::snapshot_transient_files(server) {
-                Ok(s) => Some(s),
-                Err(e) if e.code == ErrorCode::HashMismatch && attempt < 3 => {
-                    progress.report(None, "transient journal files changed during the backup; retrying");
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
+        let journal = crate::saves::transient_state(server);
         let out = crate::hostenv::command("tar").args(&args).output().map_err(|e| Error::new(ErrorCode::Io, format!("running tar: {e}")))?;
+        #[cfg(test)]
+        restore_tests::after_tar();
         match out.status.code() {
             Some(0) => {
-                if let Some(b_snap) = before_tr {
-                    match crate::saves::snapshot_transient_files(server) {
-                        Ok(a_snap) if a_snap == b_snap => {}
-                        Ok(_) => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                progress.report(None, "transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            return Err(Error::new(
-                                ErrorCode::Io,
-                                "transient journal files kept changing while creating the backup; try again when the server is idle or stopped",
-                            ));
-                        }
-                        Err(e) if e.code == ErrorCode::HashMismatch => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                progress.report(None, "transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            return Err(Error::new(
-                                ErrorCode::Io,
-                                "transient journal files kept changing while creating the backup; try again when the server is idle or stopped",
-                            ));
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&file);
-                            return Err(e);
-                        }
+                // a reset's server is stopped, and it needs the files as they are
+                if !for_reset && with_data && (journal.is_none() || crate::saves::transient_state(server) != journal) {
+                    if attempt < 3 {
+                        progress.report(None, "Kiln's journal of temporary blocks was rewritten during the backup; retrying");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
                     }
+                    progress.report(None, crate::saves::TRANSIENT_KEPT_CHANGING);
                 }
+                crate::saves::flush_backup(&file)?;
                 let md = std::fs::metadata(&file)?;
                 progress.report(Some(1.0), &format!("backup {} ({})", file.display(), crate::util::human_size(md.len())));
                 return Ok(ServerBackup { name: file.file_name().unwrap().to_string_lossy().into(), created: crate::util::now_rfc3339(), bytes: md.len(), source: "kilnctl".into() });
@@ -347,7 +360,7 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
     let backups = list(instance)?;
     let b = backups.iter().find(|b| b.name == name).ok_or_else(|| Error::not_found(format!("no backup {name}")))?;
     if super::run::pid(instance).is_some() {
-        if b.source == "mods-off" || b.by_core() {
+        if matches!(b.source.as_str(), "mods-off" | "replaced") || b.by_core() {
             return Err(Error::new(ErrorCode::Conflict, "stop the server to restore this backup"));
         }
         if b.source != "kiln" {
@@ -361,15 +374,25 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
         progress.report(Some(1.0), "staged: restart the server to restore it");
         return Ok(());
     }
+    let stopped = || match super::run::pid(instance) {
+        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
+        None => Ok(()),
+    };
+    check_no_native_restore_active(&server)?;
+    // else the next start would take this restore back with the one that was cut short
+    if let Some(line) = settle_restore_checked(&server, &backup_dir(instance)?, mods_off_id(instance), &stopped)? {
+        progress.report(None, &line);
+        if !list(instance)?.iter().any(|b| b.name == name) {
+            // asked for was what that restore had put aside: it is back in place
+            progress.report(Some(1.0), &line);
+            return Ok(());
+        }
+    }
     let save = super::run::save_dir(instance)?;
     if b.source == "mods-off" {
         let id = name.strip_prefix(MODS_OFF).or_else(|| name.strip_prefix(MODS_OFF_RESTORE)).unwrap_or(name);
         let dir = backup_dir(instance)?;
         progress.report(Some(0.1), &format!("restoring {name}: the save and Kiln's world records, file by file"));
-        let stopped = || match super::run::pid(instance) {
-            Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-            None => Ok(()),
-        };
         let out = crate::saves::restore_server_outcome(&dir, mods_off_id(instance), &crate::saves::server_backup_dirs(&server, &save), id, &stopped)?;
         let note = if out.world_files_omitted { format!(" ({})", crate::saves::WORLD_FILES_OMITTED_NOTE) } else { String::new() };
         let aside = match crate::saves::format_aside_summary(&out.world_files_aside) {
@@ -382,11 +405,10 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
     }
     if b.by_core() {
         let id = [NEW_BUILD_RESTORE, NEW_BUILD, MISSING_CONTENT].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+        let dir = backup_dir(instance)?;
         progress.report(Some(0.1), &format!("restoring {name}: the save and Kiln's world records, file by file"));
-        let stopped = || match super::run::pid(instance) {
-            Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-            None => Ok(()),
-        };
+        let _lock = crate::saves::server_lock(&dir, mods_off_id(instance))?;
+        let _world = crate::saves::server_world_write_lock(&dir, mods_off_id(instance))?;
         let out = crate::saves::restore_server_new_build_outcome(&server, &crate::saves::server_backup_dirs(&server, &save), id, &stopped)?;
         let note = if out.world_files_omitted { format!(" ({})", crate::saves::WORLD_FILES_OMITTED_NOTE) } else { String::new() };
         let aside = match crate::saves::format_aside_summary(&out.world_files_aside) {
@@ -400,10 +422,10 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
     // as a reset: with an unreadable enshrouded_server.json the save would go into a guessed folder
     let save = super::reset::save_dir(instance).map_err(|e| Error::new(e.code, format!("{}; nothing was changed", e.message)))?;
     let folder = backup_dir(instance)?;
-    let source = if b.source == "kilnctl" { Source::Tarball(folder.join(name)) } else { Source::KilnSaves(server.join("kiln/backups").join(name)) };
-    let stopped = || match super::run::pid(instance) {
-        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-        None => Ok(()),
+    let source = match b.source.as_str() {
+        "kilnctl" => Source::Tarball(folder.join(name)),
+        "replaced" => Source::Replaced(folder.join(name)),
+        _ => Source::KilnSaves(server.join("kiln/backups").join(name)),
     };
     progress.report(Some(0.1), &format!("unpacking {name}; nothing is changed yet"));
     let said = restore_over(&server, &save, &folder, mods_off_id(instance), &source, &stopped, progress)?;
@@ -419,6 +441,8 @@ enum Source {
     Tarball(PathBuf),
     /// The folder of a Kiln.Saves backup: `savegame/`, `worlds/`, `backup.json`.
     KilnSaves(PathBuf),
+    /// What an earlier restore replaced ([`new_aside`]): `savegame/`, `kiln-data/`, [`REPLACED`].
+    Replaced(PathBuf),
 }
 
 /// A backup unpacked into a staging folder: the parts it holds.
@@ -465,27 +489,37 @@ fn restore_over(server: &Path, save: &Path, backups: &Path, id: &str, source: &S
             disk connected?)", save.display()))));
     }
     std::fs::create_dir_all(backups).map_err(crate::util::io_at(backups, "creating")).map_err(unchanged)?;
-    // the saves' lock of the server: no other restore, backup or reset meanwhile, and a start is refused
+    // the saves' lock of the server (then world write lock, then core's new-build lock): no other restore, backup or
+    // reset meanwhile, and a start is refused
     let _lock = crate::saves::server_lock(backups, id).map_err(unchanged)?;
+    let _world = crate::saves::server_world_write_lock(backups, id).map_err(unchanged)?;
+    let _core = crate::saves::new_build_lock(server).map_err(unchanged)?;
     stopped().map_err(unchanged)?;
+    check_no_native_restore_active(server).map_err(unchanged)?;
     // what a restore that was killed left: copies of a backup only
     remove_staging(server, progress);
     let staging = server.join(format!("{STAGING}{}", crate::util::uuid_v4()?));
     std::fs::create_dir(&staging).map_err(crate::util::io_at(&staging, "creating")).map_err(unchanged)?;
     let done = (|| -> Result<String> {
-        let parts = unpack(source, &staging, save).map_err(unchanged)?;
+        let parts = unpack(source, &staging, save).and_then(|parts| flush_all(&staging).map(|()| parts)).map_err(unchanged)?;
         stopped().map_err(unchanged)?;
         let aside = new_aside(backups).map_err(unchanged)?;
-        let swaps = plan(server, save, &parts, &aside).map_err(|e| {
+        let (swaps, marker) = plan(server, save, &parts, &aside).and_then(|swaps| {
+            let marker = Marker::new(server, save, source, &aside, &swaps, parts.save.as_deref())?;
+            crate::durable::replace(&server.join(MARKER), &serde_json::to_vec_pretty(&marker)?)?;
+            Ok((swaps, marker))
+        }).map_err(|e| {
             let _ = std::fs::remove_dir(&aside);
             unchanged(e)
         })?;
+        #[cfg(test)]
+        restore_tests::step();
         progress.report(Some(0.7), &format!("moving what the backup replaces to {}", aside.display()));
         let data = server.join("kiln/data");
         let unrecorded = parts.save.is_some() && parts.records.iter().any(|(rel, staged)| {
             staged.is_none() && data.join(rel).read_dir().is_ok_and(|mut r| r.next().is_some())
         });
-        swap_all(&swaps, &aside)?;
+        swap_all(server, &swaps, &aside)?;
         let mut said = String::new();
         if parts.save.is_none() {
             said.push_str(" (the backup holds no save: the world is as it was)");
@@ -500,6 +534,8 @@ fn restore_over(server: &Path, save: &Path, backups: &Path, id: &str, source: &S
         }
         // empty when there was nothing to replace
         if std::fs::remove_dir(&aside).is_err() {
+            // for a restore of this folder: which of Kiln's records were not there either
+            let _ = crate::util::write_json_atomic(&aside.join(REPLACED), &marker);
             said.push_str(&format!("; what it replaced is in {}", aside.display()));
         }
         Ok(said)
@@ -527,19 +563,22 @@ fn remove_staging(server: &Path, progress: &mut dyn Progress) {
     }
 }
 
-/// A link (on Windows a junction too). A trailing slash would be followed, so it is dropped first.
+/// A link (on Windows a junction or non-storage reparse point too). A trailing slash would be followed, so it is dropped first.
 fn is_link(p: &Path) -> bool {
-    crate::util::clean(p).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| crate::util::is_link_path(&cleaned, &m))
 }
 
 /// A folder itself, not a link to one.
 fn real_dir(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_dir())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| m.is_dir() && !crate::util::is_link_path(&cleaned, &m))
 }
 
 /// A file itself, not a link to one.
 fn real_file(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_file())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| m.is_file() && !crate::util::is_link_path(&cleaned, &m))
 }
 
 fn entries(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
@@ -553,6 +592,15 @@ fn unpack(source: &Source, staging: &Path, save: &Path) -> Result<Unpacked> {
     match source {
         Source::Tarball(file) => unpack_tarball(file, staging)?,
         Source::KilnSaves(dir) => copy_kiln_backup(dir, staging)?,
+        Source::Replaced(dir) => {
+            room(staging, dir_size(dir))?;
+            for (from, to) in [("savegame", staging.join("savegame")), ("kiln-data", staging.join("kiln").join("data"))] {
+                if real_dir(&dir.join(from)) {
+                    std::fs::create_dir_all(to.parent().unwrap_or(staging)).map_err(crate::util::io_at(&to, "creating"))?;
+                    copy_entry(&dir.join(from), &to)?;
+                }
+            }
+        }
     }
     let kiln = staging.join("kiln");
     if real_dir(&kiln) && entries(&kiln)?.iter().any(|e| e.file_name() != "data") {
@@ -564,6 +612,7 @@ fn unpack(source: &Source, staging: &Path, save: &Path) -> Result<Unpacked> {
     let save = match source {
         Source::Tarball(_) => staged_save(staging, save)?,
         Source::KilnSaves(_) => Some(staging.join("savegame")),
+        Source::Replaced(_) => Some(staging.join("savegame")).filter(|p| real_dir(p)),
     };
     if save.is_none() && data.is_none() {
         return Err(Error::new(ErrorCode::Schema, "the backup holds neither a save nor kiln/data"));
@@ -579,6 +628,7 @@ fn unpack(source: &Source, staging: &Path, save: &Path) -> Result<Unpacked> {
 /// The folders in `kiln/data` that hold Kiln's records of the world, named by its id and nothing else in them: they are
 /// exchanged with the save. A tarball holds all of `kiln/data`, so what it lacks was not there when it was made, and
 /// today's would speak of a newer world. A Kiln.Saves backup only ever holds `worlds`; what else it lacks says nothing.
+/// What a restore replaced names the ones that restore exchanged (one made before 0.2.0-dev.33.31: those it holds).
 fn world_records(source: &Source, with_save: bool) -> Vec<PathBuf> {
     if !with_save || matches!(source, Source::KilnSaves(_)) {
         return vec!["worlds".into()];
@@ -588,6 +638,13 @@ fn world_records(source: &Source, with_save: bool) -> Vec<PathBuf> {
         .filter_map(|d| d.path.strip_prefix(crate::paths::game::DATA).ok().map(Path::to_path_buf)).collect();
     // the journal of temporary blocks and the list of what Kiln.Spawn made
     out.extend([Path::new("kiln.build").join("transient"), "spawn".into()]);
+    if let Source::Replaced(dir) = source {
+        let marker = crate::util::read_json::<Marker>(&dir.join(REPLACED)).ok().flatten();
+        out.retain(|rel| {
+            let at = Path::new("kiln-data").join(rel);
+            real_dir(&dir.join(&at)) || marker.as_ref().is_some_and(|m| m.paths.iter().any(|p| Path::new(&p.at) == at))
+        });
+    }
     out
 }
 
@@ -692,7 +749,7 @@ fn staged_save(staging: &Path, save: &Path) -> Result<Option<PathBuf>> {
     let own = found.iter().find(|p| p.file_name() == save.file_name());
     match own.or_else(|| (found.len() == 1).then(|| &found[0])) {
         Some(p) if real_dir(p) => Ok(Some(p.clone())),
-        Some(p) if p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) => Err(Error::new(ErrorCode::Schema,
+        Some(p) if is_link(p) => Err(Error::new(ErrorCode::Schema,
             "the backup holds only a link for the save folder, not the save itself")),
         _ => Err(Error::new(ErrorCode::Schema, "the backup does not hold one save folder")),
     }
@@ -743,20 +800,26 @@ fn plan(server: &Path, save: &Path, parts: &Unpacked, aside: &Path) -> Result<Ve
     }
     if let Some(data) = &parts.data {
         let records: Vec<PathBuf> = parts.records.iter().map(|(rel, _)| data.join(rel)).collect();
-        merge(data, &live, &kept, &records, &mut swaps)?;
+        merge(data, &live, &kept, &records, true, &mut swaps)?;
     }
     Ok(swaps)
 }
 
 /// The rest of kiln/data: a folder the server has too is entered, everything else the backup brings replaces what is
 /// there. `records` have their own swaps: left out, and a folder that holds one is entered, never moved whole.
-fn merge(staged: &Path, live: &Path, aside: &Path, records: &[PathBuf], swaps: &mut Vec<Swap>) -> Result<()> {
+/// Only the top-level `kiln/data` folder (`allow_root_link`) may be a link; links below it are never followed.
+fn merge(staged: &Path, live: &Path, aside: &Path, records: &[PathBuf], allow_root_link: bool, swaps: &mut Vec<Swap>) -> Result<()> {
     if records.iter().any(|r| r == staged) {
         return Ok(());
     }
-    if real_dir(staged) && (live.is_dir() || records.iter().any(|r| r.starts_with(staged))) {
+    let holds_record = records.iter().any(|r| r.starts_with(staged));
+    if !allow_root_link && holds_record && is_link(live) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is a link inside kiln/data", live.display())));
+    }
+    let live_dir = if allow_root_link { live.is_dir() } else { real_dir(live) };
+    if real_dir(staged) && (live_dir || holds_record) {
         for e in entries(staged)? {
-            merge(&e.path(), &live.join(e.file_name()), &aside.join(e.file_name()), records, swaps)?;
+            merge(&e.path(), &live.join(e.file_name()), &aside.join(e.file_name()), records, false, swaps)?;
         }
     } else {
         swaps.push(Swap { staged: Some(staged.to_path_buf()), live: live.to_path_buf(), aside: aside.to_path_buf() });
@@ -764,10 +827,603 @@ fn merge(staged: &Path, live: &Path, aside: &Path, records: &[PathBuf], swaps: &
     Ok(())
 }
 
+// ---- a restore that was cut short (0.2.0-dev.33.31) ----
+
+/// In the server folder while a restore moves things: a power cut then leaves the world in `before-restore-<stamp>/`, and
+/// the next start would let the game make a new one.
+const MARKER: &str = ".kiln-restore.json";
+/// The same in `before-restore-<stamp>/` afterwards ([`world_records`]).
+const REPLACED: &str = "restore.json";
+
+/// What a restore is about to move.
+#[derive(Debug, Serialize, Deserialize)]
+struct Marker {
+    /// The backup's name.
+    backup: String,
+    /// The savegame folder (from the server folder when it is in it) and the `before-restore-<stamp>` folder.
+    save: PathBuf,
+    aside: PathBuf,
+    /// When it began (Unix time; later where a clock was ahead: the newest save file, the server's or the backup's).
+    /// Always written by 1.0 for 0.2.0-dev.33.31 compatibility; optional when reading so markers without it still load.
+    #[serde(default)]
+    began: Option<i64>,
+    /// Save files known when the restore began (both the pre-restore save folder and the backup's staged save folder).
+    /// Any live save file outside this set proves the world changed after the cut regardless of system clocks or file
+    /// timestamps. Optional so 0.2.0-dev.33.31 markers still load; 33.31 ignores this field when reading a 1.0 marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    known_save_files: Option<Vec<KnownSaveFile>>,
+    paths: Vec<Moved>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SaveOrigin {
+    Before,
+    Staged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct KnownSaveFile {
+    rel: String,
+    size: u64,
+    sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<SaveOrigin>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Moved {
+    /// Its place in the `before-restore-<stamp>` folder, which says where it belongs: `savegame[/..]`, `kiln-data/..`.
+    at: String,
+    /// It was there before the restore.
+    was: bool,
+}
+
+impl Marker {
+    fn new(server: &Path, save: &Path, source: &Source, aside: &Path, swaps: &[Swap], staged_save: Option<&Path>) -> Result<Marker> {
+        let (Source::Tarball(from) | Source::KilnSaves(from) | Source::Replaced(from)) = source;
+        let mut paths: Vec<Moved> = Vec::new();
+        for s in swaps {
+            // a name that is not text cannot be written down: it stays in the folder, for a hand to put back
+            let Some(at) = s.aside.strip_prefix(aside).ok().and_then(Path::to_str) else { continue };
+            if !paths.iter().any(|p| p.at == at) {
+                paths.push(Moved { at: at.into(), was: there(&s.live) });
+            }
+        }
+        let mut known = hash_save_dir(save)?.0;
+        for f in &mut known {
+            f.origin = Some(SaveOrigin::Before);
+        }
+        if let Some(staged) = staged_save {
+            for mut f in hash_save_dir(staged)?.0 {
+                f.origin = Some(SaveOrigin::Staged);
+                known.push(f);
+            }
+        }
+        known.sort();
+        known.dedup();
+        Ok(Marker {
+            backup: from.file_name().unwrap_or_default().to_string_lossy().into(),
+            save: save.strip_prefix(server).unwrap_or(save).into(),
+            aside: aside.into(),
+            began: Some([newest(save), staged_save.and_then(newest)].into_iter().flatten().fold(crate::util::now_unix(), i64::max)),
+            known_save_files: Some(known),
+            paths,
+        })
+    }
+}
+
+fn collect_save_hashes(base: &Path, dir: &Path, out: &mut Vec<KnownSaveFile>, has_other: &mut bool) -> Result<()> {
+    for e in entries(dir)? {
+        if e.file_name().to_string_lossy().ends_with(PARTIAL) {
+            continue;
+        }
+        let p = e.path();
+        let meta = p.symlink_metadata().map_err(crate::util::io_at(&p, "reading"))?;
+        if crate::util::is_link_path(&p, &meta) {
+            *has_other = true;
+            continue;
+        }
+        if meta.is_dir() {
+            collect_save_hashes(base, &p, out, has_other)?;
+        } else if meta.is_file() {
+            let rel = p.strip_prefix(base).unwrap_or(&p).components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>().join("/");
+            let (sha256, size) = crate::hash::sha256_file(&p)?;
+            out.push(KnownSaveFile { rel, size, sha256: sha256.to_ascii_lowercase(), origin: None });
+        } else {
+            *has_other = true;
+        }
+    }
+    Ok(())
+}
+
+/// Hashes every regular file under `dir` (ignoring `.kiln-partial` entries). The boolean is `true` if `dir` also held
+/// any link, unsupported reparse point, or special file.
+fn hash_save_dir(dir: &Path) -> Result<(Vec<KnownSaveFile>, bool)> {
+    let mut out = Vec::new();
+    let mut has_other = false;
+    if dir.is_dir() {
+        collect_save_hashes(dir, dir, &mut out, &mut has_other)?;
+    }
+    out.sort();
+    out.dedup();
+    Ok((out, has_other))
+}
+
+fn same_file(a: &KnownSaveFile, b: &KnownSaveFile) -> bool {
+    a.rel == b.rel && a.size == b.size && a.sha256.eq_ignore_ascii_case(&b.sha256)
+}
+
+fn same_file_set(live: &[KnownSaveFile], expected: &[&KnownSaveFile]) -> bool {
+    live.len() == expected.len() && live.iter().zip(expected.iter()).all(|(a, b)| same_file(a, b))
+}
+
+/// When the newest file in the save folder `dir` was written (Unix time).
+fn newest(dir: &Path) -> Option<i64> {
+    written_checked(dir).ok().flatten().map(|(_, last)| last)
+}
+
+/// Oldest and newest regular-file mtimes under `path` (handles both directories and regular files). Propagates read
+/// errors and refuses links/reparse points so callers never silently skip unreadable or redirected entries.
+fn written_checked(path: &Path) -> Result<Option<(i64, i64)>> {
+    let cleaned = crate::util::clean(path);
+    let meta = cleaned.symlink_metadata().map_err(crate::util::io_at(&cleaned, "reading"))?;
+    if crate::util::is_link_path(&cleaned, &meta) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is a link", cleaned.display())));
+    }
+    if meta.is_file() {
+        let at = crate::util::unix(meta.modified().map_err(crate::util::io_at(&cleaned, "reading"))?);
+        return Ok(Some((at, at)));
+    }
+    if !meta.is_dir() {
+        return Err(Error::invalid(format!("{} is not a file or folder", cleaned.display())));
+    }
+    let mut span: Option<(i64, i64)> = None;
+    for e in entries(&cleaned)? {
+        if e.file_name().to_string_lossy().ends_with(PARTIAL) {
+            continue;
+        }
+        if let Some((first, last)) = written_checked(&e.path())? {
+            span = Some(match span {
+                Some((a, b)) => (a.min(first), b.max(last)),
+                None => (first, last),
+            });
+        }
+    }
+    Ok(span)
+}
+
+/// A new world that was saved for longer than this was played. (The server saves every 30 seconds.)
+const PLAYED_S: i64 = 10 * 60;
+
+/// Whether `save` is a new world the game just made because the cut had left none: the old one is in `aside`, the
+/// backup's still in its staging folder, the restore record has hashes and a sane start time, no live file matches the
+/// backup's staged save (cross-disk cut before removing staging), and every file is from the folder's first [`PLAYED_S`]
+/// with no backward clock jump or future timestamp. A linked save folder is exchanged file by file, so this cannot be
+/// told there.
+fn just_made(server: &Path, save: &Path, aside: &Path, marker: &Marker, live: &[KnownSaveFile], staged_files: &[&KnownSaveFile]) -> bool {
+    let Some(began) = marker.began else {
+        return false;
+    };
+    if marker.known_save_files.is_none() {
+        return false;
+    }
+    let staged_dir = || entries(server).into_iter().flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(STAGING) && real_dir(&e.path()))
+        .any(|e| entries(&e.path()).into_iter().flatten().any(|part| part.file_name() != "kiln" && real_dir(&part.path())));
+    if is_link(save) || !real_dir(&aside.join("savegame")) || !staged_dir() {
+        return false;
+    }
+    if !staged_files.is_empty() && live.iter().any(|f| staged_files.iter().any(|s| same_file(f, s))) {
+        return false;
+    }
+    let now = crate::util::now_unix();
+    if now < began {
+        return false;
+    }
+    let Ok(made) = save.symlink_metadata().and_then(|m| m.created()).map(crate::util::unix) else {
+        return false;
+    };
+    // (some file systems keep times to 2 seconds)
+    if made < began - 2 || made > now + 2 {
+        return false;
+    }
+    matches!(written_checked(save), Ok(Some((first, last))) if first >= made - 2 && last <= made + PLAYED_S && last <= now + 2)
+}
+
+/// Whether `live` holds records made anew that must stay (not be replaced by `aside`): true when written for longer than
+/// [`PLAYED_S`] or when timestamps/contents cannot prove they are only freshly made (clock jump, future-mtime backup
+/// poisoning `began`, hand-copied older files, missing birth time, unreadable entry or link). A genuinely empty folder
+/// holds no records and returns `false`.
+fn played_records(live: &Path, began: Option<i64>) -> bool {
+    let Ok(times) = written_checked(live) else {
+        return true;
+    };
+    let Some((first, last)) = times else {
+        return false;
+    };
+    let Some(began) = began else {
+        return true;
+    };
+    let now = crate::util::now_unix();
+    if now < began || last > now + 2 {
+        return true;
+    }
+    let Ok(made) = live.symlink_metadata().and_then(|m| m.created()).map(crate::util::unix) else {
+        return true;
+    };
+    if made < began - 2 || made > now + 2 {
+        return true;
+    }
+    !(first >= made - 2 && last <= made + PLAYED_S)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveSave {
+    /// No live save folder, empty save folder, or broken link.
+    Empty,
+    /// Live save matches the pre-restore save recorded in the marker (or `aside/savegame`).
+    Before,
+    /// Live save matches the backup's staged save recorded in the marker (and differs from `Before`).
+    Staged,
+    /// Linked save folder or marker without `origin` tags: every live file matches a recorded hash.
+    MatchedKnown,
+    /// Freshly-made empty world after a cut that left no save folder ([`just_made`]).
+    JustMade,
+    /// Live save differs from the recorded hashes (written, added, or deleted on a non-linked save folder).
+    Changed,
+    /// Cannot prove the live save is unchanged (missing hashes, unreadable file, link/special entry): keep both.
+    Unsure(&'static str),
+}
+
+/// Classifies the live `save` folder against the restore marker. Never guesses in favour of the older save: when unsure
+/// (no file hashes in marker, unreadable file, link/special entry), returns [`LiveSave::Unsure`] so both worlds are kept
+/// and the owner is told why.
+fn classify_live_save(server: &Path, save: &Path, aside: &Path, marker: &Marker) -> LiveSave {
+    if !there(save) || (is_link(save) && !save.is_dir()) {
+        return LiveSave::Empty;
+    }
+    let Ok((live, has_other)) = hash_save_dir(save) else {
+        return LiveSave::Unsure("a save file could not be read");
+    };
+    if has_other {
+        return LiveSave::Unsure("the save folder holds a link or special file");
+    }
+    if live.is_empty() {
+        return LiveSave::Empty;
+    }
+    let Some(known) = &marker.known_save_files else {
+        // Older marker without `known_save_files`: only roll back automatically if live is provably identical to
+        // `aside/savegame`; never guess from timestamps alone.
+        let aside_save = aside.join("savegame");
+        if let Ok((aside_files, false)) = hash_save_dir(&aside_save) && !aside_files.is_empty() {
+            let matches = if is_link(save) {
+                live.iter().all(|f| aside_files.iter().any(|a| same_file(f, a)))
+            } else {
+                let expected: Vec<&KnownSaveFile> = aside_files.iter().collect();
+                same_file_set(&live, &expected)
+            };
+            if matches {
+                return LiveSave::Before;
+            }
+        }
+        return LiveSave::Unsure("its restore record has no file hashes");
+    };
+    let has_origins = known.iter().any(|k| k.origin.is_some());
+    if !is_link(save) && has_origins {
+        let mut before: Vec<&KnownSaveFile> = known.iter().filter(|k| k.origin == Some(SaveOrigin::Before)).collect();
+        before.sort_by(|a, b| (&a.rel, a.size, a.sha256.to_ascii_lowercase()).cmp(&(&b.rel, b.size, b.sha256.to_ascii_lowercase())));
+        let mut staged: Vec<&KnownSaveFile> = known.iter().filter(|k| k.origin == Some(SaveOrigin::Staged)).collect();
+        staged.sort_by(|a, b| (&a.rel, a.size, a.sha256.to_ascii_lowercase()).cmp(&(&b.rel, b.size, b.sha256.to_ascii_lowercase())));
+        if !before.is_empty() && same_file_set(&live, &before) {
+            return LiveSave::Before;
+        }
+        if !staged.is_empty() && same_file_set(&live, &staged) {
+            return LiveSave::Staged;
+        }
+        if just_made(server, save, aside, marker, &live, &staged) {
+            return LiveSave::JustMade;
+        }
+        return LiveSave::Changed;
+    }
+    if live.iter().all(|f| known.iter().any(|k| same_file(f, k))) {
+        return LiveSave::MatchedKnown;
+    }
+    if just_made(server, save, aside, marker, &live, &[]) {
+        return LiveSave::JustMade;
+    }
+    LiveSave::Changed
+}
+
+fn there(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
+}
+
+/// Flushes the folders of `moved` and deletes the marker: the restore is over.
+fn forget_restore<'a>(server: &Path, moved: impl Iterator<Item = &'a Path>) -> Result<()> {
+    let folders: std::collections::BTreeSet<&Path> = moved.filter_map(Path::parent).filter(|p| p.is_dir()).collect();
+    for folder in folders {
+        let _ = crate::durable::flush_dir(folder);
+    }
+    let marker = server.join(MARKER);
+    std::fs::remove_file(&marker).map_err(|e| Error::new(ErrorCode::Io, format!("the files are in place, but {} could not be \
+        deleted ({e}): delete it before the next start, which would take the restore back", marker.display())))?;
+    let _ = crate::durable::flush_dir(server);
+    Ok(())
+}
+
+/// Refuses overwriting a server's save or world records while Kiln.Saves has an interrupted staged restore
+/// (`kiln/backups/restore.active.json`) waiting to roll back at the next server start.
+pub(super) fn check_no_native_restore_active(server: &Path) -> Result<()> {
+    let active = server.join("kiln/backups/restore.active.json");
+    if there(&active) {
+        return Err(Error::new(
+            ErrorCode::Conflict,
+            format!(
+                "a restore by Kiln.Saves was cut short ({}): start the server once, and Kiln puts the world back as it was \
+                 before it; then try again. If the server does not run with Kiln any more, delete that file",
+                active.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn dir_stopped(server: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(pid) = super::procs::servers_in_dir(server).into_iter().next() {
+        return Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {pid})")));
+    }
+    #[cfg(windows)]
+    if let Some(p) = crate::proc::find_exe_readable(server, super::game::EXE) {
+        return Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {})", p.pid)));
+    }
+    Ok(())
+}
+
+/// Takes back a restore of the stopped server in `server` that was cut short (a power cut, a Kiln that was killed) and
+/// says so; None when there was none. What the restore had put aside goes back to its place. What is there now (the
+/// backup's copy, a new world the game made because it found none) moves to a `before-restore-<stamp>` folder of its own
+/// first: nothing is deleted. A world that changed since the cut ([`classify_live_save`]) stays instead: with Kiln's
+/// records of it put back when it had not left its place yet, else what the restore had put aside stays on the Backups
+/// list. An error: not everything is back, the marker stays, and the next call
+/// goes on.
+pub fn settle_restore(server: &Path, backups: &Path, id: &str) -> Result<Option<String>> {
+    settle_restore_checked(server, backups, id, &|| dir_stopped(server))
+}
+
+/// Like [`settle_restore`], re-checking `stopped` under both `server_lock` and `new_build_lock` before reading or
+/// moving anything so a server started in the meantime is never written under.
+pub fn settle_restore_checked(
+    server: &Path,
+    backups: &Path,
+    id: &str,
+    stopped: &dyn Fn() -> Result<()>,
+) -> Result<Option<String>> {
+    let path = server.join(MARKER);
+    if !there(&path) {
+        return Ok(None);
+    }
+    if is_link(&path) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is a link, not a restore record", path.display())));
+    }
+    // a restore that is still at work holds it; acquire server_lock -> server_world_write_lock -> new_build_lock
+    let _lock = crate::saves::server_lock(backups, id)?;
+    let _world = crate::saves::server_world_write_lock(backups, id)?;
+    let _core = crate::saves::new_build_lock(server)?;
+    stopped()?;
+    dir_stopped(server)?;
+    if is_link(&path) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is a link, not a restore record", path.display())));
+    }
+    let marker = match crate::util::read_json::<Marker>(&path) {
+        Ok(None) => return Ok(None),
+        Ok(Some(m)) => m,
+        Err(e) if e.code == ErrorCode::Parse => {
+            let bad = path.with_extension("json.bad");
+            crate::util::rename_replace_new(&path, &bad)?;
+            return Err(Error::new(e.code, format!("a restore of a backup was cut short, and its record cannot be read (now {}). Is the \
+                world not there? What the restore had put aside is in the newest before-restore folder in {}, on the server's \
+                Backups page: restore that one. Else start the server again", bad.display(), backups.display())));
+        }
+        Err(e) => {
+            return Err(Error::new(e.code, format!("a restore of a backup was cut short, and its record {} cannot be read ({}). Fix \
+                permissions or check the disk and try again; what the restore had put aside is in the newest before-restore folder \
+                in {}, on the server's Backups page", path.display(), e.message, backups.display())));
+        }
+    };
+    let aside = if real_dir(&marker.aside) {
+        marker.aside.clone()
+    } else if let Some(name) = marker.aside.file_name().filter(|n| !n.is_empty()) {
+        backups.join(name)
+    } else {
+        return Err(Error::new(ErrorCode::Schema, format!("restore record {} has an invalid before-restore folder path; check the \
+            newest before-restore folder in {} on the server's Backups page, or delete {} to use the live world as it is",
+            path.display(), backups.display(), path.display())));
+    };
+    if is_link(&aside) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is a link, not a before-restore folder", aside.display())));
+    }
+    let said = take_back(server, backups, &marker, &aside).map_err(|e| Error::new(e.code, format!("the restore of the backup {} was \
+        cut short, and what was there before it could not be put back: {}. It is in {}. The next try goes on from here; to use \
+        the world as it is now instead, delete {}", marker.backup, e.message, aside.display(), path.display())))?;
+    remove_staging(server, &mut crate::task::NoProgress);
+    Ok(Some(said))
+}
+
+fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Result<String> {
+    let save = server.join(&marker.save);
+    // (its place in the folder, it was there before, where it belongs)
+    let mut paths: Vec<(PathBuf, bool, PathBuf)> = Vec::new();
+    for p in &marker.paths {
+        let at = Path::new(&p.at);
+        if !at.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            return Err(Error::new(ErrorCode::Schema, format!("{:?} is not a place in a backup", p.at)));
+        }
+        let live = match at.strip_prefix("savegame") {
+            Ok(rest) if rest.as_os_str().is_empty() => save.clone(),
+            Ok(rest) => save.join(rest),
+            Err(_) => server.join("kiln").join("data").join(at.strip_prefix("kiln-data").unwrap_or(at)),
+        };
+        paths.push((at.into(), p.was, live));
+    }
+    let save_was = paths.iter().any(|(at, was, _)| *was && (at == Path::new("savegame") || at.starts_with("savegame/")));
+    let live_save = classify_live_save(server, &save, aside, marker);
+    // If live holds the backup's staged save and `aside/savegame` is missing (e.g. backup disk unplugged), the
+    // pre-restore save is missing: refuse instead of deleting the marker or mixing pre-restore records with the backup.
+    let missing_before_save = matches!(live_save, LiveSave::Staged) && save_was && !there(&aside.join("savegame"));
+    let missing = paths.iter().find(|(at, was, live)| *was && !there(live) && !there(&aside.join(at)))
+        .or_else(|| missing_before_save.then(|| {
+            paths.iter().find(|(at, was, _)| *was && (at == Path::new("savegame") || at.starts_with("savegame/")))
+        }).flatten());
+    // what was there leaves first: with none of it gone the restore had not begun, and all there is now is the server's own
+    let begun = paths.iter().any(|(at, was, _)| *was && there(&aside.join(at)))
+        || !paths.iter().any(|(_, was, _)| *was)
+        || missing_before_save;
+    let unsure_why = match live_save {
+        LiveSave::Unsure(why) => Some(why),
+        _ => None,
+    };
+    let changed = matches!(live_save, LiveSave::Changed | LiveSave::Unsure(_));
+    let played = (begun || missing.is_some()) && changed;
+    // Kiln's records leave before the save: cut in between, the save in its place is the server's own, and the records in
+    // `aside` are that world's, however long it was played since. They go back, and the save stays.
+    let own = !is_link(&save) && !there(&aside.join("savegame"))
+        && !matches!(live_save, LiveSave::Staged | LiveSave::Unsure(_))
+        && paths.iter().any(|(at, was, live)| *was && *live == save && at == Path::new("savegame"));
+    if played && !(own && missing.is_none()) {
+        return keep_played(server, marker, aside, &paths, unsure_why);
+    }
+    if let Some((at, _, live)) = missing {
+        if missing_before_save {
+            return Err(Error::not_found(format!("{} holds the backup's copy, and {} is not there (is its disk connected?)",
+                live.display(), aside.join(at).display())));
+        }
+        return Err(Error::not_found(format!("{} is not in its place, nor is {} there (is its disk connected?)", live.display(),
+            aside.join(at).display())));
+    }
+    let failed = |(e, _): (Error, bool)| e;
+    let mut now: Option<PathBuf> = None;
+    if begun && is_link(&save) {
+        // a linked save folder is exchanged file by file: one the marker does not name was made since
+        for e in entries(&save)? {
+            if !paths.iter().any(|(.., live)| *live == e.path()) && !e.file_name().to_string_lossy().ends_with(PARTIAL) {
+                paths.push((Path::new("savegame").join(e.file_name()), false, e.path()));
+            }
+        }
+    }
+    // the ones that were not there before go first: they are only told apart as long as something is aside
+    paths.sort_by_key(|(_, was, _)| *was);
+    let mut newer = false;
+    let mut restored_any = false;
+    for (at, was, live) in &paths {
+        let kept = &aside.join(at);
+        // copies and remains of what is whole under its own name (always safe to remove before skipping `live`)
+        for part in [partial(live), partial(kept)] {
+            remove_entry(&part).map_err(crate::util::io_at(&part, "removing"))?;
+        }
+        // records Kiln made for the world while it was played: those of a new kind, or of more than its first minutes
+        if played && there(live) && (!was || (there(kept) && played_records(live, marker.began))) {
+            newer |= there(kept);
+            continue;
+        }
+        if begun && there(live) && (there(kept) || !was) {
+            let dir = match &now {
+                Some(dir) => dir.clone(),
+                None => now.insert(new_aside(backups)?).clone(),
+            };
+            let to = dir.join(at);
+            make_parents(&to, &mut Vec::new())?;
+            move_entry(live, &to).map_err(failed)?;
+            if !dir.join(REPLACED).exists() {
+                let _ = crate::util::write_json_atomic(&dir.join(REPLACED), marker);
+            }
+        }
+        if there(kept) {
+            make_parents(live, &mut Vec::new())?;
+            move_entry(kept, live).map_err(failed)?;
+            restored_any = true;
+        }
+    }
+    let kept: Vec<PathBuf> = paths.iter().map(|(at, ..)| aside.join(at)).collect();
+    forget_restore(server, paths.iter().map(|(.., live)| live.as_path()).chain(kept.iter().map(PathBuf::as_path)))?;
+    if newer {
+        let _ = crate::util::write_json_atomic(&aside.join(REPLACED), marker);
+    }
+    remove_empty(aside);
+    let mut said = if !begun {
+        format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before anything was moved: the world \
+            stays as it is now", marker.backup)
+    } else if played {
+        let aside_name = aside.file_name().unwrap_or_default().to_string_lossy();
+        match (restored_any, newer) {
+            (true, true) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
+                to the world, which changed since: the world stays as it is now, and Kiln's other records of it are back; some \
+                records were made anew since and stay as they are now, the older ones are {} on the server's Backups page (in {})",
+                marker.backup, aside_name, aside.display()),
+            (false, true) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
+                to the world, which changed since: the world stays as it is now, and the records Kiln made anew stay as they are \
+                now; the older ones are {} on the server's Backups page (in {})", marker.backup, aside_name, aside.display()),
+            (true, false) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
+                to the world, which changed since: the world stays as it is now, and Kiln's records of it are back", marker.backup),
+            (false, false) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
+                to the world, which changed since: the world stays as it is now", marker.backup),
+        }
+    } else {
+        format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: the world and \
+            Kiln's records are those from before it", marker.backup)
+    };
+    if let Some(dir) = now {
+        let _ = crate::util::write_json_atomic(&dir.join(REPLACED), marker);
+        said.push_str(&format!("; what was in their place is kept as {} on the server's Backups page (in {})",
+            dir.file_name().unwrap_or_default().to_string_lossy(), dir.display()));
+    }
+    Ok(said)
+}
+
+/// The restore stays as far as it got: the live world changed since the cut (or cannot be proven unchanged), and nobody's
+/// world is swapped for an older one unasked. What was there before the restore stays in `aside`, on the Backups list.
+fn keep_played(server: &Path, marker: &Marker, aside: &Path, paths: &[(PathBuf, bool, PathBuf)], unsure_why: Option<&str>) -> Result<String> {
+    // copies and remains of what is whole under its own name
+    for part in paths.iter().flat_map(|(at, _, live)| [partial(live), partial(&aside.join(at))]) {
+        let _ = remove_entry(&part);
+    }
+    let was_any = paths.iter().any(|(_, was, _)| *was);
+    let before = if paths.iter().any(|(at, ..)| there(&aside.join(at))) {
+        let _ = crate::util::write_json_atomic(&aside.join(REPLACED), marker);
+        format!("what that restore had put aside, from before it, is {} on the server's Backups page (in {}): restore that one to \
+                 have it back", aside.file_name().unwrap_or_default().to_string_lossy(), aside.display())
+    } else if !was_any {
+        "there was no world before that restore".into()
+    } else {
+        format!("what that restore had put aside, from before it, was in {} and is not there now", aside.display())
+    };
+    forget_restore(server, std::iter::empty())?;
+    remove_empty(aside);
+    match unsure_why {
+        Some(why) => Ok(format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), and Kiln could not \
+            confirm whether the world changed since ({why}): its world stays as it is now; {before}", marker.backup)),
+        None => Ok(format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), and the world changed \
+            since (the server ran without Kiln, or files were changed): its world stays as it is now; {before}", marker.backup)),
+    }
+}
+
+/// Removes the folders at `dir` that hold nothing, `dir` too.
+fn remove_empty(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| real_dir(&e.path())) {
+        remove_empty(&e.path());
+    }
+    let _ = std::fs::remove_dir(dir);
+}
+
 /// Makes every swap, or none: after a failure what was done is undone, newest first.
-fn swap_all(swaps: &[Swap], aside: &Path) -> Result<()> {
+fn swap_all(server: &Path, swaps: &[Swap], aside: &Path) -> Result<()> {
     let mut did = Vec::new();
-    let Err(failed) = swap_in(swaps, &mut did) else { return Ok(()) };
+    let done = swap_in(swaps, &mut did);
+    let forget = || forget_restore(server, swaps.iter().flat_map(|s| [s.live.as_path(), s.aside.as_path()]));
+    let Err(failed) = done else { return forget() };
     #[cfg(test)]
     if restore_tests::is_power_cut(&failed) {
         return Err(failed);
@@ -775,9 +1431,12 @@ fn swap_all(swaps: &[Swap], aside: &Path) -> Result<()> {
     let stuck = put_back(swaps, &did);
     let message = if stuck.is_empty() {
         let _ = std::fs::remove_dir(aside);
+        forget()?;
         format!("{}; everything was put back, nothing was changed", failed.message)
     } else {
-        format!("{}; NOT everything could be put back: {}. What was there before is in {}", failed.message, stuck.join("; "), aside.display())
+        // the marker stays: the next start tries it again
+        format!("{}; NOT everything could be put back: {}. What was there before is in {}; the next start puts it back, or is \
+                 refused", failed.message, stuck.join("; "), aside.display())
     };
     Err(Error::new(failed.code, message))
 }
@@ -822,6 +1481,8 @@ fn make_parents(path: &Path, did: &mut Vec<Did>) -> Result<()> {
     for dir in missing.into_iter().rev() {
         std::fs::create_dir(dir).map_err(crate::util::io_at(dir, "creating"))?;
         did.push(Did::Made(dir.to_path_buf()));
+        #[cfg(test)]
+        restore_tests::step();
     }
     Ok(())
 }
@@ -848,7 +1509,7 @@ fn put_back(swaps: &[Swap], did: &[Did]) -> Vec<String> {
                     // the move aside stopped while `live` was being removed: filled up again from the whole copy
                     let filled = copy_entry(&s.aside, &s.live).is_ok();
                     if filled {
-                        let _ = remove_entry(&s.aside);
+                        let _ = remove_whole(&s.aside);
                     }
                     filled
                 } else {
@@ -869,6 +1530,14 @@ fn put_back(swaps: &[Swap], did: &[Did]) -> Vec<String> {
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     restore_tests::before_rename()?;
+    rename_here(from, to)?;
+    #[cfg(test)]
+    restore_tests::step();
+    Ok(())
+}
+
+/// [`rename`] on one disk.
+fn rename_here(from: &Path, to: &Path) -> std::io::Result<()> {
     let start = std::time::Instant::now();
     loop {
         match std::fs::rename(from, to) {
@@ -883,23 +1552,66 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Moves a file, folder or link to where nothing is. To another disk a rename is refused: then a copy, checked, and the
-/// original removed. `Err((_, false))`: `from` is whole and `to` holds nothing; `Err((_, true))`: `to` holds the whole
+/// original removed, each under the name [`partial`] while it is not whole: after a power cut, what has its own name is
+/// all there. `Err((_, false))`: `from` is whole and `to` holds nothing; `Err((_, true))`: `to` holds the whole
 /// copy, but `from` could not be removed whole.
 fn move_entry(from: &Path, to: &Path) -> std::result::Result<(), (Error, bool)> {
     match rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            if let Err(e) = copy_entry(from, to) {
-                let _ = remove_entry(to);
+            let part = partial(to);
+            let copied = remove_entry(&part).map_err(crate::util::io_at(&part, "removing")).and_then(|()| copy_entry(from, &part));
+            #[cfg(test)]
+            restore_tests::step();
+            if let Err(e) = copied.and_then(|()| rename_here(&part, to).map_err(crate::util::io_at(to, "renaming to"))) {
+                let _ = remove_entry(&part);
                 return Err((e, false));
             }
             if let Some(folder) = to.parent() {
                 let _ = crate::durable::flush_dir(folder);
             }
-            remove_entry(from).map_err(|e| (crate::util::io_at(from, "removing")(e), true))
+            #[cfg(test)]
+            restore_tests::step();
+            remove_whole(from).map_err(|e| (crate::util::io_at(from, "removing")(e), true))
         }
         Err(e) => Err((crate::util::io_at(from, "moving")(e), false)),
     }
+}
+
+/// The end of the names of [`partial`].
+const PARTIAL: &str = ".kiln-partial";
+
+/// The name of `p` while it is being copied or removed.
+fn partial(p: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(p.file_name().unwrap_or_default());
+    name.push(PARTIAL);
+    p.with_file_name(name)
+}
+
+/// Removes a file, folder or link, renamed first so that no part of it is ever left under its name by a power cut. What
+/// cannot be removed gets its name back.
+fn remove_whole(p: &Path) -> std::io::Result<()> {
+    let part = partial(p);
+    rename_here(p, &part)?;
+    #[cfg(test)]
+    restore_tests::step();
+    remove_entry(&part).inspect_err(|_| {
+        let _ = rename_here(&part, p);
+    })
+}
+
+/// Puts an unpacked backup on the disk itself: only then does what it replaces move.
+fn flush_all(dir: &Path) -> Result<()> {
+    for p in entries(dir)?.into_iter().map(|e| e.path()) {
+        if real_dir(&p) {
+            flush_all(&p)?;
+        // Windows flushes through a writable handle only
+        } else if real_file(&p) && !(cfg!(windows) && p.metadata().is_ok_and(|m| m.permissions().readonly())) {
+            crate::durable::flush_file(&p)?;
+        }
+    }
+    crate::durable::flush_dir(dir)
 }
 
 /// Copies a file, folder or link (the link itself, never what it leads to) to `to`, every file read back and flushed.
@@ -918,6 +1630,8 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
         } else {
             std::os::windows::fs::symlink_file(&target, to).map_err(crate::util::io_at(to, "linking"))?;
         }
+    } else if crate::util::is_link_path(from, &meta) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is an unsupported link or reparse point", from.display())));
     } else if meta.is_dir() {
         std::fs::create_dir_all(to).map_err(crate::util::io_at(to, "creating"))?;
         for e in entries(from)? {
@@ -940,6 +1654,10 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
         std::fs::copy(from, to).map_err(crate::util::io_at(to, "copying to"))?;
         if crate::hash::sha256_file(from)? != crate::hash::sha256_file(to)? {
             return Err(Error::new(ErrorCode::HashMismatch, format!("{} differs from its copy", from.display())));
+        }
+        // a copy is as old as the file: older markers without content hashes still see its original timestamp
+        if let Ok(time) = meta.modified() {
+            let _ = std::fs::File::options().write(true).open(to).and_then(|f| f.set_modified(time));
         }
         // Windows flushes through a writable handle only
         if !(cfg!(windows) && meta.permissions().readonly()) {

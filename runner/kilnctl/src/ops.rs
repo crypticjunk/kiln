@@ -535,14 +535,41 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// generations, so the sidecars read after the world file always contain the generation of the world file in the
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
+    // one with another prefix too (a host's panel started it): a restore is never taken back under a running server
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
+    let running = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
+    if running.is_none() {
+        match kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped) {
+            Ok(Some(line)) => println!("note: {line}"),
+            Ok(None) => {}
+            Err(e) if e.code == kiln_manage::ErrorCode::Conflict && stopped().is_err() => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     let save = save_dir(inst);
     if !save.is_dir() {
         bail!("no savegame folder yet ({})", save.display());
     }
-    if let Some(p) = procs::find_server(&inst.prefix) {
+    let running_now = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
+    if let Some(p) = running_now {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
+    // no restore or reset moves the world while it is read; a running server takes only the shared world read lock so a
+    // crashed server can start again immediately (`before_start` only takes `server_lock`)
+    let _server_lock = match running_now {
+        Some(_) => None,
+        None => Some(kiln_manage::saves::server_lock(&inst.backup_dir, &inst.name)?),
+    };
+    let _world_lock = kiln_manage::saves::server_world_read_lock(&inst.backup_dir, &inst.name)?;
     let stamp = util::stamp(SystemTime::now());
     let mut file = inst.backup_dir.join(format!("{}-savegame-{stamp}.tar.gz", inst.name));
     let mut n = 1;
@@ -553,49 +580,19 @@ pub fn backup(inst: &Instance) -> Result<PathBuf> {
     let with_data = kiln::kiln_dir(inst).join(KILN_DATA).is_dir();
     let args = backup_args(&file, &save, &inst.dir, with_data)?;
     for attempt in 1..=3 {
-        let before_tr = if with_data {
-            match kiln_manage::saves::snapshot_transient_files(&inst.dir) {
-                Ok(s) => Some(s),
-                Err(e) if e.code == kiln_manage::ErrorCode::HashMismatch && attempt < 3 => {
-                    println!("transient journal files changed during the backup; retrying");
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        } else {
-            None
-        };
+        let journal = kiln_manage::saves::transient_state(&inst.dir);
         let st = Command::new("tar").args(&args).status().context("running tar")?;
         match st.code() {
             Some(0) => {
-                if let Some(b_snap) = before_tr {
-                    match kiln_manage::saves::snapshot_transient_files(&inst.dir) {
-                        Ok(a_snap) if a_snap == b_snap => {}
-                        Ok(_) => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                println!("transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            bail!("transient journal files kept changing while creating the backup; try again when the server is idle or stopped");
-                        }
-                        Err(e) if e.code == kiln_manage::ErrorCode::HashMismatch => {
-                            let _ = std::fs::remove_file(&file);
-                            if attempt < 3 {
-                                println!("transient journal files changed during the backup; retrying");
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue;
-                            }
-                            bail!("transient journal files kept changing while creating the backup; try again when the server is idle or stopped");
-                        }
-                        Err(e) => {
-                            let _ = std::fs::remove_file(&file);
-                            return Err(e.into());
-                        }
+                if with_data && (journal.is_none() || kiln_manage::saves::transient_state(&inst.dir) != journal) {
+                    if attempt < 3 {
+                        println!("Kiln's journal of temporary blocks was rewritten during the backup; retrying");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue;
                     }
+                    println!("note: {}", kiln_manage::saves::TRANSIENT_KEPT_CHANGING);
                 }
+                kiln_manage::saves::flush_backup(&file)?;
                 let len = file.metadata().map(|m| m.len()).unwrap_or(0);
                 let what = if with_data { "savegame + kiln/data" } else { "savegame" };
                 println!("backup {} ({}, {what})", file.display(), human_size(len));
@@ -692,6 +689,23 @@ pub fn update(inst: &Instance, a: UpdateArgs) -> Result<()> {
         stop(inst, None)?;
     }
     println!("== backup");
+    // A restore cut short right after moving savegame aside leaves save_dir missing: settle it first so the update
+    // backs up the real world rather than skipping the backup.
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
+    if stopped().is_ok() {
+        let _held = crate::lock::hold()?;
+        if let Some(line) = kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped)? {
+            println!("note: {line}");
+        }
+    }
     // the one step of an update that may use the launcher's data root (a backup_dir inside it): the lock for that step
     let backup = if save_dir(inst).is_dir() { Some({ let _held = crate::lock::hold()?; backup(inst)? }) } else {
         println!("no savegame yet; nothing to back up");
@@ -962,6 +976,47 @@ pub fn list() -> Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A host's panel starts the server's exe itself, with a prefix of its own, after a launcher's restore was cut short:
+    /// `kilnctl backup` (a cron job) must not exchange the save folder under it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_backup_takes_no_cut_restore_back_under_a_running_server() {
+        let root = std::env::temp_dir().join(format!("kilnctl-backup-running-{}", std::process::id()));
+        let (server, aside) = (root.join("server"), root.join("backups/before-restore-20261224T000000Z"));
+        let _ = std::fs::remove_dir_all(&root);
+        for (dir, world) in [(&server, "the running server's"), (&aside, "from before the restore")] {
+            std::fs::create_dir_all(dir.join("savegame")).unwrap();
+            std::fs::write(dir.join("savegame/3ad85aea"), world).unwrap();
+        }
+        let (staged_sha, staged_size) = kiln_manage::hash::sha256_file(&server.join("savegame/3ad85aea")).unwrap();
+        let (before_sha, before_size) = kiln_manage::hash::sha256_file(&aside.join("savegame/3ad85aea")).unwrap();
+        let marker = serde_json::json!({
+            "backup": "b.tar.gz", "save": "savegame", "aside": aside,
+            "began": kiln_manage::util::now_unix(),
+            "known_save_files": [
+                {"rel": "3ad85aea", "size": before_size, "sha256": before_sha, "origin": "before"},
+                {"rel": "3ad85aea", "size": staged_size, "sha256": staged_sha, "origin": "staged"},
+            ],
+            "paths": [{"at": "savegame", "was": true}],
+        });
+        std::fs::write(server.join(".kiln-restore.json"), marker.to_string()).unwrap();
+        let inst = config::parse("backup-running", &root.join("instance.toml"), &format!("dir = {:?}\nbackup_dir = {:?}\nwine = \"system\"\n",
+            server.to_str().unwrap(), root.join("backups").to_str().unwrap()), &root).unwrap();
+        // ends when its input closes
+        let mut running = Command::new("sh").arg0("enshrouded_server.exe").args(["-c", "read x"]).current_dir(&server)
+            .stdin(std::process::Stdio::piped()).spawn().unwrap();
+        let world = || std::fs::read_to_string(server.join("savegame/3ad85aea")).unwrap();
+        let made = backup(&inst);
+        let while_running = world();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        made.unwrap();
+        assert_eq!(while_running, "the running server's");
+        backup(&inst).unwrap();
+        assert_eq!(world(), "from before the restore");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn sample_bundle_deploy_preserves_opt_outs_when_new_defaults_require_them() {

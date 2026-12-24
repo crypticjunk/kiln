@@ -169,8 +169,15 @@ pub async fn saves_archive_delete(game_id: String, archive_id: String) -> Result
 pub async fn saves_profile_status(game_id: String) -> Result<ProfileSavesStatus, Error> {
     blocking(move || {
         let st = profile_saves::status(&dirs()?, &crate::state::game(&game_id)?)?;
+        // the page asks again and again, and the launcher's start logged what it recovered
+        static LOGGED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
         if let Some(note) = &st.recovery_note {
-            crate::commands::app::launcher_log("saves", note);
+            if let Ok(mut logged) = LOGGED.lock() {
+                if logged.as_deref() != Some(note.as_str()) {
+                    crate::commands::app::launcher_log("saves", note);
+                    *logged = Some(note.clone());
+                }
+            }
         }
         Ok(st)
     })

@@ -215,7 +215,11 @@ mod tests {
         let notes = refresh_notes(&dirs, &g);
         assert!(profile::read_game_profile(&game).unwrap().unwrap().generation > generation);
         assert!(notes.iter().any(|n| n.contains("written again")), "a real write is reported: {notes:?}");
-        assert!(notes.iter().any(|n| n.contains("kept ") && n.contains("may still run")), "retained copy still reported: {notes:?}");
+        // the mod left the profile: its copy goes, and what the player changed in it is kept aside and named
+        assert!(notes.iter().any(|n| n.contains("Your version is kept in kiln/kept-mod-files/set/flymode")), "{notes:?}");
+        assert!(!notes.iter().any(|n| n.contains("may still run")), "nothing is left that runs: {notes:?}");
+        assert!(!dst.join("init.lua").exists(), "{notes:?}");
+        assert_eq!(std::fs::read(game.join("kiln/kept-mod-files/set/flymode/init.lua.kept-1")).unwrap(), b"player edit");
     }
 }
 

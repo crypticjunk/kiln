@@ -866,14 +866,7 @@ pub fn refuse_symlink_path(root: &Path, path: &Path) -> Result<()> {
         if index + 1 < first_checked { continue; }
         match std::fs::symlink_metadata(&prefix) {
             Ok(meta) => {
-                #[cfg(windows)]
-                let reparse = {
-                    use std::os::windows::fs::MetadataExt;
-                    meta.file_attributes() & 0x400 != 0
-                };
-                #[cfg(not(windows))]
-                let reparse = false;
-                if meta.file_type().is_symlink() || reparse {
+                if crate::util::is_link_path(&prefix, &meta) {
                     return Err(Error::new(ErrorCode::Refused, format!("{}: symlinks are not allowed", prefix.display())));
                 }
             }
