@@ -47,6 +47,7 @@
 #include "shadow.h"
 #include "canvas.h"
 #include "client_view.h"
+#include "file_conditions.h"
 #include "page_overflow.h"
 #include "purchase_burst.h"
 #include "look.h"
@@ -496,8 +497,9 @@ void push_colors_locked(const Built& b) {
 // `boot`: a boot generation's prepare. A required participant (kiln_boot_collector.hpp, entry_error) is refused for a file that
 // cannot be read or is not JSON and for a node that is refused; another mod's are logged and skipped as they always were.
 void load_file(KilnOwner owner, const std::string& owner_id, const fs::path& file, const fs::path& base,
-               const kiln::boot::Input* boot = nullptr) {
+               const std::vector<conditions::ModRecord>& known_mods, const kiln::boot::Input* boot = nullptr) {
     const std::string key = "skills/" + narrow(file.filename().wstring());
+    const std::string mod_label = owner_id.empty() ? narrow(base.filename().wstring()) : owner_id;
     const auto strict = [&](const std::string& why) { kiln::boot::entry_error(boot, owner_id, "skills", key, "kiln.skills: " + key + ": " + why); };
     std::ifstream f(file, std::ios::binary);
     if (!f) {
@@ -513,6 +515,17 @@ void load_file(KilnOwner owner, const std::string& owner_id, const fs::path& fil
         strict("not a JSON object");
         return;
     }
+    // kiln#389: per-file "when" / "unless" conditions evaluated against every mod Kiln knows for this process.
+    const conditions::Result cond = conditions::evaluate(j, known_mods, g_api->side() == KILN_SIDE_SERVER);
+    if (!cond.valid) {
+        SW("mod %s: skipped %s (invalid condition: %s)", mod_label.c_str(), key.c_str(), cond.summary.c_str());
+        strict("invalid condition: " + cond.summary);
+        return;
+    }
+    if (!cond.matched) {
+        SI("mod %s: skipped %s (%s)", mod_label.c_str(), key.c_str(), cond.summary.c_str());
+        return;
+    }
     if (!j.contains("gameTree")) return;  // Kiln trees only (Kiln.Skills reads those)
     const json& gt = j["gameTree"];
     const json nodes = gt.is_object() && gt.contains("nodes") ? gt["nodes"] : gt.is_array() ? gt : json::array();
@@ -526,24 +539,25 @@ void load_file(KilnOwner owner, const std::string& owner_id, const fs::path& fil
     std::lock_guard lock(g_mu);
     json report = json::array();
     const int n = load_nodes(owner, owner_id, src, nodes, base, boot ? &report : nullptr);
-    SI("%s: %d game-tree node(s) defined (mod %s)", src.c_str(), n, owner_id.c_str());
+    int ne = 0;
     if (!edits.empty()) {
         json erep = json::array();
-        const int ne = load_edits(owner, owner_id, src, edits, base, &erep);
-        SI("%s: %d edit(s) of game nodes (mod %s)", src.c_str(), ne, owner_id.c_str());
+        ne = load_edits(owner, owner_id, src, edits, base, &erep);
         for (size_t i = 0; i < erep.size(); ++i)
             if (erep[i].value("state", std::string()) == "error")
                 strict("gameTree.edits[" + std::to_string(i) + "]: " + erep[i].value("error", std::string("refused")));
     }
+    int nl = 0;
     if (!labels.empty()) {  // kiln#283
         json lrep = json::array();
-        const int nl = load_labels(owner, owner_id, src, false, labels, &lrep);
-        SI("%s: %d label(s) of the SKILLS page (mod %s)", src.c_str(), nl, owner_id.c_str());
+        nl = load_labels(owner, owner_id, src, false, labels, &lrep);
         for (size_t i = 0; i < lrep.size(); ++i)
             if (lrep[i].value("state", std::string()) == "error")
                 strict("gameTree.labels[" + std::to_string(i) + "]: " + lrep[i].value("error", std::string("refused")));
         push_labels_locked();
     }
+    SI("mod %s: using %s (%d node(s), %d edit(s), %d label(s)%s)", mod_label.c_str(), key.c_str(), n, ne, nl,
+       cond.had_conditions ? ("; conditions met: " + cond.summary).c_str() : "");
     for (size_t i = 0; i < report.size(); ++i)
         if (report[i].value("state", std::string()) == "error")
             strict("gameTree.nodes[" + std::to_string(i) + "]" + (report[i].contains("guid") && report[i]["guid"].is_string() ? " (" + report[i]["guid"].get<std::string>() + ")" : std::string()) +
@@ -554,6 +568,12 @@ void load_file(KilnOwner owner, const std::string& owner_id, const fs::path& fil
 // then the code definitions cached by earlier runs; a node an earlier source defined stays the earlier source's. `boot`: the generation's
 // prepare input (a mod it excludes is left out whole); `made`: every owner created here.
 void load_boot_definitions(const kiln::boot::Input* boot = nullptr, std::vector<KilnOwner>* made = nullptr) {
+    const KilnProfileApi* prof = static_cast<const KilnProfileApi*>(g_api->service(KilnStr{"kiln.profile", 12}, 1));
+    std::vector<conditions::ModRecord> known_mods;
+    if (prof && prof->header.size >= sizeof(KilnProfileApi) && prof->known_mods) {
+        const KilnStr km = prof->known_mods();
+        if (km.ptr && km.len) known_mods = conditions::parse_known_mods(std::string_view(km.ptr, km.len));
+    }
     std::set<std::string> mod_ids;
     auto one = [&](const std::string& dir) {
         const fs::path d = widen(dir);
@@ -575,15 +595,14 @@ void load_boot_definitions(const kiln::boot::Input* boot = nullptr, std::vector<
         KilnOwner o = g_api->owner_create(kstr("skills:" + (id.empty() ? dir : id)));
         if (made) made->push_back(o);
         g_mod_owner[id.empty() ? dir : id] = o;
-        for (auto& f : files) load_file(o, id, f, d, boot);
+        for (auto& f : files) load_file(o, id, f, d, known_mods, boot);
     };
     std::vector<std::string> content_dirs;
     if (kiln::mod_files::read_strings(g_api, content_dirs)) {
         for (const auto& dir : content_dirs) one(dir);
     } else {
-        const KilnProfileApi* prof = static_cast<const KilnProfileApi*>(g_api->service(KilnStr{"kiln.profile", 12}, 1));
         bool scan_dropins = true;
-        if (prof && prof->header.size >= sizeof(KilnProfileApi)) {
+        if (prof && prof->header.size >= KILN_PROFILE_API_V1_SIZE) {
             const uint32_t n = prof->count(KILN_PROFILE_KIND_KILN);
             for (uint32_t i = 0; i < n; ++i) {
                 KilnProfileMod m{sizeof m};
