@@ -597,6 +597,13 @@ Until 0.2.0-dev.33.31 a change to such a creature's model did nothing.
 - **Model colours** (`native/services/ui/model_colors.cpp`, `g_stages`) had their only stage there, so nothing showed on
   the 757. Now also after `move_model` (priority 1) and before `pose_model_2` (priority -1): after the swap above in the
   same step, whichever of the two registered first.
+  - Both programs have flags `0x601` (pinned to the world's thread) and interval 1, and their loops (rva `0x315500`,
+    `0x317a30`) have no change test: a body that stands still, or is never seen, is met in every step all the same.
+  - The upload pass (rva `0x1175c0`) goes over the marked instances and knows no camera: it packs a body out of view too.
+    It leaves one marked for a later frame while its model loads, while its cloth isn't made, and while a posed one has no
+    joints yet. The record is built anew from the instance each time, so a colour is multiplied in once per packing.
+  - By the templates: loot and storage chests, doors, Flame Altars and production machines are met; 4,991 of the 9,751
+    with a model (plain props, `Craftingstation_Workbench`) by none of the three.
 - **Outlines** (`outline.cpp`, `stage`) work on any body (the handle is read from `ModelComponent` through the ECS), but
   took the `RenderScene` only from a `dynamic_render_model` slice: none in a client world where no body has one of the
   five. The other two programs give it now, in a step the first didn't run in.
