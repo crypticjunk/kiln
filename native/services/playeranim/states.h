@@ -29,7 +29,8 @@ constexpr double kBlendMax = 5.0;      // known to work; longer blends warn, nev
 constexpr double kSmoothing = 0.2;     // playerstates.SMOOTHING, BLEND_DEPTH, POSE_NUMBERS
 constexpr int kBlendDepth = 4;         // known to work (the game's own graphs go 3 deep); deeper warns, up to kBlendDepthMost
 // A blend N deep stacks N + 1 poses in the 131,072 bytes a creature gets for them, and the game writes on past the end without a check. The
-// player's graph is one for every mod and runs on the server too; it has room for 13 more poses under a state of SM_Main.
+// player's graph is one for every mod and runs on the server too: of its 26 poses a blend 8 deep takes up to 19 in SM_Main and 23 in the
+// deepest machine, two nested machines above it counted (playerstates.BLEND_DEPTH_MOST has the sum).
 constexpr int kBlendDepthMost = 8;
 constexpr size_t kPoseNumbers = 2;
 // How deep the reader nests JSON (objects and arrays) before it refuses "too deeply nested": its parser recurses once per level,

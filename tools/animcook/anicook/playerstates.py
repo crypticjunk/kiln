@@ -46,8 +46,10 @@ BLEND_MAX = 5.0  # seconds known to work; longer blends warn, never refuse
 SMOOTHING = 0.2  # a blend's default, as a creature's graph has it
 BLEND_DEPTH = 4  # known-to-work nesting (the game's own graphs go three deep); deeper warns
 # Deeper is refused. All mods share the player's graph, and the game stacks its poses in 131,072 bytes without looking at the end (posestack.py):
-# 26 poses for the player's 102 joints. Counted on the game's graph (12-23), a pose in SM_Main has room for 13 of them even if each node nobody
-# has read costs two more. A blend N deep takes N + 1, a nested machine two at most.
+# 26 poses for the player's 102 joints. Counted on the game's graph (12-24, saved poses where they are first used), 4 lie there when SM_Main is
+# worked out and 8 at the deepest machine (SM_Attack_Staff_FullBody). A machine keeps one while a state of it is worked out, two when one of its
+# changes takes no time: the machine itself and the nested ones, two at most (playergraph rule 8), 6 together. A blend N deep takes N + 1. At 8
+# deep that is 19 in SM_Main and 23 at the deepest, and one more where the neighbour's pose lays the clip over another.
 BLEND_DEPTH_MOST = 8
 GAME_FLOATS = dict(ENGINE_FLOATS, groundSpeed=0x251EA4F4)  # the game's numbers by name, as Kiln.PlayerAnim's GraphInputId has them
 POSE_NUMBERS = 2  # numbers of its own a pose reads: the places of the game's that the player's graph never reads (playergraph.SPARE_FLOATS)
