@@ -490,7 +490,20 @@ bool NearMemory::new_arena(uintptr_t target, uintptr_t need, uintptr_t window, b
     return false;
 }
 
-uintptr_t NearMemory::alloc(uintptr_t target, size_t n) {
+uintptr_t NearMemory::alloc(uintptr_t target, size_t n) { return alloc_within(target, cfg_.reach, n, false); }
+
+// A block within (reach - half the span) of the middle of lo..hi is within reach of both ends.
+uintptr_t NearMemory::alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    lo = std::min(lo, target), hi = std::max(hi, target);
+    const uintptr_t span = hi - lo, half = span - span / 2;
+    if (span && half < cfg_.reach)
+        if (const uintptr_t p = alloc_within(lo + span / 2, cfg_.reach - half, n, true)) return p;
+    return alloc(target, n);
+}
+
+// `first_try`: alloc(target) follows when this finds nothing, so it says nothing then, and its scan is a short one in whole
+// steps of 64 MB: requests whose spans differ a little share one refusal (new_arena) instead of a scan each.
+uintptr_t NearMemory::alloc_within(uintptr_t target, uintptr_t reach, size_t n, bool first_try) {
     n = (n + 15) & ~size_t(15);
     // Free address space near a resource can be scarce: under Wine the low 4 GB are nearly full. So a target uses the nearest chunk with room, or, when that is far off, a new
     // chunk nearer than it: what a far target leaves free stays for those that can reach nothing else.
@@ -500,13 +513,14 @@ uintptr_t NearMemory::alloc(uintptr_t target, size_t n) {
         if (c.used + n > c.size) continue;
         const uintptr_t from = c.base + c.used;
         const uintptr_t d = std::max(dist(from, target), dist(from + n, target));
-        if (d < cfg_.reach && (!nearest || d < nearest_d)) {
+        if (d < reach && (!nearest || d < nearest_d)) {
             nearest = &c;
             nearest_d = d;
         }
     }
-    if (nearest && nearest_d < cfg_.near_reach) return take(*nearest, n);
-    const uintptr_t window = nearest ? cfg_.near_reach : cfg_.reach;
+    const uintptr_t close = std::min(cfg_.near_reach, reach);
+    if (nearest && nearest_d < close) return take(*nearest, n);
+    const uintptr_t window = nearest ? close : reach;
     const uintptr_t need = align_up(n, lim_.granularity);
     uintptr_t base = 0, size = 0;
     bool commit_failed = false;
@@ -514,7 +528,8 @@ uintptr_t NearMemory::alloc(uintptr_t target, size_t n) {
     bool scanned = false;
     if (!found && !commit_failed) {
         scanned = true;
-        if (new_arena(target, need, window, nearest != nullptr)) {
+        const uintptr_t look = first_try ? align_down(window, uintptr_t{1} << 26) : window;
+        if (look && new_arena(target, need, look, first_try || nearest != nullptr)) {
             found = from_arena(target, n, window, false, &base, &size, &commit_failed);
             if (!found && !commit_failed) found = from_arena(target, n, window, true, &base, &size, &commit_failed);
         }
@@ -527,11 +542,12 @@ uintptr_t NearMemory::alloc(uintptr_t target, size_t n) {
     if (nearest) return take(*nearest, n);
     // Last resort: nothing unreserved, no free hole in the window, and no farther chunk could serve. Take from an
     // arena's kept large-block room rather than fail a small request.
-    if (!commit_failed && from_arena(target, n, cfg_.reach, true, &base, &size, &commit_failed)) {
+    if (!commit_failed && from_arena(target, n, reach, true, &base, &size, &commit_failed)) {
         chunks_.push_back(Chunk{base, n, size});
         note(0, "near memory: chunk " + num(chunks_.size()) + " at " + hex(base) + ", " + num(size / 1024) + " KB, for target " + hex(target));
         return base;
     }
+    if (first_try) return 0;
     // Nothing: say what was seen, once for a neighbourhood (the caller's own line names each definition that goes without).
     if (!scanned) note(1, failure_text(target, n, window, nullptr, commit_failed));
     else if (!scan_reported_) {

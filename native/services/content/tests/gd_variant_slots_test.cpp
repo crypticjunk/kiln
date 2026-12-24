@@ -44,6 +44,7 @@ void* near_alloc(uintptr_t, size_t n) {
     near_next += n;
     return std::memset(p, 0, n);
 }
+void* near_alloc_between(uintptr_t target, uintptr_t, uintptr_t, size_t n) { return near_alloc(target, n); }
 bool store_put(KilnOwner, uint64_t, uint32_t, uint32_t, int32_t, int32_t, uintptr_t addr, uint8_t n, const uint8_t* bytes, const std::string&) {
     if (!originals.count(addr)) std::memcpy(originals[addr].data(), reinterpret_cast<const void*>(addr), n);
     std::memcpy(reinterpret_cast<void*>(addr), bytes, n);

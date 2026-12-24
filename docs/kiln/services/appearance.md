@@ -78,6 +78,11 @@ What goes where (owner picks D1 and D2 of 2026-12-18):
   villager's lasts for the session. Changing preset at the barber or via `WithPreset` clears custom body parts in `Parts`;
   changing other fields at the barber keeps them.
 
+**An NPC's look goes on the living NPC, on the server (`Appearance.Set`), not into its template as well.** The server sends
+an entity as the difference from its template, and the client fills in the rest from its own copy of that template. With the
+same look in both places on the server, the difference is empty: nothing about the look is sent, and a player whose game
+doesn't have the template change yet sees its own template's look, and keeps it.
+
 `Barber.Wear` and `BodyParts.Wear` / `BodyParts.Clear` (Kiln.Blocks) go through `Appearance` too: a mod's hair, beard or
 body part block goes into the layer, and a game hairstyle or beard goes into the bytes. `CharacterCatalog.AllParts`,
 `CharacterCatalog.Parts(slot)` and `CharacterCatalog.FindPart(...)` list both the game's humanoid body parts

@@ -267,7 +267,14 @@ bool list_with(uintptr_t header, const std::vector<SharedConfig>& adds, const ui
         if (!it->second) return *why = "the configs are out of reach", false;  // refused once: not made again at every evaluation
         arr = it->second;
     } else {
-        auto* p = static_cast<uint8_t*>(near_alloc(header, els.size() * 12));
+        // Its header points at the list (for a buff record the header in Kiln's copy of the buffs too) and the list at every
+        // element, and the elements can lie in two places too far apart for one address to stand for them.
+        uintptr_t lo = header, hi = header;
+        const auto reach = [&](uintptr_t at) { lo = std::min(lo, at), hi = std::max(hi, at); };
+        if (g_buff_copy_of) reach(g_buff_copy_of(header));
+        for (const SharedConfig& x : els)
+            if (x.data) reach(x.data);
+        auto* p = static_cast<uint8_t*>(near_alloc_between(header, lo, hi, els.size() * 12));
         if (!p) return *why = "no memory near the configs", false;
         arr = reinterpret_cast<uintptr_t>(p);
         for (size_t i = 0; i < els.size(); ++i) {
@@ -506,7 +513,8 @@ bool rewrite_ui_values(KilnOwner owner, uint64_t seq, uint32_t section, const GE
     const uint32_t n = static_cast<uint32_t>(rows.size());
     UiList& list = g_ui_lists[{owner, header}];
     if (n > list.capacity) {
-        auto* mem = static_cast<uint8_t*>(near_alloc(header, static_cast<size_t>(n) * ui_t->size));
+        const uintptr_t copy = g_buff_copy_of ? g_buff_copy_of(header) : header;  // a buff's header is in Kiln's copy too
+        auto* mem = static_cast<uint8_t*>(near_alloc_between(header, copy, copy, static_cast<size_t>(n) * ui_t->size));
         if (!mem) {
             *err = "no memory near the entry";
             return false;

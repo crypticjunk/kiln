@@ -39,6 +39,7 @@ inline long long _InterlockedOr64(volatile long long* p, long long v) {
 }
 
 #include "../newcontent.cpp"
+#include "near_real.h"
 
 // ============================================================================================= the fake game =====
 namespace fake {
@@ -263,7 +264,9 @@ bool rd(uintptr_t p, void* out, size_t n) {
     std::memcpy(out, reinterpret_cast<const void*>(p), n);
     return true;
 }
+fake::RealNear* g_near_real = nullptr;  // set where a test is about where memory lands: the real allocator
 void* near_alloc(uintptr_t anchor, size_t n) {
+    if (g_near_real) return g_near_real->alloc(anchor, n);
     if (anchor == reinterpret_cast<uintptr_t>(&fake::menu.set.entries))
         return n <= sizeof fake::menu.copy ? fake::menu.copy : nullptr;
     auto& c = fake::craft;
@@ -275,6 +278,9 @@ void* near_alloc(uintptr_t anchor, size_t n) {
         return c.arena + at;
     }
     return std::calloc(1, n ? n : 1);
+}
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
 }
 size_t write_batch(std::vector<Write>& writes, uintptr_t*) {
     for (const Write& w : writes) std::memcpy(reinterpret_cast<void*>(w.addr), w.bytes, w.n);
@@ -1276,6 +1282,77 @@ void recipe_lists() {
           "the unmodified game: nor is a new workshop's list");
 }
 
+// Kiln's pieces can lie 3.5 GB apart (near_real.h: the real near allocator): the tabs' rows, their subcategory rows and the
+// recipe lists are placed where each reaches the others and the game's lists.
+void craft_tabs_far_apart() {
+    std::printf("== crafting menu: Kiln's pieces 3.5 GB apart\n");
+    fake::RealNear real;
+    const uintptr_t t = fake::kGameData, below = t - fake::kBelow;
+    // below the menu (the nearer piece): room for the two tab rows and nothing more; above it and further down: room
+    if (!real.map(t, 1 << 17) || !real.map_piece(t + fake::kAbove, 1 << 16) || !real.map(below, 1 << 16) ||
+        !real.map_piece(t - 0x78000000, 1 << 16))
+        return;
+    real.piece(below, 2 * 0x38);
+    auto& c = *new (reinterpret_cast<void*>(t)) fake::Craft{};
+    constexpr uint32_t kAlch = 0xc86873f9;
+    c.workshops.point_to(c.ws, 2);
+    c.trees.point_to(c.tree, 2);
+    c.tree[0].point_to(&c.tabs[0], 1);
+    c.tree[1].point_to(&c.tabs[1], 2);
+    c.tabs[0].sets.point_to(&c.sets[0], 1);
+    c.tabs[1].sets.point_to(&c.sets[1], 2);
+    c.tabs[2].sets.point_to(&c.sets[3], 1);
+    for (int i = 0; i < 4; ++i) c.sets[i].entries.point_to(&c.entries[i], 1);
+    const uintptr_t cfg = t;
+    uintptr_t app = reinterpret_cast<uintptr_t>(&cfg);
+    struct Restore {
+        uintptr_t was_ui_app = kc::N.ui_app;
+        bool was_menu = kc::N.menu;
+        ~Restore() {
+            kc::N.ui_app = was_ui_app, kc::N.menu = was_menu;
+            kc::g_cm_adds.clear(), kc::g_cm_trees.clear(), kc::g_cm_recipes.clear(), kc::g_cm_headers.clear(), kc::g_cm_groups.clear();
+        }
+    } restore;
+    kc::N.ui_app = reinterpret_cast<uintptr_t>(&app);
+    kc::N.menu = true;
+    kc::cm_layout();
+    const uint32_t recipe = 42;
+    KilnHandle h = 0;
+    kc::g_near_real = &real;
+    const bool added = kc::cm_set_add(7, kAlch, 0, KilnStr{"Far", 3}, &recipe, 1, &h) == KILN_OK;
+    kc::cm_sync(static_cast<int32_t>(kAlch));
+    kc::g_near_real = nullptr;
+    const auto groups = kc::blob_at(reinterpret_cast<uintptr_t>(&c.tree[1]));
+    const auto sets = kc::blob_at(groups.data + 0x30);
+    uint32_t got = 0, kept = 0;
+    if (sets.count == 3) {
+        const auto mine = kc::blob_at(sets.data + 2 * 0x28ull + 0x20), games = kc::blob_at(sets.data + 0x20);
+        if (mine.count == 1) std::memcpy(&got, reinterpret_cast<const void*>(mine.data), 4);
+        if (games.count == 1) std::memcpy(&kept, reinterpret_cast<const void*>(games.data), 4);
+    }
+    check(added && groups.data != reinterpret_cast<uintptr_t>(&c.tabs[1]) && got == recipe && kept == c.entries[1],
+          "a heading is shown with its recipe, the game's list beside it, though Kiln's pieces lie 3.5 GB apart");
+}
+
+// The stations' trees are built through OwnIo: their rows point at each other too.
+void own_trees_far_apart() {
+    std::printf("== stations' menus: Kiln's pieces 3.5 GB apart\n");
+    fake::RealNear real;
+    const uintptr_t t = fake::kGameData, below = t - fake::kBelow;
+    if (!real.map_piece(t + fake::kAbove, 1 << 16) || !real.map(below, 1 << 16) || !real.map_piece(t - 0x78000000, 1 << 16))
+        return;
+    real.piece(below, 2 * 0x38);
+    kc::g_own_near = {};
+    kc::OwnIo io;
+    kc::g_near_real = &real;
+    const void* rows = io.alloc(t, 2 * 0x38);  // t: the collection
+    const void* lists = io.alloc(t, 64);
+    kc::g_near_real = nullptr;
+    kc::g_own_near = {};
+    check(rows && lists && fake::rel32_holds(reinterpret_cast<uintptr_t>(rows), reinterpret_cast<uintptr_t>(lists)),
+          "a tree's rows reach each other");
+}
+
 }  // namespace
 
 int main() {
@@ -1287,6 +1364,8 @@ int main() {
     menu_order();
     craft_tabs();
     recipe_lists();
+    craft_tabs_far_apart();
+    own_trees_far_apart();
     std::printf(failures ? "menugroup-test: %d FAILED\n" : "menugroup-test: all passed\n", failures);
     return failures ? 1 : 0;
 }

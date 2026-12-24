@@ -284,6 +284,12 @@ void* near_alloc(uintptr_t target, size_t n) {
     return reinterpret_cast<void*>(near_memory().alloc(target, n));
 }
 
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    PhaseTimer pt(PH_NEAR_ALLOC);
+    std::lock_guard lock(g_alloc_mu);
+    return reinterpret_cast<void*>(near_memory().alloc_between(target, lo, hi, n));
+}
+
 void near_alloc_add(uintptr_t base, size_t size) {
     std::lock_guard lock(g_alloc_mu);
     near_memory().add(base, size);

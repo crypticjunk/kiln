@@ -1334,6 +1334,7 @@ void store_for_each(const std::function<void(uintptr_t, const Slot&)>&) {}
 void store_originals(uintptr_t, size_t, uint8_t*) {}
 void near_alloc_add(uintptr_t, size_t) {}
 void* near_alloc(uintptr_t, size_t) { return nullptr; }
+void* near_alloc_between(uintptr_t, uintptr_t, uintptr_t, size_t) { return nullptr; }
 Registry g_items_reg;
 Registry& reg(uint32_t) { return g_items_reg; }
 const Entry* Registry::lookup(const std::string&) const { return nullptr; }
