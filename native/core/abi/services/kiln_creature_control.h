@@ -366,10 +366,12 @@ typedef struct KilnFlightVelocity {
      * the step that carries it out has moved the body: the origin between its feet, with a pivot the pivot. In world
      * metres. Kiln works the velocity out in that step from where the body is then, (place - there) / the step's length
      * (at most 0.05 s), so nothing of an earlier order is counted twice. velocity_x, y and z must be 0 with it, and
-     * place finite, else KILN_ERR_INVALID_ARGUMENT. What is in the way stops the body as with any velocity. */
+     * place finite, else KILN_ERR_INVALID_ARGUMENT. What is in the way stops the body as with any velocity. Without a next
+     * order the flight mode goes on from the velocity the body had before that step, or that step's own if it was slower. */
     KilnVec3 place;
-    float max_mps;      /* with PLACE: the greatest speed, a farther place is flown towards at this speed; 0: none. Not
-                         * negative and not NaN, else KILN_ERR_INVALID_ARGUMENT */
+    float max_mps;      /* with PLACE: the greatest speed, a farther place is flown towards at this speed; 0: none, so a
+                         * place that is old by now is reached in one step however far it is. Not negative and not NaN,
+                         * else KILN_ERR_INVALID_ARGUMENT */
     uint32_t reserved2;
 } KilnFlightVelocity;
 
@@ -417,7 +419,8 @@ typedef struct KilnFlightReading {
      * by what Kiln gave it in this step, which is where an order given now starts from: the position in this step plus that
      * velocity (with the feet's way around a pivot) over ahead_seconds. ahead_seconds is this step's length, at most
      * 0.05, and 0 where the body is held, because the server doesn't move it, or the step's movement has run. Not counted:
-     * the ground, a wall or an action that moves the body by its clip. Set while Kiln moves the body in the air. */
+     * the ground, a wall or an action that moves the body by its clip. Set while Kiln moves the body in the air, not in the
+     * step in which a landing hands it back to the engine. */
     KilnVec3 ahead;
     float ahead_attitude[4];   /* x, y, z, w: the rotation this step gives the body: the order's attitude, else the one it
                                 * has now (the game's own turning towards look isn't counted); all zero: not read */

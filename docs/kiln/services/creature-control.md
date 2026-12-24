@@ -308,12 +308,27 @@ long the steps are.
 
 - The place is for the creature's feet, or for `Pivot` when the order has one, so a creature can roll over a spot.
   `MetresPerSecond` must be zero with a place.
-- `MaxMetresPerSecond` is the greatest speed on the way. Without it the creature is at the place after the one step,
-  however far that is: leave it out only for a place a step of yours away.
+- **Always give `MaxMetresPerSecond`,** the greatest speed on the way. Without it the creature is at the place after the one
+  step, however far that is: a place 50 m away is 3,000 m/s. Your place can be old without your doing, after a pause of the
+  server or while the creature wasn't loaded, and a flight that ends in that very step (the creature dies, its lease ends,
+  a landing with `LandingStyle.Drop`) leaves the body that speed.
 - Kiln flies straight at the place and stops there. Smoothing, braking and a curved way are yours: move the place.
-  What stands in the way stops the creature as with any velocity.
+  What stands in the way stops the creature as with any velocity, however fast it is.
 - An order with a place holds for one step, as every flight order does. `FlightReading.Place` and `MaxMetresPerSecond`
-  say what the newest order named, `CommandedVelocity` the velocity Kiln worked out from it.
+  say what the newest order named, `CommandedVelocity` the velocity Kiln worked out from it. Without a next order the
+  flight mode goes on from the velocity the creature had before that step, or from the step's own if that was slower: a
+  leap to a place isn't a speed it keeps.
+- An order given while the creature takes off waits, and is worked out in the first step in the air from where it is then.
+- At its place the creature is shown hovering, and it goes over to its flight clip once it moves at 0.2 m/s or more.
+
+**A place that moves,** next to a player or another creature. You read where the target was at the end of the last step, and
+your order acts in the next one, so a creature sent to that place is two steps behind: 27 cm at 8 m/s and 60 steps a second.
+Name where the target will be then: its position + its velocity × two steps. For a target that Kiln flies as well it is
+exact: its `PositionAhead` + the velocity you order it next × `SecondsAhead`.
+
+**Very slow velocities.** The game leaves a body where it is in a step that would move it by 0.5 mm or less on every axis.
+So a velocity under 3 cm/s at 60 steps a second (1 cm/s at 20) moves nothing, however long you order it. For a slow drift
+move a `Place`: what is missing adds up until the game takes it.
 
 **Where it will be.** For a flight model of your own, `FlightReading.PositionAhead` says where the creature's feet will be
 once this step has moved them (since 0.2.0-dev.33.31), `AttitudeAhead` which rotation it gets and `SecondsAhead` how many
@@ -321,7 +336,8 @@ seconds were counted. Start from those, not from the position now: an order you 
 what Kiln knows, the last order and this step's length (the next step's may differ). The ground, a wall and a clip that
 moves the body by its root aren't counted, nor the game's own turning towards `look`. `SecondsAhead` is 0 where the server
 doesn't move the body, or has moved it already in this step: the creature will be where it is. They are null where Kiln
-isn't steering the creature in the air: on the ground, in the engine's take-off and in a fall.
+isn't steering the creature in the air: on the ground, in the engine's take-off, in a fall and once a landing hands the
+body back to the game.
 
 `ReadFlight(authority)` answers with everything about the flight and costs no query, because Kiln refreshes the readings
 itself: the phase, the measured and the commanded velocity, the height over the ground and what is below (`Unknown`,
