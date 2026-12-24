@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "check.h"
+#include "services/kiln_markers.h"
 #include "sha256.h"
 #include "wire.h"
 #include "wire_v1_fixture.h"
