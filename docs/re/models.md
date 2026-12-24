@@ -368,7 +368,17 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        past 34 takes all of its mod states into nested machines of up to 34, each behind a new state entered on an
        `IdParameterEqualsConstantList` of its states' ids; nested states keep no local transitions (they don't cross machines).
        An overlay machine does not nest (a nested state could not go back to the machine's rest state): room for 21, 30, 30,
-       28, 29 states across all mods.
+       28, 29 states across all mods. When a machine's free ways are fewer than its nested machines, a second level of
+       outer machines takes them (33.31), 34 nested machines behind each way.
+     - **Machines in machines, and what a graph holds** **[dis] [data]** (client Steam build 27410447, server 27410843,
+       game build 1326332; client RVAs): the game evaluates machines inside machines to any depth, by plain recursion (node
+       visitor `0x92d910`, machine update `0x934710`). 119 of the game's 282 graphs have a machine inside a machine, and the
+       player graph goes five deep (`SM_Main` > `SM_GroundedLocomotion` > `SM_Ranged_FullBody` > `SM_Attack_Ranged_FullBody` >
+       `SM_Attack_Staff_FullBody`). A transition resets its target's subtree (`0x941260`), and a machine just reset takes its
+       first true transition without a blend, so a state two levels down plays in the frame its id is set. The graph's limits:
+       a node's index is 16 bits (`0x922170`), and the pose stack is sized from an 8-bit count of the `StateMachine`,
+       `SaveCachedPose` and direct-blending `BlendSpace_1D` nodes (`0x94c5f6`; server `0x785e76`), 64 blocks at most: at 256
+       the count wraps and the stack is too small. The player graph has 81.
      - **Proof** **[rt]** (lab server svn 1287369, a `1_Player` with no client, the hand slot from the server every 2 steps):
        a state like `Attack_Sword_Shield_02` with the hammer's `Attack_Heavy_01` clip: control (the game's graph) moves the hand
        at most 0.22 m, 0.569 m on average from the reference; merged 1.20 m, 0.116 m from the game's own state with that clip
