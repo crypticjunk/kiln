@@ -2204,6 +2204,13 @@
       "program": "programma {0}",
       "ability": "abilità {0}",
       "code": "codice"
+    },
+    "pools": {
+      "header": "Riserve di punti",
+      "left": "{0} disponibili",
+      "over": "oltre",
+      "node_cost": "Punti {pool}: {cost}  ({available} disponibili)",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {

@@ -385,3 +385,22 @@ Kiln.NpcTopic.OpenScreen.init -> void
 Kiln.NpcTopic.OpenScreenTarget.get -> Kiln.EntityId
 Kiln.NpcTopic.OpenScreenTarget.init -> void
 static Kiln.Npcs.SpeechCapabilitiesOf(Kiln.EntityId entity) -> Kiln.EntitySpeechCapabilities
+Kiln.GameTreeBlock
+Kiln.GameTreeBlock.<Clone>$() -> Kiln.GameTreeBlock!
+Kiln.GameTreeBlock.Comment.get -> string?
+Kiln.GameTreeBlock.Comment.init -> void
+Kiln.GameTreeBlock.Edits.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.Nodes.JsonObject!>?
+Kiln.GameTreeBlock.Edits.init -> void
+Kiln.GameTreeBlock.Equals(Kiln.GameTreeBlock? other) -> bool
+Kiln.GameTreeBlock.GameTreeBlock() -> void
+Kiln.GameTreeBlock.Labels.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.Nodes.JsonObject!>?
+Kiln.GameTreeBlock.Labels.init -> void
+Kiln.GameTreeBlock.Nodes.get -> System.Collections.Generic.IReadOnlyList<System.Text.Json.Nodes.JsonObject!>?
+Kiln.GameTreeBlock.Nodes.init -> void
+override Kiln.GameTreeBlock.Equals(object? obj) -> bool
+override Kiln.GameTreeBlock.GetHashCode() -> int
+override Kiln.GameTreeBlock.ToString() -> string!
+static Kiln.GameTreeBlock.From(System.Collections.Generic.IEnumerable<Kiln.GameNodeDefinition!>? nodes = null, System.Collections.Generic.IEnumerable<Kiln.GameNodeEdit!>? edits = null, System.Collections.Generic.IEnumerable<Kiln.GameTreeLabelEdit!>? labels = null) -> Kiln.GameTreeBlock!
+static Kiln.GameTreeBlock.FromJson(string! json) -> Kiln.GameTreeBlock!
+static Kiln.GameTreeBlock.operator !=(Kiln.GameTreeBlock? left, Kiln.GameTreeBlock? right) -> bool
+static Kiln.GameTreeBlock.operator ==(Kiln.GameTreeBlock? left, Kiln.GameTreeBlock? right) -> bool

@@ -1954,6 +1954,13 @@
       "program": "プログラム {0}",
       "ability": "アビリティ {0}",
       "code": "コード"
+    },
+    "pools": {
+      "header": "ポイントプール",
+      "left": "残り {0}",
+      "over": "超過",
+      "node_cost": "{pool}ポイント: {cost}（残り {available}）",
+      "node_pool": "{pool}（{spent} / {total}）"
     }
   },
   "blocks": {

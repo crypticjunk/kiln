@@ -1975,6 +1975,13 @@
       "program": "programa {0}",
       "ability": "habilidade {0}",
       "code": "código"
+    },
+    "pools": {
+      "header": "Reservas de pontos",
+      "left": "{0} disponíveis",
+      "over": "excedido",
+      "node_cost": "Pontos de {pool}: {cost}  ({available} disponíveis)",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {
