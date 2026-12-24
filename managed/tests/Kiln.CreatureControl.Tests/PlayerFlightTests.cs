@@ -170,7 +170,7 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(136, sizeof(CreatureControlNative.FlightVelocityCommand));
         Assert.Equal(40, sizeof(CreatureControlNative.FlightLandingCommand));
         Assert.Equal(48, sizeof(CreatureControlNative.LandingCheckReply));
-        Assert.Equal(352, sizeof(CreatureControlNative.FlightReadingReply));
+        Assert.Equal(384, sizeof(CreatureControlNative.FlightReadingReply));
         Assert.Equal(152, sizeof(CreatureControlNative.LandingTable));
         Assert.Equal(200, sizeof(CreatureControlNative.PlayerFlightTable));
 
@@ -199,6 +199,7 @@ public sealed unsafe class PlayerFlightTests
             (nameof(CreatureControlNative.FlightReadingReply.Contact), 208), (nameof(CreatureControlNative.FlightReadingReply.Pivot), 288),
             (nameof(CreatureControlNative.FlightReadingReply.Ahead), 304), (nameof(CreatureControlNative.FlightReadingReply.AheadAttitude), 328),
             (nameof(CreatureControlNative.FlightReadingReply.AheadSeconds), 344),
+            (nameof(CreatureControlNative.FlightReadingReply.Place), 352), (nameof(CreatureControlNative.FlightReadingReply.MaxSpeed), 376),
         };
         foreach (var (field, at) in reading)
             Assert.Equal(at, (int)Marshal.OffsetOf<CreatureControlNative.FlightReadingReply>(field));
@@ -234,7 +235,7 @@ public sealed unsafe class PlayerFlightTests
             ["KilnFlightReading.landingbroken"] = "landing_broken",
             ["KilnFlightReading.aheadattitude"] = "ahead_attitude", ["KilnFlightReading.aheadseconds"] = "ahead_seconds",
             ["KilnFlightVelocity.velocity"] = "velocity_x", ["KilnFlightVelocity.look"] = "look_x",
-            ["KilnFlightVelocity.maxspeed"] = "max_mps",
+            ["KilnFlightVelocity.maxspeed"] = "max_mps", ["KilnFlightReading.maxspeed"] = "max_mps",
         };
 
         Compare<CreatureControlNative.FlightReadingReply>("KilnFlightReading");
@@ -547,6 +548,9 @@ public sealed unsafe class PlayerFlightTests
         next.Flags |= CreatureControlNative.ReadingHasAhead;
         next.Ahead = new() { X = 4.5, Y = 5, Z = 6 };
         next.AheadSeconds = 0.05f;
+        next.Flags |= CreatureControlNative.ReadingHasPlace;
+        next.Place = new() { X = 7, Y = 8.5, Z = 9 };
+        next.MaxSpeed = 6;
         (next.AheadAttitude[0], next.AheadAttitude[1], next.AheadAttitude[2], next.AheadAttitude[3]) = (ahead.X, ahead.Y, ahead.Z, ahead.W);
         _stub.NextReading = next;
         var read = kiln.Run(() => CreatureControl.ReadFlight(Authority));
@@ -574,6 +578,8 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(new WorldPosition(4.5, 5, 6), read.PositionAhead);
         Assert.Equal(ahead, read.AttitudeAhead);
         Assert.Equal(0.05f, read.SecondsAhead);
+        Assert.Equal(new WorldPosition(7, 8.5, 9), read.Place);
+        Assert.Equal(6f, read.MaxMetresPerSecond);
         // what was read goes back into an order as it is
         var order = new FlightVelocity(read.Velocity, default) { Attitude = read.Attitude };
         Assert.Equal(FlightResult.Accepted, kiln.Run(() => CreatureControl.DriveFlightVelocity(Authority, order)));
@@ -597,6 +603,7 @@ public sealed unsafe class PlayerFlightTests
         Assert.True(CreatureControl.InFlight(first));
         // without the flag there is no place ahead, whatever the bytes say
         Assert.Equal((null, null, 0f), (first.PositionAhead, first.AttitudeAhead, first.SecondsAhead));
+        Assert.Equal((null, null), (first.Place, first.MaxMetresPerSecond));
         Assert.Equal(0, garbage);
         Assert.Equal(default, failed);
     });

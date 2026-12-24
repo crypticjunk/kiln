@@ -2316,6 +2316,11 @@ KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightR
             std::memcpy(out->pivot, f->pivot, sizeof out->pivot);
             out->flags |= KILN_FLIGHT_READING_PIVOT;
         }
+        if (f->velocity_order && f->placed) {
+            out->place = f->place;
+            out->max_mps = f->place_mps;
+            out->flags |= KILN_FLIGHT_READING_PLACE;
+        }
         if (flying) {
             out->ground = f->ground;
             out->height = f->height;
@@ -2340,7 +2345,7 @@ KilnResult flight_read(KilnOwner owner, const KilnFlightAuthority* a, KilnFlight
                           : out->size >= offsetof(KilnFlightReading, ahead) ? uint32_t{offsetof(KilnFlightReading, ahead)}
                           : out->size >= offsetof(KilnFlightReading, pivot) ? uint32_t{offsetof(KilnFlightReading, pivot)}
                                                                             : uint32_t{offsetof(KilnFlightReading, body)};
-    if (size < sizeof whole) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_AHEAD};
+    if (size < sizeof whole) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_AHEAD | KILN_FLIGHT_READING_PLACE};
     if (size < offsetof(KilnFlightReading, ahead)) whole.flags &= ~uint32_t{KILN_FLIGHT_READING_PIVOT};
     if (size <= offsetof(KilnFlightReading, body))
         whole.flags &= ~uint32_t{KILN_FLIGHT_READING_BODY | KILN_FLIGHT_READING_CONTACT};

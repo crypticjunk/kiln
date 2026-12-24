@@ -79,6 +79,7 @@ pub const KILN_FLIGHT_READING_BODY: i32 = 4;
 pub const KILN_FLIGHT_READING_CONTACT: i32 = 8;
 pub const KILN_FLIGHT_READING_LOOK_ONLY: i32 = -2147483648;
 pub const KILN_FLIGHT_READING_PIVOT: i32 = 16;
+pub const KILN_FLIGHT_READING_PLACE: i32 = 64;
 pub const KILN_FLIGHT_READING_PROFILE: i32 = 2;
 pub const KILN_FLIGHT_READING_VELOCITY_ORDER: i32 = 1;
 pub const KILN_FLIGHT_TAKING_OFF: i32 = 1;
@@ -337,6 +338,9 @@ pub struct KilnFlightReading {
     pub ahead_attitude: [f32; 4],
     pub ahead_seconds: f32,
     pub reserved3: u32,
+    pub place: KilnVec3,
+    pub max_mps: f32,
+    pub reserved4: u32,
 }
 
 #[repr(C)]

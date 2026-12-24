@@ -376,6 +376,14 @@ public readonly record struct FlightReading
     /// where the server doesn't move the body, or has moved it already in this step: the creature will be where it is.
     /// Since 0.2.0-dev.33.31.</summary>
     public float SecondsAhead { get; init; }
+
+    /// <summary>The place the newest order names, or null: an order without one. <see cref="FlightVelocity.Place"/> as it was
+    /// given. Since 0.2.0-dev.33.31.</summary>
+    public WorldPosition? Place { get; init; }
+
+    /// <summary><see cref="FlightVelocity.MaxMetresPerSecond"/> of the newest order: null without a place, or without a
+    /// greatest speed. It is no limit of the flight's own. Since 0.2.0-dev.33.31.</summary>
+    public float? MaxMetresPerSecond { get; init; }
 }
 
 /// <summary>The flight of a creature went into another phase. Posted on the tick thread at the start of the step in which

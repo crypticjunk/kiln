@@ -5982,6 +5982,13 @@ void test_a_place_order_holds_a_body() {
     });
     std::printf("held body, by its place: %.3f mm off, %.3f mm a step\n", off * 1000, moved * 1000);
     CHECK(off < 0.001 && moved < 0.001 && far_ahead < 0.001);
+    // The order reads back as it was given.
+    auto said = t.h.read(t.a);
+    CHECK((said.flags & KILN_FLIGHT_READING_PLACE) && apart(said.place, place) == 0 && said.max_mps == 6);
+    KilnFlightReading older{};
+    std::memset(&older, 0x5a, sizeof older);
+    older.size = offsetof(KilnFlightReading, ahead), older.flags = 0;
+    CHECK(flight_read(kOwner, &t.a, &older) == KILN_OK && !(older.flags & KILN_FLIGHT_READING_PLACE) && older.reserved4 != 0);
     // The engine sees it stand: the rounding of the last way is no direction.
     CHECK(t.body->read_input_world_move().x == 0 && t.body->read_input_world_move().y == 0);
     // An order holds for one step: without a new one the body isn't pulled to the place.
@@ -5992,6 +5999,8 @@ void test_a_place_order_holds_a_body() {
     // A velocity order after it is a velocity again.
     for (int i = 0; i < 2; ++i) t.step(1, [&] { CHECK(t.h.fly(t.a, {2, 0, 0}) == KILN_FLIGHT_ACCEPTED); });
     CHECK(t.body->velocity.x == 2 && t.body->velocity.y == 0 && t.body->velocity.z == 0);
+    said = t.h.read(t.a);
+    CHECK(!(said.flags & KILN_FLIGHT_READING_PLACE) && said.place.x == 0 && said.max_mps == 0);
     // A farther place is flown towards at the greatest speed, straight at it.
     const KilnVec3 far{100, 30, 0};
     for (int i = 0; i < 2; ++i) t.step(1, [&] { CHECK(t.h.fly_to(t.a, far, 6) == KILN_FLIGHT_ACCEPTED); });

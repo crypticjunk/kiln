@@ -589,6 +589,7 @@ public static unsafe partial class CreatureControl
         var attitude = new Quaternion(r.Attitude[0], r.Attitude[1], r.Attitude[2], r.Attitude[3]);
         var ahead = (r.Flags & CreatureControlNative.ReadingHasAhead) != 0;
         var turned = new Quaternion(r.AheadAttitude[0], r.AheadAttitude[1], r.AheadAttitude[2], r.AheadAttitude[3]);
+        var placed = (r.Flags & CreatureControlNative.ReadingHasPlace) != 0;
         return new FlightReading
         {
             Attitude = read && UnitRotation(attitude) ? attitude : null,  // four zeros: the service couldn't read it
@@ -612,6 +613,8 @@ public static unsafe partial class CreatureControl
             PositionAhead = ahead ? new WorldPosition(r.Ahead.X, r.Ahead.Y, r.Ahead.Z) : null,
             AttitudeAhead = ahead && UnitRotation(turned) ? turned : null,
             SecondsAhead = ahead ? r.AheadSeconds : 0,
+            Place = placed ? new WorldPosition(r.Place.X, r.Place.Y, r.Place.Z) : null,
+            MaxMetresPerSecond = placed && r.MaxSpeed > 0 ? r.MaxSpeed : null,
         };
     }
 

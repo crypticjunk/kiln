@@ -312,7 +312,8 @@ long the steps are.
   however far that is: leave it out only for a place a step of yours away.
 - Kiln flies straight at the place and stops there. Smoothing, braking and a curved way are yours: move the place.
   What stands in the way stops the creature as with any velocity.
-- An order with a place holds for one step, as every flight order does. `CommandedVelocity` is the velocity Kiln worked out.
+- An order with a place holds for one step, as every flight order does. `FlightReading.Place` and `MaxMetresPerSecond`
+  say what the newest order named, `CommandedVelocity` the velocity Kiln worked out from it.
 
 **Where it will be.** For a flight model of your own, `FlightReading.PositionAhead` says where the creature's feet will be
 once this step has moved them (since 0.2.0-dev.33.31), `AttitudeAhead` which rotation it gets and `SecondsAhead` how many

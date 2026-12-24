@@ -285,6 +285,7 @@ enum {
     KILN_FLIGHT_READING_CONTACT = 1u << 3,        /* contact is set: it hit something since the take-off */
     KILN_FLIGHT_READING_PIVOT = 1u << 4,          /* pivot is set: the last order's attitude turns the body about it */
     KILN_FLIGHT_READING_AHEAD = 1u << 5,          /* ahead, ahead_attitude and ahead_seconds are set */
+    KILN_FLIGHT_READING_PLACE = 1u << 6,          /* place and max_mps are set: the last order named a place */
     /* On the way in, and then the only bit set: a look from outside, for code that follows other mods' flights. The flight
      * keeps the rules it has, no landing answer is prepared for it, and a body the engine flies isn't watched. */
     KILN_FLIGHT_READING_LOOK_ONLY = 1u << 31,
@@ -411,7 +412,7 @@ typedef struct KilnFlightReading {
     /* A size that ends here is accepted. Then pivot stays out, with its flag. */
     float pivot[3];            /* with KILN_FLIGHT_READING_PIVOT: KilnFlightVelocity.pivot of the last order */
     uint32_t reserved2;
-    /* A size that ends here is accepted. Then the three below stay out, with their flag. */
+    /* A size that ends here is accepted. Then everything below stays out, with its flags. */
     /* With KILN_FLIGHT_READING_AHEAD: where the origin between the body's feet will be once the engine has moved the body
      * by what Kiln gave it in this step, which is where an order given now starts from: the position in this step plus that
      * velocity (with the feet's way around a pivot) over ahead_seconds. ahead_seconds is this step's length, at most
@@ -422,6 +423,10 @@ typedef struct KilnFlightReading {
                                 * has now (the game's own turning towards look isn't counted); all zero: not read */
     float ahead_seconds;
     uint32_t reserved3;
+    /* With KILN_FLIGHT_READING_PLACE: KilnFlightVelocity.place and max_mps of the last order, as given. */
+    KilnVec3 place;
+    float max_mps;
+    uint32_t reserved4;
 } KilnFlightReading;
 
 typedef struct KilnCreatureControlApi {
@@ -557,12 +562,13 @@ static_assert(sizeof(KilnFlightTakeOff) == 80 && offsetof(KilnFlightTakeOff, pro
               offsetof(KilnFlightVelocity, place) == 104 && offsetof(KilnFlightVelocity, max_mps) == 128 &&
               offsetof(KilnFlightVelocity, authority) == 8 && offsetof(KilnFlightVelocity, velocity_x) == 48 &&
               offsetof(KilnFlightVelocity, attitude) == 72 && sizeof(KilnFlightLanding) == 40 && offsetof(KilnFlightLanding, site) == 16 &&
-              sizeof(KilnLandingCheck) == 48 && offsetof(KilnLandingCheck, step) == 40 && sizeof(KilnFlightReading) == 352 &&
+              sizeof(KilnLandingCheck) == 48 && offsetof(KilnLandingCheck, step) == 40 && sizeof(KilnFlightReading) == 384 &&
               offsetof(KilnFlightReading, step) == 16 && offsetof(KilnFlightReading, velocity) == 32 &&
               offsetof(KilnFlightReading, profile) == 72 && offsetof(KilnFlightReading, landing) == 104 &&
               offsetof(KilnFlightReading, landing_broken) == 152 && offsetof(KilnFlightReading, attitude) == 160 &&
               offsetof(KilnFlightReading, body) == 176 && offsetof(KilnFlightReading, contact) == 208 &&
               offsetof(KilnFlightReading, pivot) == 288 && offsetof(KilnFlightReading, ahead) == 304 &&
-              offsetof(KilnFlightReading, ahead_attitude) == 328 && offsetof(KilnFlightReading, ahead_seconds) == 344);
+              offsetof(KilnFlightReading, ahead_attitude) == 328 && offsetof(KilnFlightReading, ahead_seconds) == 344 &&
+              offsetof(KilnFlightReading, place) == 352 && offsetof(KilnFlightReading, max_mps) == 376);
 #endif
 #endif
