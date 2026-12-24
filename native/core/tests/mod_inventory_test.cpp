@@ -170,12 +170,45 @@ int main(int argc, char** argv) {
         const auto* own = find_by(mods, "shroudforge", "own-running");
         assert(own && own->installed && own->enabled);
 
-        // Kiln backend with sfi.json overrides
-        write_file(state / "sfi.json", R"({"pid":4242,"packages":[{"id":"skipped-pkg","status":"ok"}]})");
+        // Kiln backend with real sfi.json format-1 schema (launch.pid, intent/data/lua/skip, phase aside/refused)
+        write_file(state / "sfi.json", R"({
+            "format": 1,
+            "phase": "running",
+            "launch": {"pid": 4242},
+            "packages": [
+                {"id": "skipped-pkg", "intent": "selected", "data": "applied", "lua": "running", "runtimeActive": true, "archivePresent": true, "skip": null},
+                {"id": "own-running", "intent": "selected", "data": "excluded", "lua": "not-needed", "runtimeActive": false, "archivePresent": false, "skip": {"code": "failed"}},
+                {"id": "disabled-sfi", "intent": "disabled", "data": "not-needed", "lua": "not-needed", "skip": null}
+            ]
+        })");
         in.launch_backend = KILN_LAUNCH_BACKEND_KILN;
         const auto kmods = collect(in);
         assert(find_by(kmods, "shroudforge", "skipped-pkg")->enabled);
         assert(!find_by(kmods, "shroudforge", "own-running")->enabled);
+
+        // Wrong launch.pid in sfi.json is ignored (falls back to profile entries)
+        in.current_pid = 9999;
+        const auto wrong_pid = collect(in);
+        assert(!find_by(wrong_pid, "shroudforge", "skipped-pkg")->enabled);
+        in.current_pid = 4242;
+
+        // sfi.json phase "aside" or "refused" reports no kiln-sfi packages active
+        write_file(state / "sfi.json", R"({"format":1,"phase":"refused","launch":{"pid":4242},"packages":[]})");
+        const auto refused_sfi = collect(in);
+        assert(!find_by(refused_sfi, "shroudforge", "skipped-pkg")->enabled);
+
+        // shroudforge.json mode "off" / "failed" disables all ShroudForge mods in non-kiln-backend starts
+        in.launch_backend = KILN_LAUNCH_BACKEND_HOSTED;
+        write_file(state / "shroudforge.json", R"({"pid":4242,"mode":"off","profileOff":[]})");
+        const auto sf_off_mode = collect(in);
+        assert(!find_by(sf_off_mode, "shroudforge", "skipped-pkg")->enabled);
+        assert(!find_by(sf_off_mode, "shroudforge", "own-running")->enabled);
+
+        // Before shroudforge.json is written, a profile-off ShroudForge entry stays disabled (not flipped by sf_root scan)
+        fs::remove(state / "shroudforge.json");
+        const auto pre_sf_state = collect(in);
+        assert(!find_by(pre_sf_state, "shroudforge", "skipped-pkg")->enabled);
+        assert(!find_by(pre_sf_state, "shroudforge", "own-running")->enabled);
 
         // NO_MODS forces everything off
         in.profile_mode = KILN_PROFILE_NO_MODS;

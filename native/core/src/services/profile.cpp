@@ -3,7 +3,9 @@
 // Answered in safe idle too (KilnApi.service special-cases it), so early native mods and the managed host can read it.
 #include "../profile.h"
 
+#include <memory>
 #include <mutex>
+#include <vector>
 
 #include "../image.h"
 #include "../launch.h"
@@ -15,9 +17,38 @@ namespace {
 
 KilnStr s(const std::string& v) { return KilnStr{v.data(), v.size()}; }
 
+struct StateStamp {
+    bool sf_exists = false;
+    uintmax_t sf_size = 0;
+    int64_t sf_mtime = 0;
+    bool sfi_exists = false;
+    uintmax_t sfi_size = 0;
+    int64_t sfi_mtime = 0;
+    bool operator==(const StateStamp&) const = default;
+};
+
+StateStamp read_state_stamp(const std::filesystem::path& state_dir) {
+    StateStamp st;
+    if (state_dir.empty()) return st;
+    auto probe = [](const std::filesystem::path& p, bool& ex, uintmax_t& sz, int64_t& mt) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(p, ec)) return;
+        ex = true;
+        sz = std::filesystem::file_size(p, ec);
+        if (ec) sz = 0;
+        const auto wt = std::filesystem::last_write_time(p, ec);
+        if (!ec) mt = wt.time_since_epoch().count();
+    };
+    probe(state_dir / "shroudforge.json", st.sf_exists, st.sf_size, st.sf_mtime);
+    probe(state_dir / "sfi.json", st.sfi_exists, st.sfi_size, st.sfi_mtime);
+    return st;
+}
+
 std::mutex g_known_mu;
 bool g_known_built = false;
-std::string g_known_json;
+StateStamp g_known_stamp{};
+// Retain every built buffer for the life of the process so previously returned KilnStr pointers remain valid.
+std::vector<std::unique_ptr<std::string>> g_known_store;
 
 bool read_hosted_mods_flag() {
     std::string raw;
@@ -34,7 +65,8 @@ bool read_hosted_mods_flag() {
 
 KilnStr KILN_CALL p_known_mods() {
     std::lock_guard lock(g_known_mu);
-    if (!g_known_built) {
+    const StateStamp now_stamp = read_state_stamp(kiln::paths().state);
+    if (!g_known_built || now_stamp != g_known_stamp) {
         const State& st = state();
         mod_inventory::Inputs in;
         in.profile_mode = st.mode;
@@ -53,10 +85,11 @@ KilnStr KILN_CALL p_known_mods() {
         in.kiln_dir = kiln::paths().kiln;
         in.state_dir = kiln::paths().state;
         in.current_pid = static_cast<uint32_t>(GetCurrentProcessId());
-        g_known_json = mod_inventory::to_json(mod_inventory::collect(in));
+        g_known_store.push_back(std::make_unique<std::string>(mod_inventory::to_json(mod_inventory::collect(in))));
+        g_known_stamp = now_stamp;
         g_known_built = true;
     }
-    return s(g_known_json);
+    return s(*g_known_store.back());
 }
 
 uint32_t KILN_CALL p_mode() { return state().mode; }

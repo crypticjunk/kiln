@@ -259,9 +259,20 @@ inline std::unordered_set<std::string> runtime_receipt_folders(const fs::path& k
 }
 
 struct SfState {
-    std::unordered_set<std::string> skipped_folders;      // lower folder names skipped by kiln-shroudforge
-    std::unordered_set<std::string> running_off_folders;  // lower folder names off in profile but still running
+    bool has_state = false;
+    bool runtime_off = false;                             // mode is "off", "not-installed", or "failed"
+    std::unordered_set<std::string> skipped_keys;         // lower folder name, id, or package skipped by kiln-shroudforge
+    std::unordered_set<std::string> running_off_keys;     // lower folder name, id, or package off in profile but still running
 };
+
+inline bool sf_state_matches(const std::unordered_set<std::string>& set, const std::string& id,
+                             const std::string& folder, const std::vector<std::string>& aliases) {
+    if (!folder.empty() && set.count(lower_ascii(folder)) != 0) return true;
+    if (!id.empty() && set.count(lower_ascii(id)) != 0) return true;
+    for (const auto& a : aliases)
+        if (!a.empty() && set.count(lower_ascii(a)) != 0) return true;
+    return false;
+}
 
 inline SfState read_sf_state(const fs::path& state_dir, uint32_t current_pid) {
     SfState st;
@@ -272,6 +283,9 @@ inline SfState read_sf_state(const fs::path& state_dir, uint32_t current_pid) {
         if (!j->contains("pid") || !(*j)["pid"].is_number_integer() || (*j)["pid"].get<uint64_t>() != current_pid)
             return st;
     }
+    st.has_state = true;
+    const std::string mode = lower_ascii(jstr(*j, "mode"));
+    if (mode == "off" || mode == "not-installed" || mode == "failed") st.runtime_off = true;
     if (!j->contains("profileOff") || !(*j)["profileOff"].is_array()) return st;
     for (const auto& row : (*j)["profileOff"]) {
         if (!row.is_object()) continue;
@@ -279,23 +293,46 @@ inline SfState read_sf_state(const fs::path& state_dir, uint32_t current_pid) {
         while (!p.empty() && (p.back() == '\\' || p.back() == '/')) p.pop_back();
         const size_t slash = p.find_last_of("\\/");
         const std::string fname = lower_ascii(slash == std::string::npos ? p : p.substr(slash + 1));
-        if (fname.empty()) continue;
+        const std::string id = lower_ascii(jstr(row, "id"));
+        const std::string pkg = lower_ascii(jstr(row, "package"));
         const bool skipped = row.contains("skipped") && row["skipped"].is_boolean() && row["skipped"].get<bool>();
-        if (skipped) st.skipped_folders.insert(fname);
-        else st.running_off_folders.insert(fname);
+        auto& dst = skipped ? st.skipped_keys : st.running_off_keys;
+        if (!fname.empty()) dst.insert(fname);
+        if (!id.empty()) dst.insert(id);
+        if (!pkg.empty()) dst.insert(pkg);
     }
     return st;
 }
 
-inline std::unordered_set<std::string> read_sfi_active(const fs::path& state_dir, uint32_t current_pid, bool& has_sfi) {
+// Reads kiln/state/sfi.json (format 1, crates/sfi/kiln-sfi/src/state/reducer.rs):
+// launch.pid identifies this process; phase "aside" or "refused" means kiln-sfi ran no packages;
+// packages[] rows carry {id, intent, data, lua, runtimeActive, archivePresent, skip}.
+inline std::unordered_set<std::string> read_sfi_active(const fs::path& state_dir, uint32_t current_pid,
+                                                       bool& has_sfi, bool& sfi_off) {
     has_sfi = false;
+    sfi_off = false;
     std::unordered_set<std::string> out;
     if (state_dir.empty()) return out;
     const auto j = read_json(state_dir / "sfi.json");
     if (!j || !j->is_object()) return out;
     if (current_pid != 0) {
-        if (!j->contains("pid") || !(*j)["pid"].is_number_integer() || (*j)["pid"].get<uint64_t>() != current_pid)
-            return out;
+        uint64_t file_pid = 0;
+        bool found_pid = false;
+        if (j->contains("launch") && (*j)["launch"].is_object() &&
+            (*j)["launch"].contains("pid") && (*j)["launch"]["pid"].is_number_integer()) {
+            file_pid = (*j)["launch"]["pid"].get<uint64_t>();
+            found_pid = true;
+        } else if (j->contains("pid") && (*j)["pid"].is_number_integer()) {
+            file_pid = (*j)["pid"].get<uint64_t>();
+            found_pid = true;
+        }
+        if (!found_pid || file_pid != current_pid) return out;
+    }
+    const std::string phase = lower_ascii(jstr(*j, "phase"));
+    if (phase == "aside" || phase == "refused") {
+        has_sfi = true;
+        sfi_off = true;
+        return out;
     }
     if (!j->contains("packages") || !(*j)["packages"].is_array()) return out;
     has_sfi = true;
@@ -303,6 +340,16 @@ inline std::unordered_set<std::string> read_sfi_active(const fs::path& state_dir
         if (p.is_string()) {
             out.insert(lower_ascii(p.get<std::string>()));
         } else if (p.is_object()) {
+            const std::string intent = lower_ascii(jstr(p, "intent"));
+            if (!intent.empty() && intent != "selected") continue;
+            const std::string data = lower_ascii(jstr(p, "data"));
+            const std::string lua = lower_ascii(jstr(p, "lua"));
+            const bool runtime_active = p.contains("runtimeActive") && p["runtimeActive"].is_boolean() && p["runtimeActive"].get<bool>();
+            const bool archive_present = p.contains("archivePresent") && p["archivePresent"].is_boolean() && p["archivePresent"].get<bool>();
+            const bool has_skip = p.contains("skip") && !p["skip"].is_null();
+            if (has_skip && !runtime_active && !archive_present && data != "applied" && lua != "running") continue;
+            if (data == "excluded" && !runtime_active && lua != "running") continue;
+            // Compatibility with minimal status-only fixtures: reject non-active status strings if present.
             const std::string status = lower_ascii(jstr(p, "status"));
             if (!status.empty() && status != "ok" && status != "active" && status != "loaded" && status != "applied")
                 continue;
@@ -437,9 +484,9 @@ inline std::vector<KnownMod> collect(const Inputs& in) {
     const bool has_profile = in.profile_mode == KILN_PROFILE_ACTIVE || in.profile_mode == KILN_PROFILE_ONCE;
     const auto dropin_loaders = parse_dropin_loaders(in.profile_mode, in.profile_dropins, in.profile_json);
     const SfState sf_state = read_sf_state(in.state_dir, in.current_pid);
-    bool has_sfi = false;
+    bool has_sfi = false, sfi_off = false;
     const auto sfi_active = in.launch_backend == KILN_LAUNCH_BACKEND_KILN
-        ? read_sfi_active(in.state_dir, in.current_pid, has_sfi)
+        ? read_sfi_active(in.state_dir, in.current_pid, has_sfi, sfi_off)
         : std::unordered_set<std::string>{};
     const fs::path sf_root = in.game_dir.empty() ? fs::path{} : shroudforge_root(in.game_dir);
 
@@ -485,17 +532,25 @@ inline std::vector<KnownMod> collect(const Inputs& in) {
             else if (loader == "shroudforge") {
                 if (in.launch_backend == KILN_LAUNCH_BACKEND_KILN) {
                     if (has_sfi) {
-                        en = !global_off && (sfi_active.count(lower_ascii(m.id)) != 0 ||
-                             std::any_of(m.aliases.begin(), m.aliases.end(), [&](const std::string& a) {
-                                 return sfi_active.count(lower_ascii(a)) != 0;
-                             }));
+                        en = !global_off && !sfi_off &&
+                             (sfi_active.count(lower_ascii(m.id)) != 0 ||
+                              std::any_of(m.aliases.begin(), m.aliases.end(), [&](const std::string& a) {
+                                  return sfi_active.count(lower_ascii(a)) != 0;
+                              }));
                     } else {
                         en = !global_off && pe.enabled && shroudforge_targets_side(p, is_server);
                     }
                 } else {
-                    if (sf_state.skipped_folders.count(fname) != 0) en = false;
-                    else if (!pe.enabled && sf_state.running_off_folders.count(fname) != 0) en = !global_off;
-                    else if (en && fs::exists(p / "extended.mod.json", ec)) en = shroudforge_runs(p, is_server);
+                    if (sf_state.runtime_off) en = false;
+                    else if (sf_state_matches(sf_state.skipped_keys, m.id, fname, m.aliases)) en = false;
+                    else if (!pe.enabled && sf_state_matches(sf_state.running_off_keys, m.id, fname, m.aliases)) en = !global_off;
+                    else if (en) {
+                        // In copy mode pe.path may point into the launcher library while ShroudForge reads <sf_root>/<folder>.
+                        const fs::path live = !sf_root.empty() && fs::exists(sf_root / p.filename() / "extended.mod.json", ec)
+                            ? (sf_root / p.filename())
+                            : p;
+                        if (fs::exists(live / "extended.mod.json", ec)) en = shroudforge_runs(live, is_server);
+                    }
                 }
             }
             m.enabled = en;
@@ -526,8 +581,10 @@ inline std::vector<KnownMod> collect(const Inputs& in) {
         const std::string np = m.path.empty() ? std::string{} : norm_path_key(u8path(m.path));
         if (!np.empty() && seen_paths.count(m.loader + "|" + np) != 0) return;
         if (KnownMod* existing = find_existing(m.loader, m.id, np)) {
-            // For ShroudForge in non-kiln-backend starts, a player's own running folder overrides a profile-off library entry.
-            if (m.loader == "shroudforge" && m.enabled && !existing->enabled && in.launch_backend != KILN_LAUNCH_BACKEND_KILN) {
+            // For ShroudForge in non-kiln-backend starts, only flip a profile-off library entry to enabled when
+            // shroudforge.json explicitly reports that the player's own folder still runs (could not be skipped).
+            if (m.loader == "shroudforge" && m.enabled && !existing->enabled && in.launch_backend != KILN_LAUNCH_BACKEND_KILN &&
+                sf_state_matches(sf_state.running_off_keys, m.id, folder_name(u8path(m.path)), m.aliases)) {
                 existing->enabled = true;
                 if (existing->version.empty()) existing->version = m.version;
             }
@@ -687,13 +744,14 @@ inline std::vector<KnownMod> collect(const Inputs& in) {
             if (!global_off) {
                 if (in.launch_backend == KILN_LAUNCH_BACKEND_KILN) {
                     if (has_sfi) {
-                        en = sfi_active.count(lower_ascii(m.id)) != 0 || sfi_active.count(fn) != 0;
+                        en = !sfi_off && (sfi_active.count(lower_ascii(m.id)) != 0 || sfi_active.count(fn) != 0);
                     } else if (!has_profile || allow_sf) {
                         en = shroudforge_runs(dir, is_server);
                     }
                 } else {
-                    if (sf_state.skipped_folders.count(fn) != 0) en = false;
-                    else if (sf_state.running_off_folders.count(fn) != 0) en = true;
+                    if (sf_state.runtime_off) en = false;
+                    else if (sf_state_matches(sf_state.skipped_keys, m.id, fn, m.aliases)) en = false;
+                    else if (sf_state_matches(sf_state.running_off_keys, m.id, fn, m.aliases)) en = true;
                     else en = shroudforge_runs(dir, is_server);
                 }
             }
