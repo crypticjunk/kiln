@@ -1667,7 +1667,13 @@ preview = null;
   `ui.character_preview` row say whether it works here. `set_rotation(handle, radians)` and `create_entity(owner, subject, w, h, out)`
   are size-guarded v2 tail slots (check `header.size` through each slot before calling it).
 
-### Not yet seen in a real game (0.2.0-dev.32.2)
+### Not yet seen in a real game (0.2.0-dev.33.31)
+**Before 0.2.0-dev.33.31 the preview never drew in a game**: the handle stayed `Waiting`. Kiln's copy of the game's
+preview renderer had a 3D scene without a size. The fix comes from reading the game's code; no picture from it has been
+seen in a running game yet. If a preview stays `Waiting`, the `kiln.preview: waiting gate=...` line in `kiln.log` says
+why: send it with your report (`scene=` is the size of Kiln's 3D scene, `scene_resource=` the scene it loaded, and
+`recorder=` whether the game's recorder ran and found everything ready).
+
 The static checks cover 26430625 for local previews and 27054636, 27063612, 27093864, 27234833 and 27410447
 for both preview sources. Host tests use a fake engine and GPU with the real preview code. Live rendering
 remains unverified, including gear, dyes and hidden slots on a host and a joined client.
