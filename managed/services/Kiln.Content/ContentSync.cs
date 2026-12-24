@@ -1427,8 +1427,10 @@ public static unsafe class ContentSync
                 if (required) refused.Refuse(a.Detail); else refused.End();
             }
             else if (required) NetAdmission.RefusePeer(ctx.Sender, a.Detail, "kiln.content");
-            // a client that stays has what it can have: nothing more is coming for the entities held back to wait for
-            if (!required) NetEngine.PeerHasDefinitions(ctx.Sender, current.KilnTemplates, failed: true);
+            // One that stays does so without this state: no reason left for the longer wait, but none to end the short one early
+            // either (a game that takes no server content refuses it while it still loads, before its own mods' template values
+            // are in).
+            NetEngine.PeerDefersNoMore(ctx.Sender);
             return;
         }
         if (ContentHolds.Remove(ctx.Sender.Id, out var accepted)) accepted.End();

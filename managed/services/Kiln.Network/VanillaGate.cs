@@ -40,7 +40,7 @@ internal static class VanillaGate
         config.ModSyncStated ? [] : statedMods.Where(id => !clientMods.Contains(id) && !config.OptionalMods.Contains(id, StringComparer.Ordinal)).ToList();
 
     /// <summary>Whether Kiln-only entities must wait for a client's content ack: only when some exist and its content sync
-    /// can bring definitions. They're sent when its final answer comes, or when the wait runs out.</summary>
+    /// can bring definitions. They're sent when it has applied its state, or when the wait runs out.</summary>
     internal static bool AwaitsDefinitions(uint kilnTemplates, bool hasContentChannel) => kilnTemplates > 0 && hasContentChannel;
 
     /// <summary>Whether an acked content state, built when the server had <paramref name="stateTemplates"/> Kiln-only
@@ -48,7 +48,7 @@ internal static class VanillaGate
     /// lacks what it added.</summary>
     internal static bool StateCoversTemplates(uint stateTemplates, uint now) => stateTemplates >= now;
 
-    /// <summary>How long Kiln-only entities wait for the final answer of a client that answered "deferred", counted from that
+    /// <summary>How long Kiln-only entities wait for the applied state of a client that answered "deferred", counted from that
     /// answer. Its game has the server's content and applies it once its world runs, so the wait lasts as long as its loading:
     /// far more than <c>definitionsWaitSeconds</c> on a slow PC. An entity sent before that is built with the client's own
     /// template values and keeps them for as long as it lives there, and nothing on the client waits for what is held back

@@ -1138,8 +1138,15 @@ internal static class NetEngine
 
     private const string ContentChannel = "kiln:content";
 
-    /// <summary>The time the wait for a peer's content answer is measured with (tests set it).</summary>
-    internal static Func<DateTime> DefinitionsClock = static () => DateTime.UtcNow;
+    private static readonly DateTime SteadyStart = DateTime.UtcNow;
+    private static readonly long SteadyTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    /// <summary>A time that only runs forward: a change of the machine's clock moves it nowhere.</summary>
+    internal static DateTime SteadyNow() => SteadyStart + System.Diagnostics.Stopwatch.GetElapsedTime(SteadyTicks);
+
+    /// <summary>The time the wait for a peer's content answer is measured with (tests set it): a server whose clock is set back
+    /// meanwhile would hold the entities for that much longer.</summary>
+    internal static Func<DateTime> DefinitionsClock = SteadyNow;
 
     /// <summary>The Kiln-only templates the server has now (kiln.assets' count, which only grows). Tick thread.</summary>
     internal static uint KilnTemplateCount => NetAdmission.ReadGate().KilnTemplates;
@@ -1168,20 +1175,23 @@ internal static class NetEngine
         if (p.DefinitionsSince != null) p.DefinitionsDeferred ??= DefinitionsClock();
     }
 
-    /// <summary>This Kiln client gave its final answer to the content state the server serves now, however that went: what it
-    /// can have, it has. <paramref name="stateTemplates"/>: the Kiln-only templates there were when that state was built. If
-    /// none was added since, it is cleared: Kiln-only entities go out, including those kept back for templates that state
-    /// brought; one of a template it still lacks is dropped by its guard. Else a newer state follows, and its ack clears
-    /// it. <paramref name="failed"/>: it failed or refused the state and stays connected (only the log differs). Tick
-    /// thread.</summary>
-    internal static void PeerHasDefinitions(NetPeer p, uint stateTemplates, bool failed = false)
+    /// <summary>This Kiln client failed or refused the content state the server serves now, and stays connected: a deferral is
+    /// over, and <c>definitionsWaitSeconds</c> counts again, from where its wait began. Usually that is long past, and the
+    /// entities go out at the next check. Tick thread.</summary>
+    internal static void PeerDefersNoMore(NetPeer p) => p.DefinitionsDeferred = null;
+
+    /// <summary>This Kiln client applied the content state the server serves now. <paramref name="stateTemplates"/>: the
+    /// Kiln-only templates there were when that state was built. If none was added since, it is cleared: Kiln-only entities go
+    /// out, including those kept back for templates that state brought; one of a template it still lacks is dropped by its
+    /// guard. Else a newer state follows, and its ack clears it. Tick thread.</summary>
+    internal static void PeerHasDefinitions(NetPeer p, uint stateTemplates)
     {
         var now = NetAdmission.ReadGate().KilnTemplates;
         var deferred = p.DefinitionsDeferred != null;
         if (!VanillaGate.StateCoversTemplates(stateTemplates, now))
         {
             LogPeer(LogLevel.Info, $"{p.Name} (0x{p.Id:x}): its content state is older than {now - stateTemplates} Kiln-only template(s): their entities wait for the next state");
-            // a final answer ends a deferral: the next state gets the short wait, counted from here, not from the join
+            // applying it ends a deferral: the next state gets the short wait, counted from here, not from the join
             if (deferred)
             {
                 p.DefinitionsSince = DefinitionsClock();
@@ -1193,7 +1203,7 @@ internal static class NetEngine
         var waited = p.DefinitionsSince is { } since ? (DefinitionsClock() - since).TotalMilliseconds : -1;
         Clear(p);
         if (waited < 0) return;
-        var note = (deferred ? " (it was still loading at first)" : "") + (failed ? " (all it will have: it failed or refused the content)" : "");
+        var note = deferred ? " (it was still loading at first)" : "";
         LogPeer(LogLevel.Info, $"{p.Name} (0x{p.Id:x}): has the server's definitions after {waited:0} ms{note}: its Kiln-only entities go out");
     }
 

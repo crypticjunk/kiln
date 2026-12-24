@@ -229,7 +229,7 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
         NetAdmission.ResetForTests();
         NetAdmission.TestGate = null;
         NetEngine.UseConfigForTests(new NetworkConfig());
-        NetEngine.DefinitionsClock = static () => DateTime.UtcNow;
+        NetEngine.DefinitionsClock = NetEngine.SteadyNow;
         NetNative.TestTransport = null;
         NetEngine.TestServerRole = null;
         Lifecycle.ModsLoaded = _modsLoaded;
@@ -924,7 +924,7 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
     [Theory]
     [InlineData((byte)1)]  // failed
     [InlineData((byte)3)]  // refused
-    public void A_deferred_client_whose_game_then_fails_or_refuses_and_stays_gets_its_entities_at_once(byte result)
+    public void A_deferred_client_whose_game_then_fails_or_refuses_and_stays_waits_no_longer(byte result)
     {
         _reserved = 0;  // no added buffs: the server refuses nobody for them
         var p = JoinWithKilnTemplate();
@@ -933,11 +933,47 @@ public sealed unsafe class ContentJoinTests : FakeTableTest
         Assert.False(p.Cleared);
 
         FinalAnswer(id, result);
+        Later(0);  // the next check: its 5 s are over
         Assert.True(p.Cleared);
         Assert.Null(p.DefinitionsSince);
+        Assert.Null(p.DefinitionsDeferred);
         Assert.Equal(NetPeerState.Ready, p.State);
         Assert.Null(RejectTo(Peer));
-        Assert.True(Logged("(it was still loading at first) (all it will have: it failed or refused the content)"));
+    }
+
+    [Theory]
+    [InlineData((byte)1, true)]
+    [InlineData((byte)3, true)]
+    [InlineData((byte)1, false)]
+    [InlineData((byte)3, false)]  // a game that takes no server content says so while it still loads: its own mods' values are not in yet
+    public void A_failed_or_refused_state_never_ends_the_short_wait_early(byte result, bool deferredFirst)
+    {
+        _reserved = 0;
+        if (!deferredFirst)
+        {
+            HostAccess.Current = null;
+            Network.SetHandshakeProperty(HeldAnswer, static () => "0");
+            HostAccess.Current = Mod;
+        }
+        var p = JoinWithKilnTemplate();
+        var id = SendPlaceholderState(p);
+        Assert.Equal(deferredFirst, p.DefinitionsDeferred != null);
+        Later(1);
+        FinalAnswer(id, result);
+        Later(3.9);
+        Assert.False(p.Cleared);  // as before kiln#438
+        Later(0.1);
+        Assert.True(p.Cleared);
+        Assert.Null(RejectTo(Peer));
+    }
+
+    [Fact]
+    public void The_wait_is_measured_with_a_clock_that_only_runs_forward()
+    {
+        Assert.Equal((Func<DateTime>)NetEngine.SteadyNow, NetEngine.DefinitionsClock);
+        var a = NetEngine.SteadyNow();
+        Thread.Sleep(20);
+        Assert.InRange((NetEngine.SteadyNow() - a).TotalMilliseconds, 15, 10_000);
     }
 
     [Fact]
