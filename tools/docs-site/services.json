@@ -1233,6 +1233,10 @@
           "members": 3
         },
         {
+          "name": "markers.compass",
+          "members": 2
+        },
+        {
           "name": "markers.local",
           "members": 3
         },

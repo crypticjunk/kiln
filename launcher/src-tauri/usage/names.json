@@ -2213,6 +2213,7 @@
 "Kiln.LootChestRefusedEvent",
 "Kiln.LootChestUnlockedEvent",
 "Kiln.LootEvent",
+"Kiln.MapCustomPinChangedEvent",
 "Kiln.MarkerCatalogChangedEvent",
 "Kiln.MarkerChangedEvent",
 "Kiln.MarkerVisibilityChangedEvent",
