@@ -523,6 +523,7 @@ fn stash_live_saves(
 
 /// A profile set up again with a copy or with empty slots replaces the worlds and characters it kept from last time:
 /// they go into a backup of their own first, one that is never pruned (the automatic ones that held them may be gone).
+/// None when such a backup of the very same files is there and whole: switching the setting off and on makes no pile.
 fn keep_replaced_set(dirs: &DataDirs, install: &GameInstall, prof: &Profile, set: &Path) -> Result<()> {
     let folders = match std::fs::read_dir(set) {
         Ok(rd) => rd,
@@ -530,20 +531,33 @@ fn keep_replaced_set(dirs: &DataDirs, install: &GameInstall, prof: &Profile, set
         Err(e) => return Err(e.into()),
     };
     let mut sources = Vec::new();
-    let mut files = 0;
+    let mut files = Vec::new();
     for e in folders {
         let e = e?;
         if std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()) {
             let label = e.file_name().to_string_lossy().into_owned();
             let source = SaveDir { label, path: e.path(), steam_id: None, recursive: true };
-            files += files_of(&source)?.len();
+            for (rel, abs) in files_of(&source)? {
+                files.push((source.label.clone(), rel, hash::sha256_file(&abs)?.0));
+            }
             sources.push(source);
         }
     }
-    if files == 0 {
+    if files.is_empty() {
         return Ok(());
     }
+    files.sort();
     let mut store = client_store(dirs, install, Some(prof.id.clone()));
+    let kept = super::backups_in(&store).into_iter().any(|(dir, m)| {
+        let mut held: Vec<_> = m.entries.iter().map(|e| (e.dir.clone(), e.rel.clone(), e.sha256.clone())).collect();
+        held.sort();
+        m.backup.reason == BackupReason::Manual
+            && held == files
+            && files.iter().all(|(d, rel, sha)| hash::sha256_file(&dir.join(d).join(rel)).is_ok_and(|(got, _)| got == *sha))
+    });
+    if kept {
+        return Ok(());
+    }
     store.kiln_root = None; // Kiln's records are in the set too: not the ones in the game folder
     let note = format!("saves of profile \"{}\" before they were replaced", prof.name);
     backup_into(&store, &sources, BackupReason::Manual, Some(&note), None, None)?;
@@ -2377,6 +2391,31 @@ mod tests {
             assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD, "{seed:?}");
             assert_eq!(std::fs::read(env.remote.join("character0.ksd")).unwrap(), b"SV2C-creative-char", "{seed:?}");
         }
+    }
+
+    #[test]
+    fn saves_kept_from_last_time_are_backed_up_once_not_at_every_set_up() {
+        let (env, own) = two_worlds("reseed-again");
+        let SaveOwner::Profile { profile_id } = &own else { unreachable!() };
+        let isolate = |on: bool, seed: Option<SeedMode>| set_profile_isolation_in(&env.dirs, profile_id,
+            Some((&env.install, &env.saves)), on, seed, &|| Ok(false)).unwrap();
+        let kept = || crate::saves::backups(&env.dirs, &env.install).unwrap().into_iter()
+            .filter(|b| b.reason == BackupReason::Manual).map(|b| b.id).collect::<Vec<_>>();
+        // Creative's world, then three times the copy of Shared's saves
+        for _ in 0..4 {
+            isolate(false, None);
+            isolate(true, Some(SeedMode::CopyCurrent));
+        }
+        let two = kept();
+        assert_eq!(two.len(), 2, "{two:?}");
+        // a kept backup that is damaged is no copy
+        for id in &two {
+            let world = env.dirs.profile(profile_id).join("save-backups").join(id).join("steam-12345/world0.ksd");
+            std::fs::write(&world, b"damaged").unwrap();
+        }
+        isolate(false, None);
+        isolate(true, Some(SeedMode::Empty));
+        assert_eq!(kept().len(), 3, "{:?}", kept());
     }
 
     fn count_backups(env: &TempEnv) -> usize {
