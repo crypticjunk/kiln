@@ -24,6 +24,13 @@ public enum FlightPhase
     /// <see cref="LostAuthority"/> here. Since 0.2.0-dev.33.28.</summary>
     [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
     Falling = 6,
+    /// <summary>The server is not moving this body now, for example because no player is near enough for its world area to
+    /// be active. The flight stays in force and resumes automatically when the server moves the body again, while
+    /// <see cref="FlightReading.Velocity"/> reads zero. Only <see cref="CreatureControl.ReadFlight"/>, a ride and
+    /// <see cref="FlightPhaseChangedEvent"/> report it; <see cref="CreatureControl.InspectFlight"/> keeps reporting the
+    /// underlying phase. Since 1.0.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
+    Suspended = 7,
 }
 
 /// <summary>The outcome of a server flight operation.</summary>
@@ -43,6 +50,11 @@ public enum FlightResult
     NotStarted = 5,
     /// <summary>A suitable site or supported contact could not be confirmed within the landing window.</summary>
     LandingAborted = 6,
+    /// <summary>The server is not moving this body now, for example because no player is near enough for its world area to
+    /// be active. The flight stays in force and keeps the latest velocity order until the body moves again. Reported by
+    /// <see cref="CreatureControl.DriveFlightVelocity"/> and <see cref="CreatureControl.ReadFlight"/>. Since 1.0.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
+    Suspended = 7,
 }
 
 /// <summary>Limits held for one flight lease transition.</summary>
@@ -280,7 +292,9 @@ public static unsafe partial class CreatureControl
     /// <summary>Flies at a velocity for one server step. Works in every flight mode. The last order of a step wins, whichever
     /// <c>DriveFlight</c> it came through. Since 0.2.0-dev.33.28.</summary>
     /// <remarks>Kiln passes the velocity on as it is: no smoothing, no gravity and no limit of speed, sink or height. The
-    /// creature has all of it at once, in the step after the order. Only at the side of the world Kiln stops a flying body in
+    /// creature has all of it at once, in the step after the order. When the server is not moving this body now (for example,
+    /// no player is near enough for its world area to be active), this call stores the latest order for when it resumes and
+    /// returns <see cref="FlightResult.Suspended"/> instead of <see cref="FlightResult.Accepted"/>. Only at the side of the world Kiln stops a flying body in
     /// every mode, 1 m before the edge, because the game deletes a creature that leaves it: the body slides along there as along a wall. The game's own
     /// countdown for a player outside the world starts only past the edge itself, so a rider never sees it there. A late call (code of the mod after it unloaded: from a thread, a timer or an await) asks nothing and answers
     /// <see cref="FlightResult.NoAuthority"/>.</remarks>
@@ -364,7 +378,7 @@ public static unsafe partial class CreatureControl
     // none: the reading says NotStarted there.
     internal static bool InFlight(in FlightReading reading) =>
         reading.Step != 0 && reading.Result != FlightResult.NotStarted &&
-        reading.Phase is FlightPhase.TakingOff or FlightPhase.Airborne or FlightPhase.Landing or FlightPhase.Falling;
+        reading.Phase is FlightPhase.TakingOff or FlightPhase.Airborne or FlightPhase.Landing or FlightPhase.Falling or FlightPhase.Suspended;
 
     /// <summary>Whether a landing right below would be accepted, and why not. Since 0.2.0-dev.33.28.</summary>
     /// <remarks>For a flight started with <c>StartFlight</c> the first answer is <see cref="LandingRefusal.Pending"/>: Kiln

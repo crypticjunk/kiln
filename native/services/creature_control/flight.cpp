@@ -286,6 +286,15 @@ bool collider_ready(KilnEntity entity) {
     return collider_distance(entity, &distance);
 }
 
+// ResolveActorCollider snaps CurrentTransform back to LastTransform every step when isWorldColliderReady is 0.
+bool collider_world_ready(KilnEntity entity) {
+    if (!collider_hash) return true;
+    uint32_t n = 0;
+    const auto* collider = static_cast<const uint8_t*>(world->component(entity, collider_hash, &n));
+    if (!collider || n <= g_layout.collider_world_ready) return true;
+    return collider[g_layout.collider_world_ready] != 0;
+}
+
 // The state flags alone, whether or not the body is ready or alive.
 bool actor_flags(KilnEntity entity, uint64_t* flags) {
     uint32_t n = 0;
@@ -314,8 +323,9 @@ bool standing(KilnEntity entity) {
 
 enum class Body : uint8_t { Gone, Dead, NotReady, Ready };
 
-// NotReady: the game says so while the terrain or the scene at the body isn't loaded. It holds the body in its place then,
-// goes on flying it, and takes the word back by itself.
+// NotReady: the game says so while the terrain or the scene at the body isn't loaded (Actor.IsReadyForGameplay == 0
+// or MovementCollider.isWorldColliderReady == 0). ResolveActorCollider holds CurrentTransform in place then, while the
+// body keeps its flying flag and takes the word back by itself once a player is near again.
 Body read_body(KilnEntity entity, uint64_t* flags, bool* action) {
     uint32_t n = 0;
     const auto* a = static_cast<const uint8_t*>(world->component(entity, actor_hash, &n));
@@ -323,7 +333,14 @@ Body read_body(KilnEntity entity, uint64_t* flags, bool* action) {
     std::memcpy(flags, a + g_layout.actor_state, sizeof *flags);
     *action = (a[g_layout.actor_play_state] & (1u << g_layout.bit_active)) != 0;
     if (*flags & (uint64_t{1} << g_layout.bit_dead)) return Body::Dead;
-    return *flags & (uint64_t{1} << g_layout.bit_ready) ? Body::Ready : Body::NotReady;
+    if (!(*flags & (uint64_t{1} << g_layout.bit_ready)) || !collider_world_ready(entity)) return Body::NotReady;
+    return Body::Ready;
+}
+
+bool body_not_ready(KilnEntity entity) {
+    uint64_t flags = 0;
+    bool action = false;
+    return read_body(entity, &flags, &action) == Body::NotReady;
 }
 
 bool read_actor(KilnEntity entity, uint64_t* flags, bool* action) {
@@ -2159,7 +2176,9 @@ KilnResult flight_submit_velocity(KilnOwner owner, const KilnFlightVelocity* q, 
     std::memcpy(f->pivot, pivot, sizeof f->pivot);
     if (pivoted) attitude_want();
     f->command_step = step;
-    *result = KILN_FLIGHT_ACCEPTED;
+    // The server is not moving this body right now: keep the order for when it resumes, and tell the caller honestly.
+    const bool suspended = f->reached_air && body_not_ready(q->authority.body.entity);
+    *result = suspended ? uint32_t{KILN_FLIGHT_RESULT_SUSPENDED} : uint32_t{KILN_FLIGHT_ACCEPTED};
     return KILN_OK;
 }
 
@@ -2220,7 +2239,10 @@ KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightR
     if (!f || (flying && over(*f))) {
         // No flight of Kiln's, or one that is over: what the engine says. A body it flies is watched from here on, for its
         // height, its landing answer and kiln.world.
-        out->phase = flying ? KILN_FLIGHT_AIRBORNE : KILN_FLIGHT_GROUNDED;
+        const bool suspended = flying && body_not_ready(entity);
+        out->phase = suspended ? uint32_t{KILN_FLIGHT_SUSPENDED}
+                               : flying ? uint32_t{KILN_FLIGHT_AIRBORNE} : uint32_t{KILN_FLIGHT_GROUNDED};
+        if (suspended) out->velocity[0] = out->velocity[1] = out->velocity[2] = 0;
         out->result = KILN_FLIGHT_NOT_STARTED;
         out->take_off = could_take_off();
         if (landing_ready) out->landing = KilnLandingCheck{sizeof out->landing, KILN_LANDING_NOT_FLYING, 0, 0, {}, step};
@@ -2271,7 +2293,18 @@ KilnResult read_whole(KilnOwner owner, const KilnFlightAuthority* a, KilnFlightR
             break;
     }
     if (in_force) {
-        if (f->waits) out->result = KILN_FLIGHT_NOT_READY;  // the flight and its orders stay, the body waits
+        const bool suspended = f->reached_air && body_not_ready(entity);
+        if (suspended) {
+            // The server snaps CurrentTransform back to LastTransform every step here: actual movement is zero.
+            out->velocity[0] = out->velocity[1] = out->velocity[2] = 0;
+            out->commanded[0] = out->commanded[1] = out->commanded[2] = 0;
+            if (f->phase == FlightPhase::Airborne || f->phase == FlightPhase::Landing) {
+                out->phase = KILN_FLIGHT_SUSPENDED;
+                out->result = KILN_FLIGHT_RESULT_SUSPENDED;
+            } else {
+                out->result = KILN_FLIGHT_NOT_READY;
+            }
+        }
         out->flags |= KILN_FLIGHT_READING_PROFILE;
         out->mode = f->mode;
         out->profile = {sizeof out->profile, f->mode, f->tuning.horizontal_mps, f->tuning.climb_mps,

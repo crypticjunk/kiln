@@ -561,6 +561,8 @@ public sealed unsafe class PlayerFlightTests
     [InlineData(FlightPhase.Airborne, FlightResult.LandingAborted, 1ul, true)]
     [InlineData(FlightPhase.Landing, FlightResult.NotReady, 1ul, true)]
     [InlineData(FlightPhase.Falling, FlightResult.NotReady, 1ul, true)]
+    [InlineData(FlightPhase.Suspended, FlightResult.Suspended, 1ul, true)]
+    [InlineData(FlightPhase.Suspended, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Airborne, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Grounded, FlightResult.NotStarted, 1ul, false)]
     [InlineData(FlightPhase.TimedOut, FlightResult.NotReady, 1ul, false)]
@@ -569,6 +571,34 @@ public sealed unsafe class PlayerFlightTests
     public void A_flight_of_Kilns_is_under_way_only_between_its_take_off_and_its_touch_down(FlightPhase phase, FlightResult result,
         ulong step, bool under) =>
         Assert.Equal(under, CreatureControl.InFlight(new FlightReading { Phase = phase, Result = result, Step = step }));
+
+    [Fact]
+    public void Suspended_flight_marshals_phase_result_and_zero_velocity() => OnStub(kiln =>
+    {
+        _stub.NextDriveResult = (uint)FlightResult.Suspended;
+        _stub.NextReading = new CreatureControlNative.FlightReadingReply
+        {
+            Phase = (uint)FlightPhase.Suspended,
+            Result = (uint)FlightResult.Suspended,
+            TakeOff = (uint)FlightResult.NotReady,
+            Step = 42,
+            CommandStep = 42,
+            Velocity = Vector3.Zero,
+            Commanded = Vector3.Zero,
+            Height = -1,
+            Flags = CreatureControlNative.ReadingVelocityDriven | CreatureControlNative.ReadingHasProfile,
+            Profile = new() { Horizontal = 20, Climb = 4, Acceleration = 12, Ceiling = float.PositiveInfinity },
+        };
+        var (drive, read) = kiln.Run(() => (
+            CreatureControl.DriveFlightVelocity(Authority, new FlightVelocity(new(20, 0, 0), Vector3.UnitX)),
+            CreatureControl.ReadFlight(Authority)));
+        Assert.Equal(FlightResult.Suspended, drive);
+        Assert.Equal(FlightPhase.Suspended, read.Phase);
+        Assert.Equal(FlightResult.Suspended, read.Result);
+        Assert.Equal(Vector3.Zero, read.Velocity);
+        Assert.Equal(Vector3.Zero, read.CommandedVelocity);
+        Assert.True(CreatureControl.InFlight(read));
+    });
 
     [Fact]
     public void A_reading_tells_the_body_and_the_last_contact() => OnStub(kiln =>

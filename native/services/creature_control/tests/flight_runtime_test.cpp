@@ -158,6 +158,7 @@ struct FakeEntity {
     float collider_height = 1.8f;
     float step_voxels = 0.6f, step_props = 0.35f;  // MovementColliderConfig.maxStepHeight*
     float sliding_angle = -1;                      // SlopeConfig.slidingAngle, degrees; below 0: no SlopeConfig
+    bool collider_world_ready = true;
     bool collider_enabled = true;
     bool collider_result_set = true;
     float collider_ground_distance = 0.05f;
@@ -199,6 +200,7 @@ struct FakeEntity {
         std::memcpy(movement_bytes.data() + kRunOffset, &run_speed, sizeof run_speed);
 
         collider_bytes.fill(0);
+        collider_bytes[g_layout.collider_world_ready] = collider_world_ready ? 1u : 0u;
         collider_bytes[g_layout.collider_enabled] = collider_enabled ? 1u : 0u;
         collider_bytes[g_layout.collider_result_set] = collider_result_set ? 1u : 0u;
         std::memcpy(collider_bytes.data() + g_layout.collider_ground_distance, &collider_ground_distance, sizeof collider_ground_distance);
@@ -5044,18 +5046,21 @@ void test_flight_waits_for_a_body_that_is_not_ready() {
         steered(h, 3400);
         flight_lines();
         body.actor_flags = kAway;
+        body.velocity = {15, 0, 0};  // the engine leaves Velocity nonzero while ResolveActorCollider snaps CurrentTransform back
         h.ray_reason = "NotLoaded";
         for (int i = 0; i < 60 * 5; ++i) {  // longer than the seat's 2 s and than the reloads seen in the game
             steered(h, 3400);
             const auto r = h.read(a);
             const auto s = h.inspect(a);
-            const bool waits = r.step == h.step && r.phase == KILN_FLIGHT_AIRBORNE && r.result == KILN_FLIGHT_NOT_READY &&
+            const bool waits = r.step == h.step && r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+                               r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 &&
+                               r.commanded[0] == 0 && r.commanded[1] == 0 && r.commanded[2] == 0 &&
                                r.take_off == KILN_FLIGHT_NOT_READY && s.phase == KILN_FLIGHT_AIRBORNE &&
                                s.result == KILN_FLIGHT_ACCEPTED && flight_owns_body(3400);
             CHECK(waits);
             if (!waits) break;
-            // the orders stay in force: the body goes on with the newest one once its place is there again
-            CHECK(h.fly(a, {15, 0, 0}) == KILN_FLIGHT_ACCEPTED);
+            // DriveFlightVelocity reports Suspended, yet keeps the newest order for once the body moves again.
+            CHECK(h.fly(a, {15, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
             h.tick();
             CHECK(h.invoke_store(true, 3400).velocity.x == 15);
         }
@@ -5066,16 +5071,68 @@ void test_flight_waits_for_a_body_that_is_not_ready() {
         KilnFlightState s{};
         s.size = sizeof s;
         CHECK(flight_land(kOwner, &a, &site, &s) == KILN_OK && s.result == KILN_FLIGHT_NOT_READY);
-        CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE);
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED);
         CHECK(says(flight_lines(), 1, "not ready for gameplay"));
         body.actor_flags = kBack;
         h.ray_reason = nullptr;
         CHECK(h.fly(a, {15, 0, 0}) == KILN_FLIGHT_ACCEPTED);
         steered(h, 3400);
         CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE && h.read(a).result == KILN_FLIGHT_ACCEPTED);
+        CHECK(h.read(a).velocity[0] == 15);
         CHECK(h.invoke_store(true, 3400).velocity.x == 15);
         CHECK(says(flight_lines(), 1, "ready again"));
     }
+}
+
+// When MovementCollider.isWorldColliderReady drops (even before Actor.IsReadyForGameplay clears), ResolveActorCollider
+// snaps CurrentTransform back to LastTransform every step: ReadFlight reports Suspended with zero velocity and
+// DriveFlightVelocity returns Suspended, while InspectFlight stays on the stable Airborne phase.
+void test_flight_suspended_when_world_collider_not_ready() {
+    Harness h;
+    CHECK(h.register_flight());
+    auto& body = h.add_entity(3430);
+    body.position = {0, 200, 0};
+    body.velocity = {20, 0, 0};
+    const auto a = flying(h, 3430, h.hover_profile());
+    steered(h, 3430, 4);
+    CHECK(h.fly(a, {20, 0, 0}) == KILN_FLIGHT_ACCEPTED);
+    steered(h, 3430);
+    CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE && h.read(a).result == KILN_FLIGHT_ACCEPTED && h.read(a).velocity[0] == 20);
+
+    // Server stops moving the body: isWorldColliderReady = false while Velocity still holds 20 m/s.
+    body.collider_world_ready = false;
+    // Even before the next Pre ticks, DriveFlightVelocity and ReadFlight see the suspended body immediately.
+    CHECK(h.fly(a, {20, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
+    auto r = h.read(a);
+    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+          r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 &&
+          r.commanded[0] == 0 && r.commanded[1] == 0 && r.commanded[2] == 0);
+    steered(h, 3430, 5);
+    r = h.read(a);
+    const auto s = h.inspect(a);
+    CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+          r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0);
+    CHECK(s.phase == KILN_FLIGHT_AIRBORNE && s.result == KILN_FLIGHT_ACCEPTED);  // 33.28 stable InspectFlight
+    CHECK(h.fly(a, {18, 0, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
+
+    // Server moves the body again: resumes Airborne / Accepted with real velocity and keeps the newest order.
+    body.collider_world_ready = true;
+    body.velocity = {18, 0, 0};
+    steered(h, 3430, 2);
+    r = h.read(a);
+    CHECK(r.phase == KILN_FLIGHT_AIRBORNE && r.result == KILN_FLIGHT_ACCEPTED && r.velocity[0] == 18);
+    CHECK(h.fly(a, {18, 0, 0}) == KILN_FLIGHT_ACCEPTED);
+
+    // Also a body flying under the engine (no Kiln flight) reads Suspended and zero velocity when held still.
+    auto& wild = h.add_entity(3431);
+    wild.position = {0, 200, 0};
+    wild.velocity = {12, 3, -4};
+    wild.collider_world_ready = false;
+    const auto wb = h.authority_of(h.grant_lease(3431));
+    h.tick();
+    const auto wr = h.read(wb);
+    CHECK(wr.phase == KILN_FLIGHT_SUSPENDED && wr.result == KILN_FLIGHT_NOT_STARTED &&
+          wr.velocity[0] == 0 && wr.velocity[1] == 0 && wr.velocity[2] == 0);
 }
 
 // It doesn't wait for good, and a body that lost what a flight needs, or is gone, ends it at once.
@@ -5109,13 +5166,13 @@ void test_flight_ends_when_nobody_can_steer() {
         flight_lines();
         body.actor_flags = kFlyingBit;
         h.tick(60 * 29);
-        CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE);
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED && h.inspect(a).phase == KILN_FLIGHT_AIRBORNE);
         // ready for a step starts the time anew
         body.actor_flags = kReadyBit | kFlyingBit;
         h.tick();
         body.actor_flags = kFlyingBit;
         h.tick(60 * 29);
-        CHECK(h.read(a).phase == KILN_FLIGHT_AIRBORNE);
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED && h.inspect(a).phase == KILN_FLIGHT_AIRBORNE);
         flight_lines();
         h.tick(60 * 2);
         CHECK(h.read(a).phase == KILN_FLIGHT_LOST_AUTHORITY && h.read(a).result == KILN_FLIGHT_NO_AUTHORITY);
@@ -5227,7 +5284,8 @@ void test_landing_waits_for_a_body_that_is_not_ready() {
         h.ray_reason = "NotLoaded";
         for (int i = 0; i < 60 * 6; ++i) steered(h, 3420);
         auto r = h.read(a);
-        CHECK(r.phase == KILN_FLIGHT_LANDING && r.result == KILN_FLIGHT_NOT_READY && h.stops() == 0);
+        CHECK(r.phase == KILN_FLIGHT_SUSPENDED && r.result == KILN_FLIGHT_RESULT_SUSPENDED &&
+              r.velocity[0] == 0 && r.velocity[1] == 0 && r.velocity[2] == 0 && h.stops() == 0);
         body.actor_flags = kReadyBit | kFlyingBit;
         h.ray_reason = nullptr;
         for (int i = 0; i < 30; ++i) steered(h, 3420);
@@ -5240,7 +5298,7 @@ void test_landing_waits_for_a_body_that_is_not_ready() {
         CHECK(h.stops() == 1);
         body.actor_flags = 0;
         h.tick(60 * 6);
-        CHECK(h.read(a).phase == KILN_FLIGHT_LANDING);
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED);
         body.actor_flags = kReadyBit | kGroundedBit;
         h.tick();
         CHECK(h.read(a).phase == KILN_FLIGHT_GROUNDED);
@@ -5260,8 +5318,9 @@ void test_landing_waits_for_a_body_that_is_not_ready() {
         body.actor_flags = kFlyingBit;
         h.ray_reason = "NotLoaded";
         for (int i = 0; i < 60 * 6; ++i) steered(h, 3421);
-        CHECK(h.read(a).phase == KILN_FLIGHT_LANDING && h.read(a).result == KILN_FLIGHT_NOT_READY);
-        CHECK(h.fly(a, {11, -2, 0}) == KILN_FLIGHT_ACCEPTED);
+        CHECK(h.read(a).phase == KILN_FLIGHT_SUSPENDED && h.read(a).result == KILN_FLIGHT_RESULT_SUSPENDED &&
+              h.read(a).velocity[0] == 0);
+        CHECK(h.fly(a, {11, -2, 0}) == KILN_FLIGHT_RESULT_SUSPENDED);
         h.tick();
         CHECK(h.invoke_store(true, 3421).velocity.x == 11);
         body.actor_flags = kReadyBit | kFlyingBit;
@@ -5852,6 +5911,7 @@ int main() {
     test_take_off_out_of_the_water();
     test_drop();
     test_flight_waits_for_a_body_that_is_not_ready();
+    test_flight_suspended_when_world_collider_not_ready();
     test_flight_ends_when_nobody_can_steer();
     test_landing_waits_for_a_body_that_is_not_ready();
     test_many_flyers_share_the_query();
