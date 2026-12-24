@@ -70,6 +70,8 @@ constexpr uint32_t kReplace = 1u, kDrop = 2u;  // set flags (KILN_VISUALS_CREATU
 
 // What the client world knows under a row's id.
 enum Match : uint32_t { kMatches, kAbsent, kOtherTemplate };
+// Would a body of this model be drawn on the creature's skeleton.
+enum Fit : uint32_t { kFits, kOtherSkeleton, kUnreadable };
 
 // What met a row's creature and what stopped its change, counted since the row was last set (the 5-second line).
 enum Count : uint32_t {
@@ -81,7 +83,12 @@ enum Count : uint32_t {
     kNoRenderer,   // no scene or model manager
     kNoInstance,   // the renderer doesn't know the body's handle
     kWaiting,      // the model is still loading
+    kSwapped,      // a stage changed its body
+    kNotMade,      // the game made no new body for a stage
+    kNotRead,      // a stage could not read or write the old body or its handle
     kNotTaken,     // the game did not take the swap
+    kBones,        // another skeleton, or a skin without joints: such a body is never drawn
+    kBonesUnread,  // a model's skeleton can't be read
     kForeign,      // drawn with a model neither the creature's own nor one Kiln put there
     kCounts,
 };
@@ -91,6 +98,9 @@ using Counts = std::array<uint32_t, kCounts>;
 constexpr auto kLoadLimit = std::chrono::seconds(10);
 constexpr auto kUnseen = std::chrono::seconds(1);  // a creature the program left alone for this long holds no reference
 constexpr auto kStepAtMost = std::chrono::milliseconds(100);
+// A stage's own waiting, in world steps in a row: it leaves a creature alone that only waits for its model, and longer
+// one whose swap failed (no free place for a body in that step, say), which it tries this often before the row is refused.
+constexpr uint32_t kWaitSteps = 3, kRetrySteps = 60, kSwapTries = 5;
 constexpr size_t kMaxCreatures = 4096;
 
 struct Row {
@@ -127,9 +137,13 @@ class Table {
         Guid held_model;
         Clock::duration waiting{}, last{};  // program time; waiting zero: not waiting
         bool jumped = false;
-        bool tapped = false;  // the drawing program met it, and no stage has passed it since
+        uint32_t jumped_from = 0;  // the body that was to go
+        bool tapped = false;       // the drawing program met it, and no stage has passed it since
         bool stage_seen = false;
         uint64_t stage_step = 0;  // the world step in which a stage last passed it
+        uint32_t settled = 0;     // the body a stage found as it should be: it isn't looked at again while it stays
+        uint32_t skip = 0;        // steps in which a stage leaves it alone
+        uint32_t tries = 0;       // swaps that failed on the body it wears
         std::array<std::atomic<uint32_t>, kCounts> counts{};
     };
     struct Entry {
@@ -327,6 +341,7 @@ class Table {
             t.refusal = e.refusal;
             t.waiting = {};
             t.jumped = false;
+            t.tries = 0;
         }
         t.last = clock_;
         const Guid target = t.refusal || e.model.zero() ? e.own : e.model;
@@ -365,12 +380,13 @@ class Table {
                 observe(t, drawn);
                 t.waiting = {};
                 if (e.model.zero() && !t.refusal) return finish(e);
-                publish(e, settled(), t.refusal, !(target == e.own));
+                if (publish(e, settled(), t.refusal, !(target == e.own))) t.settled = handle;
                 return;
             }
             if (t.waiting == Clock::duration{}) t.waiting = clock_;
             if (!(target == e.own) && (failed || clock_ - t.waiting > kLoadLimit))
                 t.refusal = failed ? kLoadFailed : kNotLoaded;  // the next step takes it off again
+            else t.skip = kWaitSteps;
             count(t, kWaiting);
             publish(e, pending(), t.refusal, !(drawn == e.own));
             return;
@@ -378,11 +394,28 @@ class Table {
 
         // The body wears something else. A stage changes only what is Kiln's to change: a model the game itself picked
         // for a creature it redraws (arachnophobia's stand-in) would be put back at once.
-        if (once && !(drawn == e.own) && !put_.count(drawn)) return count(t, kForeign);
+        if (once && !(drawn == e.own) && !put_.count(drawn)) {
+            t.skip = kWaitSteps;
+            return count(t, kForeign);
+        }
         if (game.ready(models, model, &failed)) observe(t, drawn);
         const bool dirty = !(drawn == e.own);
+        // Another body than the one that was to go: the creature was out of the client world meanwhile, and the game made
+        // this one. (The drawing program comes back to the tap without a body in the same pass.)
+        if (once && t.jumped_from != handle) {
+            t.jumped = false;
+            t.tries = 0;
+        }
         if (t.jumped) {  // the branch didn't remove it: never jump again for this row
             count(t, kNotTaken);
+            if (once) {
+                t.skip = kRetrySteps;
+                if (++t.tries < kSwapTries) {
+                    t.jumped = false;
+                    publish(e, pending(), t.refusal, dirty);
+                    return;
+                }
+            }
             t.refusal = kNotSwapped;
             release(t, game, models);
             publish(e, kRefused, t.refusal, dirty);
@@ -412,8 +445,20 @@ class Table {
                     t.refusal = failed ? kLoadFailed : kNotLoaded;
                     release(t, game, models);
                 }
+                t.skip = kWaitSteps;
                 count(t, kWaiting);
                 publish(e, pending(), t.refusal, dirty);
+                return;
+            }
+        }
+        // Asked again here, where both models are loaded: when the row was set one may not have been readable, and a body
+        // that doesn't fit would take the creature out of sight without a word.
+        if (once && !(target == e.own)) {
+            if (const Fit fit = game.fits(e.own, target); fit != kFits) {
+                count(t, fit == kOtherSkeleton ? kBones : kBonesUnread);
+                t.refusal = kSkeleton;
+                release(t, game, models);
+                publish(e, kRefused, t.refusal, dirty);
                 return;
             }
         }
@@ -421,6 +466,7 @@ class Table {
         put_.insert(target);
         event.nextIp = game.model_changed(target);
         t.jumped = true;
+        t.jumped_from = handle;
     }
 
 public:
@@ -515,6 +561,10 @@ public:
         const Plan* plan = current_plan();
         return plan && find(*plan, entity);
     }
+    // What came of the swap visit asked for (from the stage, right after it).
+    void note(uint32_t entity, Count what) {
+        if (const Entry* e = mine_ ? find(*mine_, entity) : nullptr) count(*e->track, what);
+    }
     bool tending() const { return held_.load(std::memory_order_acquire) || reverting_.load(std::memory_order_acquire); }
 
     // References whose row or creature is gone, and reverts whose creature is gone. Before any creature.
@@ -555,7 +605,9 @@ public:
     }
 
     // One creature of a stage's slice, for the creatures drawn once, which the tap never meets. `step_no` is the world's
-    // step: the first stage to pass a creature in a step handles it, and never one the drawing program met.
+    // step: the first stage to pass a creature in a step handles it, and never one the drawing program met. One that
+    // looks as it should, or only waits, costs a look at its body's handle at most; a step in which no stage met it (it was
+    // out of the client world) ends that.
     template <class Event, class Game>
     void visit(Event& event, Game& game, uint32_t entity, uint64_t step_no, Clock::time_point now = {}) {
         const Plan* plan = current_plan();
@@ -564,12 +616,20 @@ public:
         Track& t = *e->track;
         if (t.stage_seen && t.stage_step == step_no) return;
         const bool first = !t.stage_seen;
+        if (t.stage_step + 1 != step_no || t.generation != e->generation) t.settled = t.skip = 0;
         t.stage_seen = true;
         t.stage_step = step_no;
         if (std::exchange(t.tapped, false)) return;  // the drawing program's creature
         count(t, kStageVisit);
         // the first pass leaves one step in which the tap can claim it; without an own model there is nothing to name
         if (first || e->own.zero()) return;
+        if (t.skip) {
+            --t.skip;
+            t.last = clock_;
+            return;
+        }
+        if (uint32_t body = 0; t.settled && game.handle(event.stackPtr, &body) && body == t.settled) return;
+        t.settled = 0;
         if (const Match m = game.match(entity, e->templ); m != kMatches)
             return count(t, m == kAbsent ? kNotHere : kTemplate);
         advance(now);

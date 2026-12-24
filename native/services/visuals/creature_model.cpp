@@ -46,6 +46,10 @@ constexpr size_t kTransformBytes = 56;
 // kiln-game-value: not a game value: renderer MarkDirty flag bit 2 (re-pack and upload the instance), the one the
 // engine's own setter of the flag byte passes (visuals/SetUnanimated)
 constexpr uint8_t kDirtyUpload = 2;
+// kiln-game-value: not a game value: how long a stage works on one slice. kiln.world gives a stage 1 ms and takes one out
+// for good that needs more ten times in a row; what is left waits for the next step.
+constexpr auto kSliceTime = std::chrono::microseconds(400);
+constexpr uint32_t kToldAtMost = 8;  // kiln-game-value: not a game value: failed swaps told in the log
 
 const KilnApi* g_api = nullptr;
 KilnOwner g_owner = 0;
@@ -88,6 +92,10 @@ struct Stage {
     int32_t when;
     std::atomic<int32_t> component{-1}, scene{-1};  // ModelComponent and RenderScene in the program's lists
     KilnHandle wrap = 0;                             // g_hook_mu
+    // For the line: slices without a RenderScene, creatures without a ModelComponent, slices kiln.world didn't go through
+    // and its last code, slices that ran out of time.
+    std::atomic<uint32_t> no_scene{0}, no_component{0}, not_through{0}, late{0};
+    std::atomic<int32_t> code{0};
 };
 Stage g_stages[2] = {{"move_model", KILN_WRAP_AFTER}, {"pose_model_2", KILN_WRAP_BEFORE}};
 std::atomic<bool> g_stages_supported{false};  // creatures_ready; off for good if the wraps are refused later
@@ -127,6 +135,12 @@ bool client_entity(uint32_t entity, KilnObjectRef* ref, KilnResult* why) {
     ref->size = sizeof *ref;
     *why = g_world->entity_open(g_owner, g_owner, KILN_WORLD_CLIENT, session, entity, ref);
     return *why == KILN_OK;
+}
+
+// A body with a pose gets its joints only on the pose's skeleton, which is the own model's, and with joints of its own.
+// Without them the game never draws it, and says nothing (docs/re/models.md section 5).
+bool drawable(const kmr::Skeleton& own, const kmr::Skeleton& model) {
+    return !std::memcmp(own.guid, model.guid, sizeof own.guid) && !(own.joints > 0 && model.joints == 0);
 }
 
 // The game, as the tap and the stages see it. Every method is called from inside a client render program. `direct` (a
@@ -220,6 +234,14 @@ struct Game {
         if (!gf::visuals::releaseModel::call(g_owner, models, model).ok())
             logf(KILN_LOG_WARN, "creature model: the game did not take a model back");
     }
+    Fit fits(const Guid& own, const Guid& model) {
+        uint8_t mine[16], theirs[16];
+        own.put(mine);
+        model.put(theirs);
+        kmr::Skeleton a{}, b{};
+        if (kmr::skeleton(mine, &a) != KILN_OK || kmr::skeleton(theirs, &b) != KILN_OK) return kUnreadable;
+        return drawable(a, b) ? kFits : kOtherSkeleton;
+    }
     // The tap jumps into the program's own "model changed" branch; a stage gets anything but null.
     void* model_changed(const Guid& model) {
         target = model;
@@ -239,22 +261,23 @@ struct StageEvent {
     uint64_t modelLo, modelHi;
 };
 
-// The game's own create and remove: the new body first, and the old one goes only when there is a new one.
-void swap_body(Game& game, void* scene, uint32_t* component, const Guid& model) {
+// The game's own create and remove: the new body first, and the old one goes only when there is a new one. With anything
+// but kSwapped the old body stays, and the next pass finds it.
+Count swap_body(Game& game, void* scene, uint32_t* component, const Guid& model) {
     const uintptr_t r = game.renderer(scene);
     uint32_t old = 0;
-    if (!r || !read(reinterpret_cast<uintptr_t>(component), &old) || !old) return;
+    if (!r || !read(reinterpret_cast<uintptr_t>(component), &old) || !old) return kNotRead;
     void* const renderer = reinterpret_cast<void*>(r);
     const auto found = gf::render::outlineInstance::call(g_owner, renderer, old, true);
-    if (!found.ok() || !found.value) return;
+    if (!found.ok() || !found.value) return kNoInstance;
     const auto was = reinterpret_cast<uintptr_t>(found.value);
-    uint8_t transform[kTransformBytes], guid[16], unanimated = 0;  // taken before create, which may move the records
+    uint8_t transform[kTransformBytes], guid[16], unanimated = 0;
     if (!kvis::seh::copy_in(was + g_off.instance_transform, transform, sizeof transform) ||
         !read(was + g_off.instance_unanimated, &unanimated))
-        return;
+        return kNotRead;
     model.put(guid);
     const auto made = gf::render::createInstance::call(g_owner, renderer, guid, transform);
-    if (!made.ok() || !made.value) return;  // the old body stays; the next pass finds it and refuses the row
+    if (!made.ok() || !made.value) return kNotMade;
     const uint32_t fresh = made.value;
     if (unanimated) {  // what the render programs set once on a body without an animation graph input
         const auto body = gf::render::outlineInstance::call(g_owner, renderer, fresh, true);
@@ -266,14 +289,39 @@ void swap_body(Game& game, void* scene, uint32_t* component, const Guid& model) 
         const uint32_t* data;
         uint64_t count;
     } goes{&old, 1};
-    if (!kvis::seh::copy_out(reinterpret_cast<uintptr_t>(component), &fresh, sizeof fresh)) goes.data = &fresh;
+    const bool worn = kvis::seh::copy_out(reinterpret_cast<uintptr_t>(component), &fresh, sizeof fresh);
+    if (!worn) goes.data = &fresh;
     if (!gf::render::removeInstances::call(g_owner, renderer, &goes).ok())
         logf(KILN_LOG_WARN, "creature model: the game did not remove a body");
+    return worn ? kSwapped : kNotRead;
+}
+
+// What a count says in the line; also why a swap failed.
+constexpr std::pair<Count, const char*> kWords[] = {
+    {kNotHere, "not in the client world"},
+    {kTemplate, "another template under the id"},
+    {kNoBody, "no body yet"},
+    {kNoRenderer, "no scene or model manager"},
+    {kNoInstance, "the renderer doesn't know the body"},
+    {kWaiting, "still loading"},
+    {kBones, "another skeleton or no joints, so it would not be drawn"},
+    {kBonesUnread, "a skeleton couldn't be read, so it might not be drawn"},
+    {kSwapped, "Kiln's stage changed its body"},
+    {kNotMade, "the game made no new body"},
+    {kNotRead, "the old body couldn't be read or replaced"},
+    {kNotTaken, "the game did not take the swap"},
+    {kForeign, "drawn with a model the game chose itself"}};
+const char* words_of(Count what) {
+    for (const auto& [which, words] : kWords)
+        if (which == what) return words;
+    return "";
 }
 
 struct Pass {
     KilnGameSlice* slice;
-    const Stage* stage;
+    Stage* stage;
+    uint32_t left;  // creatures with a row still to come: none, and the rest of the slice isn't gone through
+    Clock::time_point began = Clock::now();
     Game game{true};
     void* scene = nullptr;
 };
@@ -285,18 +333,36 @@ uint32_t KILN_CALL stage_entity(uint64_t* iter, uint32_t, KilnEntity entity, voi
     if (!p.scene) {
         p.scene = g_world->game_slice_slot(p.slice, iter, KILN_GAME_LIST_SYS_WRITE,
                                            p.stage->scene.load(std::memory_order_relaxed), &size, &writable);
-        if (!p.scene) return 1;
+        if (!p.scene) {
+            p.stage->no_scene.fetch_add(1, std::memory_order_relaxed);
+            return 1;
+        }
         StageEvent before{nullptr, nullptr, p.scene, nullptr, 0, 0};
         g_table.tend(before, p.game);
     }
-    if (!g_table.has(entity)) return 0;
+    if (!g_table.has(entity)) return p.left == 0;
+    const Clock::time_point now = Clock::now();
+    if (now - p.began > kSliceTime) {
+        p.stage->late.fetch_add(1, std::memory_order_relaxed);
+        return 1;
+    }
+    if (p.left) --p.left;
     void* component = g_world->game_slice_slot(p.slice, iter, KILN_GAME_LIST_READ,
                                                p.stage->component.load(std::memory_order_relaxed), &size, &writable);
-    if (!component || size < sizeof(uint32_t)) return 0;
+    if (!component || size < sizeof(uint32_t)) {
+        p.stage->no_component.fetch_add(1, std::memory_order_relaxed);
+        return p.left == 0;
+    }
     StageEvent event{nullptr, component, p.scene, nullptr, 0, 0};
-    g_table.visit(event, p.game, entity, p.slice->step);
-    if (event.nextIp) swap_body(p.game, p.scene, static_cast<uint32_t*>(component), p.game.target);
-    return 0;
+    g_table.visit(event, p.game, entity, p.slice->step, now);
+    if (event.nextIp) {
+        const Count what = swap_body(p.game, p.scene, static_cast<uint32_t*>(component), p.game.target);
+        g_table.note(entity, what);
+        static std::atomic<uint32_t> told{0};
+        if (what != kSwapped && told.fetch_add(1, std::memory_order_relaxed) < kToldAtMost)
+            logf(KILN_LOG_WARN, "creature model: %u keeps its body for now: %s", entity, words_of(what));
+    }
+    return p.left == 0;
 }
 
 void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
@@ -308,13 +374,16 @@ void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
         return;
     }
     // most slices hold no changed creature: the ids are looked at before the program's iterator is set up
-    bool mine = g_table.tending();
+    uint32_t mine = 0;
     const auto* ids = reinterpret_cast<const uint8_t*>(slice->entity_ids);
-    for (uint32_t i = 0; !mine && i < slice->count; ++i)
-        mine = g_table.has(*reinterpret_cast<const uint32_t*>(ids + size_t{i} * slice->entity_stride));
-    if (!mine) return;
-    Pass pass{slice, static_cast<const Stage*>(user)};
-    (void)g_world->game_slice_iterate(slice, &stage_entity, &pass);
+    for (uint32_t i = 0; i < slice->count; ++i)
+        mine += g_table.has(*reinterpret_cast<const uint32_t*>(ids + size_t{i} * slice->entity_stride));
+    if (!mine && !g_table.tending()) return;
+    Pass pass{slice, static_cast<Stage*>(user), mine};
+    if (const KilnResult rc = g_world->game_slice_iterate(slice, &stage_entity, &pass); rc != KILN_OK) {
+        pass.stage->code.store(rc, std::memory_order_relaxed);
+        pass.stage->not_through.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 // g_hook_mu held.
@@ -448,13 +517,14 @@ void KILN_CALL hook_again(void*) {
 
 bool tick_thread() { return kmr::mods_world(g_api) != KILN_WORLD_KINDS; }
 
-// Why a creature whose own model is `own` could not wear `model`; kNone also when this game can't tell.
+// Why a creature whose own model is `own` could not wear `model`; kNone also when this game can't tell (now): a stage
+// asks again before its swap.
 uint32_t refusal(const uint8_t own[16], const uint8_t model[16]) {
-    uint8_t mine[16], theirs[16];
-    const KilnResult want = kmr::skeleton(model, theirs);
+    kmr::Skeleton mine{}, theirs{};
+    const KilnResult want = kmr::skeleton(model, &theirs);
     if (want == KILN_ERR_NOT_FOUND) return kUnknownModel;
-    if (want != KILN_OK || kmr::skeleton(own, mine) != KILN_OK) return kNone;
-    return std::memcmp(mine, theirs, 16) ? kSkeleton : kNone;
+    if (want != KILN_OK || kmr::skeleton(own, &mine) != KILN_OK) return kNone;
+    return drawable(mine, theirs) ? kNone : kSkeleton;
 }
 
 // The template of an entity in the world this thread steps.
@@ -526,33 +596,44 @@ KilnResult KILN_CALL why(uint32_t entity, char* out, uint32_t cap) {
     } else {
         line = "met by the drawing program " + std::to_string(c[kTapVisit]) + " times, by Kiln's stage for creatures "
                "drawn once " + std::to_string(c[kStageVisit]);
-        static constexpr std::pair<Count, const char*> kWords[] = {
-            {kNotHere, "not in the client world"},
-            {kTemplate, "another template under the id"},
-            {kNoBody, "no body yet"},
-            {kNoRenderer, "no scene or model manager"},
-            {kNoInstance, "the renderer doesn't know the body"},
-            {kWaiting, "still loading"},
-            {kNotTaken, "the game did not take the swap"},
-            {kForeign, "drawn with a model the game chose itself"}};
         for (const auto& [which, words] : kWords)
             if (c[which]) line += std::string(", ") + words + " " + std::to_string(c[which]);
     }
     {
         std::lock_guard lock(g_hook_mu);
+        if (!g_hook)
+            line += "; the drawing hook isn't in (refused " + std::to_string(g_hook_refused) +
+                    " times: a game thread stood in it or couldn't be checked), and without it nothing is changed";
         if (!g_stages_supported) {
             line += std::string("; a creature that is drawn once can't be changed on this game build: ") + g_stages_why;
         } else if (g_stages_why[0]) {
             line += std::string("; creatures drawn once wait: ") + g_stages_why;
         } else {
             for (const Stage& s : g_stages) {
+                line += std::string("; Kiln's stage on ") + s.program;
                 KilnGameWrapInfo w{};
                 w.size = sizeof w;
-                if (!s.wrap || !g_world->game_wrap_info || g_world->game_wrap_info(s.wrap, &w) != KILN_OK) continue;
+                if (!s.wrap || !g_world->game_wrap_info || g_world->game_wrap_info(s.wrap, &w) != KILN_OK) {
+                    line += " isn't in";
+                    continue;
+                }
                 if (w.state == KILN_WRAP_REFUSED || w.state == KILN_WRAP_REMOVED || w.disabled != KILN_WRAP_OK)
-                    line += std::string("; Kiln's stage on ") + s.program + " is off: " + w.detail;
+                    line += " is off";
                 else if (w.state == KILN_WRAP_PENDING)
-                    line += std::string("; Kiln's stage on ") + s.program + " isn't in yet";
+                    line += " isn't in yet";
+                else if (!w.calls)
+                    line += " hasn't run";
+                else
+                    line += " ran " + std::to_string(w.calls) + " times";
+                if (w.detail[0]) line += std::string(" (") + w.detail + ")";
+                const auto add = [&](const char* words, const std::atomic<uint32_t>& n) {
+                    if (const uint32_t v = n.load(std::memory_order_relaxed)) line += std::string(", ") + words + " " + std::to_string(v);
+                };
+                add("without the RenderScene", s.no_scene);
+                add("without the ModelComponent", s.no_component);
+                add("couldn't go through its creatures", s.not_through);
+                if (const int32_t code = s.code.load(std::memory_order_relaxed)) line += " (code " + std::to_string(code) + ")";
+                add("out of time", s.late);
             }
         }
     }

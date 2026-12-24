@@ -74,6 +74,11 @@ struct Game {
         return true;
     }
     bool can_wait() { return waits; }
+    kcm::Fit fits(const Guid& own, const Guid& model) {
+        assert(own == kHorse && !(model == own));
+        return fit;
+    }
+    kcm::Fit fit = kcm::kFits;
     bool ready(void* m, void* model, bool* failed) {
         assert(m == &manager);
         const Guid g = *static_cast<Guid*>(model);
@@ -119,7 +124,8 @@ struct World {
     }
     KilnResult clear(KilnOwner owner, uint32_t entity) { return set(owner, entity, Guid{}); }
 
-    int swaps = 0;
+    int swaps = 0, refused = 0;
+    bool full = false;  // the game makes no new body
     // A stage's pass over one creature in one world step, the create and remove done here.
     void pass(uint32_t entity, uint64_t step) {
         game.drawing = entity;
@@ -131,7 +137,9 @@ struct World {
             uint64_t modelLo, modelHi;
         } event{&game, &game.templates, &game.bodies, nullptr, 0, 0};
         table.visit(event, game, entity, step, now);
-        if (event.nextIp) {
+        if (event.nextIp && full) {
+            ++refused;
+        } else if (event.nextIp) {
             ++swaps;
             game.bodies[entity] = Body{game.next_handle++, game.target};
         }
@@ -541,9 +549,9 @@ void a_stage_changes_only_what_is_kilns_and_not_the_taps() {
     w.pass(8000, 3);
     assert(w.swaps == 1 && w.seen(8000).state == kcm::kChosen && !w.game.held);
 
-    w.game.bodies[8000].model = kSpiderStandIn;  // arachnophobia: the game's own choice
+    w.game.bodies[8000] = Body{w.game.next_handle++, kSpiderStandIn};  // arachnophobia: the game's own choice
     for (uint64_t step = 4; step < 10; ++step) w.pass(8000, step);
-    assert(w.swaps == 1 && w.counts(8000)[kcm::kForeign] == 6);
+    assert(w.swaps == 1 && w.counts(8000)[kcm::kForeign] == 2);  // it only looks every few steps
 
     w.game.bodies[8000].model = kHorse;  // one of the five came to it: the drawing program meets it now
     const uint32_t passes = w.counts(8000)[kcm::kStageVisit];
@@ -551,6 +559,70 @@ void a_stage_changes_only_what_is_kilns_and_not_the_taps() {
     w.pass(8000, 10);
     w.pass(8000, 10);
     assert(w.swaps == 1 && w.counts(8000)[kcm::kStageVisit] == passes);
+}
+
+// The creature leaves the client world in the step after its swap, before a stage has seen the new body, and comes back
+// with one the game made: that is no refused swap.
+void a_creature_that_comes_back_is_changed_again() {
+    World w;
+    w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+    assert(w.set(1, 8000, kArmour) == KILN_OK);
+    w.pass(8000, 1);
+    w.pass(8000, 2);
+    assert(w.swaps == 1);
+    w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+    w.pass(8000, 20);
+    assert(w.swaps == 2 && w.game.bodies[8000].model == kArmour && !w.counts(8000)[kcm::kNotTaken]);
+    w.pass(8000, 21);
+    assert(w.seen(8000).state == kcm::kChosen && !w.game.held);
+}
+
+// A swap the game made no body for is tried again, a few times and not in every step, and refused in the end.
+void a_swap_that_fails_is_tried_again() {
+    for (const bool for_good : {false, true}) {
+        World w;
+        w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+        assert(w.set(1, 8000, kArmour) == KILN_OK);
+        w.full = true;
+        uint64_t step = 1;
+        for (; step < 10; ++step) w.pass(8000, step);
+        assert(w.refused == 1 && w.seen(8000).state == kcm::kLoading);
+        w.full = for_good;
+        for (; step < 1000; ++step) w.pass(8000, step);
+        assert(w.seen(8000).state == (for_good ? kcm::kRefused : kcm::kChosen) && !w.game.held);
+        assert(for_good ? !w.swaps && w.refused < 10 : w.swaps == 1);
+        if (for_good) assert(w.seen(8000).reason == kcm::kNotSwapped);
+    }
+}
+
+// A body that would never be drawn is not put in, whether the skeletons differ or can't be read.
+void a_body_without_bones_is_not_put_in() {
+    for (const kcm::Fit fit : {kcm::kOtherSkeleton, kcm::kUnreadable}) {
+        World w;
+        w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+        w.game.fit = fit;
+        assert(w.set(1, 8000, kArmour) == KILN_OK);
+        for (uint64_t step = 1; step < 20; ++step) w.pass(8000, step);
+        assert(!w.swaps && !w.refused && !w.game.held && w.game.acquired == 1);
+        assert(w.seen(8000).state == kcm::kRefused && w.seen(8000).reason == kcm::kSkeleton);
+        assert(w.counts(8000)[fit == kcm::kOtherSkeleton ? kcm::kBones : kcm::kBonesUnread] == 1);
+    }
+}
+
+// Two mods want the same creature: the newest wins, and when it goes the other's model comes back, through a stage too.
+void two_mods_and_a_stage() {
+    World w;
+    w.game.bodies[8000] = Body{w.game.next_handle++, kHorse};
+    assert(w.set(1, 8000, kArmour) == KILN_OK && w.set(2, 8000, kBlack) == KILN_OK);
+    uint64_t step = 1;
+    for (; step < 5; ++step) w.pass(8000, step);
+    assert(w.swaps == 1 && w.game.bodies[8000].model == kBlack);
+    w.table.retire(2);
+    for (; step < 10; ++step) w.pass(8000, step);
+    assert(w.swaps == 2 && w.game.bodies[8000].model == kArmour && w.seen(8000).state == kcm::kChosen);
+    w.table.retire(1);
+    for (; step < 15; ++step) w.pass(8000, step);
+    assert(w.swaps == 3 && w.game.bodies[8000].model == kHorse && !w.row(8000) && !w.table.wanted() && !w.game.held);
 }
 
 // What the 5-second line is made of: each exit counted, from the row's last change.
@@ -572,10 +644,12 @@ void every_exit_is_counted() {
     w.pass(8000, 5);
     assert(w.counts(8000)[kcm::kWaiting] == 1);
     w.game.loading.clear();
-    w.pass(8000, 6);
-    w.game.bodies[8000].model = kHorse;  // the swap didn't take
-    w.pass(8000, 7);
-    assert(w.counts(8000)[kcm::kNotTaken] == 1 && w.seen(8000).reason == kcm::kNotSwapped);
+    w.full = true;
+    for (uint64_t step = 6; step < 12; ++step) w.pass(8000, step);
+    assert(w.refused == 1 && w.counts(8000)[kcm::kNotTaken] == 1);
+    w.table.note(8000, kcm::kNotMade);
+    w.table.note(9000, kcm::kNotMade);  // no row: nothing to count
+    assert(w.counts(8000)[kcm::kNotMade] == 1);
     assert(w.set(1, 8000, kBlack) == KILN_OK);
     for (const uint32_t n : w.counts(8000)) assert(!n);
 }
@@ -600,6 +674,10 @@ int main() {
     a_row_refused_when_set_changes_nothing();
     replace_makes_the_table_exactly_the_rows_and_the_table_is_bounded();
     a_stage_changes_only_what_is_kilns_and_not_the_taps();
+    a_creature_that_comes_back_is_changed_again();
+    a_swap_that_fails_is_tried_again();
+    a_body_without_bones_is_not_put_in();
+    two_mods_and_a_stage();
     every_exit_is_counted();
     std::puts("creature-model: PASS");
 }
