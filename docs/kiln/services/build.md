@@ -973,10 +973,30 @@ it, a difference in even one material or fill value keeps the whole block.
 
 In an existing world, the next successful save with this fix enabled can shrink eligible records.
 Reload that save to see the result. The host logs the record, altar and before/after chunk counts for
-each compacted record. If Kiln cannot verify the format, altar, material mapping or baked terrain,
-or if validation fails, it keeps the entire record and warns once per reason. One unavailable
-column can therefore prevent a record from shrinking. The game's 4,096-chunk collection limit
+each compacted record. If Kiln cannot verify the format, altar or material mapping, or if validation
+fails, it keeps the entire record and warns once per reason. The game's 4,096-chunk collection limit
 still applies before compaction.
+
+Since 0.2.0-dev.33.31 each 4 m block is decided on its own: a block whose original terrain isn't loaded
+stays as it is and the rest of the record still shrinks. The pass line says how many records and chunks
+stayed for that reason. Trying to read such a block asks the game to load its terrain, so a later save
+(the next autosave) can shrink it too. The first save after a world loads may still keep far bases at
+full size.
+
+### When a world no longer fits in the game's save (since 0.2.0-dev.33.31)
+
+The game builds a world save in a fixed 64 MiB buffer and refuses to load a bigger file, so Kiln does not
+enlarge it. A save that doesn't fit fails, the world file keeps the save before it, and the game retries
+five times before it ends the session without saving. `kiln.log` says:
+
+- `saves: this world save takes X of the 64 MiB ...` from 70 % on, once per further 10 % (a warning from
+  90 %), with how much of it the bases' terrain and water take and how many enlarged altar areas were saved
+  at full size;
+- `saves: this world does not fit the 64 MiB ...` when a save fails for this reason, with the last size
+  that fit.
+
+The game never resets its count of failed saves, so its five retries had to last a whole hosting session.
+Kiln now resets the count once a world save has worked again.
 
 To turn this off, set `"compactBaseTerrain": false` in the host's `kiln/config/build.json` (or the active
 profile's config directory) and restart. The optional gate is `build.voxel_save`. Water saves are independent.

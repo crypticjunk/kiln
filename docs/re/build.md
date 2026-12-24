@@ -913,8 +913,19 @@ descriptor 0. Equality uses both
 bytes of every cell. The short check cannot establish it. A chunk containing only zeros can then disappear.
 Kiln verifies each compressed block's check on decode, including blocks it proposes to omit. It re-parses
 both streams and verifies the kept descriptors, bytes and decoded cells before changing the game array.
-Missing baked data or a failed check leaves the whole record alone. This reduces total saved
-volume after collection. It cannot recover keys skipped by the original writer.
+A block whose baked brick can't be read is kept as it is, and every other block of the record is still decided on its
+own (since 0.2.0-dev.33.31; a kept block is always valid). A failed check still leaves the whole record alone. The
+session cache remembers, per chunk bytes, what was proven and which blocks weren't read; only those are read again.
+This reduces total saved volume after collection. It cannot recover keys skipped by the original writer.
+
+**Terrain that isn't loaded (static, client 27410447 / server 27410843; not run).** The column acquire looks its tile
+up through the resource handle lookup (client `0x10e8d90`, server `0x84fb20`), which stamps the entry with the resource
+system's frame counter whether or not the tile is loaded: the stamp that makes the game load it (§4, shown for the
+reader's lookup on an earlier build). So a missed read asks for the tile, and a later save reads it, with no player
+near. The first save of a session, and its retries within a few seconds, can still run before the tiles arrive: Kiln
+does not ask for them ahead of the first save, and does not remember proofs across sessions (that would need the baked
+data's identity for terrain that isn't loaded, which Kiln doesn't read). After two missed reads and no hit in a 4 m
+column, the rest of the column is not tried in that record's pass.
 
 **Baked columns.** A ready tile and a loaded resource alone do not establish that the requested
 column exists. Client `0x10d3820` and server `0x83a1b0` initialize the control and payload spans to
