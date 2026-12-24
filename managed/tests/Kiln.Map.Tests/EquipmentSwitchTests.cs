@@ -15,6 +15,8 @@ public sealed class EquipmentSwitchTests : MapTestBase, IDisposable
     public EquipmentSwitchTests()
     {
         MenuRoutes.Missing = () => _need;
+        // Once, also after a test whose tick started Kiln.Map (MenuRoutes.Start listens too).
+        PlayerLook.EquipmentManagerChanged -= MenuRoutes.Refresh;
         PlayerLook.EquipmentManagerChanged += MenuRoutes.Refresh;
         Set(false);
     }
