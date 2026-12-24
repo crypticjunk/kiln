@@ -98,6 +98,10 @@
       "4": { "wrap": "file" },
       "5": { "wrap": "file" }
     } },
+    "docs/kiln/modding/quests.md": { "cover": "listed", "fences": {
+      "4": { "wrap": "method" },
+      "5": { "wrap": "method", "stubs": ["Player player"] }
+    } },
     "docs/kiln/modding/pets.md": { "cover": "all", "fences": {
       "1": { "wrap": "file" },
       "2": { "wrap": "method" },

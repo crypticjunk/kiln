@@ -367,9 +367,9 @@ A lore entry that the mod unlocks, in a category of its own:
 
 ```csharp
 // on the server: the entry with its first page, then the second page
-Guides.Unlock(player, "my-mod:field-notes");
-Guides.Unlock(player, "my-mod:field-notes", "two");
-bool found = Guides.IsUnlocked(player, "my-mod:field-notes", "two");
+var entry = Guides.Unlock(player, "my-mod:field-notes");
+var second = Guides.Unlock(player, "my-mod:field-notes", "two");
+if (!entry.Ok || !second.Ok) Log.Warn($"{entry.Reason} {second.Reason}");
 ```
 
 - **Kind and category.** `"tutorial"` (default) is listed under Tutorials and has no category. `"lore"` is listed under Lore, which shows entries under category tiles, so give it a `category`: a game category as `"0x…"` (C#: `GuideCategoryDefinition.FromGame(note.CategoryId)` with a note of [`LoreNotes`](registries/lore.md) in that category), or your own `{ "id", "title" }` with optional `"art"` (a `UiTexture` GUID, or a game category's `"0x…"` whose tile picture to copy), `"pivot"` and `"scale"`. Your other guides name it by its `"id"`, other mods by `"your-mod:id"`.
