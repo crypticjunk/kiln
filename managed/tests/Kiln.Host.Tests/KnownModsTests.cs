@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using Kiln.Host;
 using Xunit;
 
@@ -110,5 +113,102 @@ public sealed class KnownModsTests
             ModsBackend.Current = prev;
             try { Directory.Delete(tmp, true); } catch { }
         }
+    }
+
+    private static readonly byte[] ProfileIdBytes = PinUtf8("p1");
+    private static readonly byte[] KnownModsBytes = PinUtf8(
+        """[{"id":"flameborn","loader":"shroudforge","name":"Flameborn","version":"1.2.0","installed":true,"enabled":true}]""");
+    private static nint _activeProfileTable;
+    private static int _knownModsCalls;
+
+    private static byte[] PinUtf8(string s)
+    {
+        var raw = Encoding.UTF8.GetBytes(s);
+        var pinned = GC.AllocateArray<byte>(raw.Length, pinned: true);
+        raw.CopyTo(pinned, 0);
+        return pinned;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void* FakeService(KilnStr name, uint minVersion) =>
+        name.ToString() == KilnProfileApi.Name_ && minVersion <= 1 ? (void*)_activeProfileTable : null;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static uint FakeMode() => KilnProfileApi.ModeActive;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe KilnStr FakeId() =>
+        new() { Ptr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(ProfileIdBytes)), Len = (nuint)ProfileIdBytes.Length };
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe KilnStr FakeEmptyStr() => default;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static ulong FakeGen() => 7;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static uint FakeCount(uint kind) => 0;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe int FakeGet(uint kind, uint index, KilnProfileMod* mod) => KilnAbi.ErrNotFound;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static uint FakeDropins() => 0;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe KilnStr FakeKnownMods()
+    {
+        _knownModsCalls++;
+        return new() { Ptr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(KnownModsBytes)), Len = (nuint)KnownModsBytes.Length };
+    }
+
+    [Fact]
+    public unsafe void HostProfile_Read_checks_KilnProfileApi_size_both_ways()
+    {
+        Assert.Equal(88u, KilnProfileApi.SizeV1);
+        Assert.Equal(96, sizeof(KilnProfileApi));
+
+        var api = new KilnApi { Service = &FakeService };
+
+        // 1. Pre-1.0 88-byte v1 table: accepted for v1 fields, must NOT call offset-88 KnownMods.
+        var table = new KilnProfileApi
+        {
+            Size = KilnProfileApi.SizeV1,
+            Version = KilnProfileApi.Version1,
+            Mode = &FakeMode,
+            Id = &FakeId,
+            Name = &FakeId,
+            Generation = &FakeGen,
+            Count = &FakeCount,
+            Get = &FakeGet,
+            Dropins = &FakeDropins,
+            ConfigDir = &FakeEmptyStr,
+            DataDir = &FakeEmptyStr,
+            Json = &FakeEmptyStr,
+            KnownMods = &FakeKnownMods,
+        };
+        _knownModsCalls = 0;
+        _activeProfileTable = (nint)(&table);
+        var v1 = HostProfile.Read(&api);
+        Assert.Equal(ProfileMode.Active, v1.Mode);
+        Assert.Equal("p1", v1.Id);
+        Assert.Equal(7ul, v1.Generation);
+        Assert.Empty(v1.KnownMods);
+        Assert.Equal(0, _knownModsCalls);
+
+        // 2. 1.0 96-byte table: reads KnownMods cleanly.
+        table.Size = (uint)sizeof(KilnProfileApi);
+        var v10 = HostProfile.Read(&api);
+        Assert.Equal(ProfileMode.Active, v10.Mode);
+        var mod = Assert.Single(v10.KnownMods);
+        Assert.Equal("flameborn", mod.Id);
+        Assert.Equal(ModLoader.ShroudForge, mod.Loader);
+        Assert.True(mod.IsEnabled);
+        Assert.Equal(1, _knownModsCalls);
+
+        // 3. Truncated table (< 88 bytes): safely rejected as Legacy without dereferencing v1 pointers.
+        table.Size = KilnProfileApi.SizeV1 - 8;
+        var bad = HostProfile.Read(&api);
+        Assert.Equal(ProfileMode.Legacy, bad.Mode);
     }
 }

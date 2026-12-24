@@ -4119,7 +4119,7 @@ std::vector<std::pair<std::string, std::filesystem::path>> mod_folders() {
     std::vector<fs::path> dirs;
     bool dropins = true;
     const auto* profile = static_cast<const KilnProfileApi*>(g_api->service(KilnStr{KILN_PROFILE_SERVICE, sizeof KILN_PROFILE_SERVICE - 1}, 1));
-    if (profile && profile->header.size >= sizeof(KilnProfileApi)) {
+    if (profile && profile->header.size >= KILN_PROFILE_API_V1_SIZE) {
         const uint32_t mode = profile->mode();
         if (mode == KILN_PROFILE_NO_MODS || mode == KILN_PROFILE_INVALID) return {};
         if (mode == KILN_PROFILE_ACTIVE || mode == KILN_PROFILE_ONCE) {
