@@ -1239,6 +1239,14 @@ CONTRACT_KEYS = ("kind", "applies", "ops", "readOnly", "element", "min", "max", 
 # Any change to one of these is breaking; a lock written before they were recorded takes them as an addition.
 FUNCTION_SIGNATURE_KEYS = ("thread", "params", "returns", "returnSize", "stackArgs", "tapMasks")
 FUNCTION_CONTRACT_KEYS = ("kind", "side", "stability", "symbol", "modes", "taps") + FUNCTION_SIGNATURE_KEYS
+# What a function without a single mode records but promises to nobody: it can be neither called nor hooked, only its taps
+# can. Its first modes may come with these put right; from then on they are as strict as everything else.
+FUNCTION_FIRST_MODES_KEYS = ("params", "returns", "returnSize", "stackArgs", "sret", "parameterOptions", "order")
+
+
+def first_modes(old, new):
+    """Whether a function gets its first modes: none before, some now."""
+    return old.get("modes") == [] and bool(new.get("modes"))
 
 
 def _gf_bindings(items):
@@ -1309,6 +1317,8 @@ def contract_change(old, new):
                 continue
             if k == "tapMasks" and isinstance(a, list) and isinstance(b, list) and b[:len(a)] == a:
                 add.append(f"tapMasks + {', '.join(str(x.get('name')) for x in b[len(a):])}")  # a new tap, as above
+            elif k in FUNCTION_FIRST_MODES_KEYS and first_modes(old, new):
+                add.append(f"{k} {a!r} -> {b!r} (with its first modes)")
             else:
                 brk.append(f"{k} {a!r} -> {b!r}")
         return add, brk
@@ -3669,6 +3679,13 @@ def _gf_type_info(tref, reflected_by_side, side, reg=None, explicit_size=None, i
     return ("uint64_t", "KILN_SIG_U64", 8, False)
 
 
+def _gf_priority(item):
+    """The kiln.hooks priority of an entry's or tap's link: its "order"'s, 0 without one (the higher runs first)."""
+    order = item.get("order")
+    p = order.get("priority") if isinstance(order, dict) else None
+    return p if isinstance(p, int) else 0
+
+
 def _gf_check_order(where, order, errs):
     """An entry's or tap's "order": the multiplexer link's kiln.hooks order (priority, before, after owner lists)."""
     if not isinstance(order, dict) or not order:
@@ -4025,11 +4042,12 @@ def check_function(reg, root):
                 if bn in read_map and read_map[bn] != (breg, btype):
                     errs.append(f"{bw}: write {bn!r} disagrees with read {bn!r} ({read_map[bn]} vs {(breg, btype)})")
 
-        entry_meta.append((eid or where, side, sym, modes, taps or []))
+        entry_meta.append((eid or where, side, sym, modes, taps or [], _gf_priority(entry)))
 
     # Cross-check tap symbols against top-level function symbols:
-    # A tap may share its OWN parent function's symbol ONLY when parent has modes == [].
-    for eid, side, _sym, modes, taps in entry_meta:
+    # A tap may sit on its OWN parent function's symbol. Both are links of one chain there, so when the parent has entry
+    # modes too their priorities must differ: which of the two runs first is said here, not left to who subscribed first.
+    for eid, side, _sym, modes, taps, priority in entry_meta:
         for tap in taps:
             if not isinstance(tap, dict):
                 continue
@@ -4043,8 +4061,10 @@ def check_function(reg, root):
                     continue
                 if owner != eid:
                     errs.append(f"{name}.{eid}.taps.{tn}: symbol {tsym!r} collides with function {owner} on side {s}")
-                elif modes:
-                    errs.append(f"{name}.{eid}.taps.{tn}: tap shares parent symbol {tsym!r} while parent declares entry modes {modes}")
+                elif modes and _gf_priority(tap) == priority:
+                    errs.append(f"{name}.{eid}.taps.{tn}: the tap sits on the function's own symbol {tsym!r}, and the function has "
+                                f"entry modes {modes}: give one of them an \"order\" with another priority, so that it is said "
+                                "which of the two runs first")
 
     return errs
 
