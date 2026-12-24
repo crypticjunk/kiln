@@ -5337,6 +5337,70 @@ void test_open_stability_tiers_and_first_use_logging() {
     for (KilnHandle h : {h_svc_b, h_nat_b, h_sub_b, h_cs_b, h_nat_int, h_sub_tap}) api->unsubscribe(h);
 }
 
+// A host runs its mods as many owners that call the same functions every frame. Only the first call of each mod may look
+// up its name and take the core's lock; every later one has to know it without either.
+void test_first_use_note_stays_off_the_hot_path() {
+    constexpr uint32_t kFns = 10;
+    constexpr uint32_t kMods = 80;
+    static const char* const kIds[kFns] = {"many.f0", "many.f1", "many.f2", "many.f3", "many.f4",
+                                           "many.f5", "many.f6", "many.f7", "many.f8", "many.f9"};
+    static const char* const kSyms[kFns] = {"many/F0", "many/F1", "many/F2", "many/F3", "many/F4",
+                                            "many/F5", "many/F6", "many/F7", "many/F8", "many/F9"};
+    std::vector<FuncDesc> funcs;
+    MockHost host;
+    host.side = KILN_SIDE_SERVER;
+    for (uint32_t i = 0; i < kFns; ++i) {
+        funcs.push_back({kIds[i], kIds[i], kSyms[i], "", 0x00990500u + i, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+                         KILN_GF_STABILITY_SERVICE, KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE, 1u, 0u, KILN_SIG_U64, 8u,
+                         false, nullptr, 0u});
+        host.symbols[kSyms[i]] = host.image_base + 0x170000 + i * 0x100;
+    }
+    for (uint32_t m = 0; m < kMods; ++m) {
+        host.owner_names[100 + m] = "hosted:mod-" + std::to_string(m);
+        host.advanced_mod_owners.insert(100 + m);
+    }
+
+    static std::atomic<uint64_t> name_lookups;
+    static std::string (*real_owner_name)(void*, KilnOwner);
+    static std::atomic<uint64_t> notes;
+    name_lookups = 0;
+    notes = 0;
+    GameFunctionsEnv env = host.make_env(true);
+    real_owner_name = env.owner_name;
+    env.owner_name = [](void* c, KilnOwner o) -> std::string {
+        ++name_lookups;
+        return real_owner_name(c, o);
+    };
+    env.report_non_advanced_use = [](void*, KilnOwner, std::string_view, std::string_view, uint32_t) { ++notes; };
+
+    GameFunctionsCore core(env, funcs.data(), kFns);
+    const KilnGateFunctionsApi* api = core.table();
+    auto round = [&] {
+        bool ok = true;
+        KilnCallFrame frame{};
+        for (uint32_t m = 0; m < kMods; ++m)
+            for (uint32_t i = 0; i < kFns; ++i) ok = api->call(100 + m, 0x00990500u + i, &frame) == KILN_OK && ok;
+        return ok;
+    };
+    check(round(), "first-use: every mod calls every function");
+    check(notes.load() == uint64_t{kMods} * kFns,
+          "first-use: one note per mod and function, got " + std::to_string(notes.load()));
+    const uint64_t after_first = name_lookups.load();
+    // Other threads too: what one thread learned holds for all of them.
+    std::atomic<bool> all_ok{true};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 3; ++t)
+        threads.emplace_back([&] {
+            for (int r = 0; r < 5; ++r)
+                if (!round()) all_ok = false;
+        });
+    for (auto& t : threads) t.join();
+    check(all_ok.load(), "first-use: later rounds succeed");
+    check(name_lookups.load() == after_first, "first-use: later calls look up no name and take no lock, got " +
+                                                  std::to_string(name_lookups.load() - after_first) + " lookups");
+    check(notes.load() == uint64_t{kMods} * kFns, "first-use: later calls add no note");
+}
+
 // ---- wrap(): a raw link the service knows about ----------------------------------------------------------------------
 
 namespace wraps {
@@ -5722,6 +5786,7 @@ int main() {
     test_no_caller_flag_skips_lookup();
     test_sampled_timing_and_fast_paths();
     test_open_stability_tiers_and_first_use_logging();
+    test_first_use_note_stays_off_the_hot_path();
     wraps::run();
     // The seq_cst path (Wine/Proton, TSan, no membarrier) under the same hammer; quiescent here, as the seam requires.
     GameFunctionsCore::ebr_force_symmetric_for_test();
