@@ -588,7 +588,7 @@ Blocks.Define("sourdough", new ItemBlock
     Recipe = new RecipeBlock
     {
         Station = baker,                          // handle or "baker" (cross-mod: "my-mod:baker"); instant, no Seconds needed
-        Needs = { [GameItems.Material_T1_Plant_Fibre] = 2 },
+        Needs = { ["Material_T1_Plant_Fibre"] = 2 },
     },
 });
 ```
