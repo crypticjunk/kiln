@@ -810,5 +810,82 @@ int main() {
         check(!columns.dry({10, 3, 8}), "a later hit counts too");
     }
 
+    // What one pass asks the game to load: the first missing tile of each record, and kMoreTiles more.
+    {
+        PassTiles tiles(32, 32);
+        check(tiles.of({31, 7, 0}) == tiles.of({0, 0, 31}) && tiles.of({32, 0, 0}) != tiles.of({0, 0, 0}) &&
+              tiles.of({32, 0, 0}) != tiles.of({0, 0, 32}), "a tile is 32 by 32 bricks at every height");
+        RecordReads first(tiles, true);
+        const auto at = [](int tile, int y = 0) { return Brick{tile * 32, y, 0}; };
+        check(first.may_read(at(0)), "a record's first brick is read");
+        first.note(at(0), true, true);
+        first.note(at(1), false, false);
+        check(!first.may_read(at(1, 1)) && first.may_read(at(0, 1)), "a missing tile is asked for once, a loaded one is read on");
+        int asked = 1;
+        for (int t = 2; t < 200; ++t)
+            if (first.may_read(at(t))) first.note(at(t), false, false), ++asked;
+        check(asked == 1 + int(kMoreTiles) && tiles.asked() == size_t(asked), "a pass asks for a bounded number of tiles");
+        check(first.may_read(at(0, 2)) && !first.stopped(), "loaded terrain is still read then");
+        RecordReads second(tiles, true);
+        check(second.may_read(at(300)), "a later record still asks for its own first tile");
+        second.note(at(300), false, false);
+        check(!second.may_read(at(301)) && tiles.asked() == size_t(asked) + 1, "and for no other");
+        RecordReads third(tiles, true);
+        check(third.may_read(at(1)), "a tile that was missing may have come since: the first read of a record tries it");
+        third.note(at(1), true, true);
+        check(third.may_read(at(1, 1)) && tiles.asked() == size_t(asked), "and then it is loaded for the pass");
+        // Column by column inside a loaded tile.
+        third.note({3, 0, 3}, false, true);
+        third.note({3, 1, 3}, false, true);
+        check(!third.may_read({3, 2, 3}) && third.may_read({4, 2, 3}), "a loaded tile without this column: only the column is given up");
+        RecordReads hurried(tiles, false);
+        check(!hurried.stopped() && hurried.may_read(at(0)), "without time for more a record is read as always");
+        hurried.note(at(0), true, true);
+        hurried.note(at(400), false, false);
+        check(hurried.stopped() && !hurried.may_read(at(0, 1)) && !hurried.may_read(at(401)), "up to its first missing brick");
+        PassTiles flat(0, 0);
+        check(flat.of({5, 0, 5}) != flat.of({6, 0, 5}), "an unknown tile size never divides by zero");
+        PassTiles dropped(32, 32);
+        for (uint64_t t = 0; t < kMoreTiles; ++t) {
+            check(dropped.may_ask_more(), "a tile that is loaded costs nothing");
+            dropped.note(t, true, false);
+            dropped.note(t, false, false);
+        }
+        check(!dropped.may_ask_more(), "a loaded tile the game dropped meanwhile counts when it is asked for again");
+    }
+
+    // A reader that stops: nothing proven before, the record is left at no more cost; else what was proven still goes.
+    {
+        struct Stops : Reader {
+            bool halted = false;
+            bool stopped() const { return halted; }
+            bool baked(const Brick& brick, Cells& cells) {
+                if (halted) return false;
+                if (!Reader::baked(brick, cells)) halted = true;
+                return !halted;
+            }
+        };
+        Bytes some = header(), one_left = header();
+        chunk(some, 64, {{1}, {1}, {1}});
+        chunk(one_left, 64, {{0}, {1}, {1}});
+        Cache kept;
+        const CacheScope scope{9, 0x1000, 100, 100};
+        Stops stops;
+        stops.fail_read = 2;
+        const auto left = kept.compact(scope, grown, stock, some, stops);
+        check(left.result.status == Status::Unread && left.result.bytes.empty() && stops.reads == 2 && !stops.decodes &&
+              !kept.entry_count(), "a stopped record is left as it is and not cached");
+        reader = {};
+        reader.fail_read = 2;
+        const auto part = kept.compact(scope, grown, stock, some, reader);
+        check(part.result.status == Status::Compacted && part.result.unknown_blocks == 1, "read on: one block waits");
+        chunk(some, 96, {{1}});
+        stops = {};
+        stops.fail_read = 1;
+        const auto again = kept.compact(scope, grown, stock, some, stops);
+        check(again.result.status == Status::Compacted && again.result.unknown_blocks == 2 && again.result.after == 2 && stops.reads == 1,
+              "stopped with something proven before: that still goes, the rest waits");
+    }
+
     std::printf("voxel save: %d checks passed\n", checks);
 }

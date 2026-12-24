@@ -24,9 +24,8 @@ using Cells = std::array<uint16_t, 512>;
 using Sizes = std::array<std::array<float, 3>, 6>; // original.sizes, indexed by altar level
 constexpr size_t header_size = 1 + 256 * 16;
 
-// A 4 m column of baked terrain comes from one tile. After two misses and no hit the rest of the column is not tried
-// in this record's pass, so a record whose terrain isn't loaded costs two reads a column, not one a brick. A missed read
-// still asks the game to load the tile (docs/re/build.md §16); those blocks are read at a later save.
+// A loaded tile can still lack a 4 m column, or hold one that doesn't read. After two misses and no hit the rest of the
+// column is not tried in this record's pass.
 class DryColumns {
     static constexpr uint8_t kDry = 2, kRead = UINT8_MAX;
     std::unordered_map<uint64_t, uint8_t> seen_;  // the column's misses, or kRead
@@ -41,6 +40,69 @@ public:
         auto& n = seen_[key(b)];
         if (read) n = kRead;
         else if (n < kDry) ++n;
+    }
+};
+
+// What one save pass asks the game to load. Reading a brick of a tile that isn't loaded asks for the tile, and the game
+// makes room for it by dropping tiles that nobody used in its last two frames, wherever the players are (150 MiB for
+// everything on the PC, 0.4 to 5 MiB a tile: docs/re/build.md §16). So a pass asks for the first missing tile of each
+// record, as Kiln always has, and for this many more. Everything else is asked for at a later save.
+inline constexpr size_t kMoreTiles = 32;
+
+class PassTiles {
+    std::unordered_map<uint64_t, bool> loaded_;  // the tiles this pass has read from, and whether they were loaded
+    size_t more_ = 0;
+    int32_t bricks_x_, bricks_z_;
+
+public:
+    PassTiles(uint32_t bricks_x = 32, uint32_t bricks_z = 32)
+        : bricks_x_(static_cast<int32_t>(std::max(bricks_x, 1u))), bricks_z_(static_cast<int32_t>(std::max(bricks_z, 1u))) {}
+    enum class State { Untried, Missing, Loaded };
+    uint64_t of(const Brick& b) const {
+        return (uint64_t{static_cast<uint32_t>(b[0] / bricks_x_)} << 32) | static_cast<uint32_t>(b[2] / bricks_z_);
+    }
+    State state(uint64_t tile) const {
+        const auto it = loaded_.find(tile);
+        return it == loaded_.end() ? State::Untried : it->second ? State::Loaded : State::Missing;
+    }
+    bool may_ask_more() const { return more_ < kMoreTiles; }
+    void note(uint64_t tile, bool loaded, bool first_of_record) {
+        const auto [it, is_new] = loaded_.try_emplace(tile, loaded);
+        const bool asked = !loaded && (is_new || it->second);  // the game can drop a loaded tile while the pass runs
+        it->second = loaded;
+        if (asked && !first_of_record) ++more_;
+    }
+    size_t asked() const {
+        return static_cast<size_t>(std::count_if(loaded_.begin(), loaded_.end(), [](const auto& t) { return !t.second; }));
+    }
+};
+
+// Which bricks of one record are read. Up to its first missing one every brick is, as always. After it the record goes on
+// only if this pass has time for that (`go_on`), and only into tiles that are loaded or may still be asked for.
+class RecordReads {
+    PassTiles& tiles_;
+    DryColumns columns_;
+    std::optional<uint64_t> loaded_;  // the tile of the last read, when it was loaded: most reads stay in one
+    bool go_on_, missed_ = false;
+
+public:
+    RecordReads(PassTiles& tiles, bool go_on) : tiles_(tiles), go_on_(go_on) {}
+    // Nothing more of this record is read in this pass.
+    bool stopped() const { return missed_ && !go_on_; }
+    bool may_read(const Brick& b) const {
+        if (!missed_) return true;
+        if (!go_on_ || columns_.dry(b)) return false;
+        const auto tile = tiles_.of(b);
+        if (loaded_ == tile) return true;
+        const auto state = tiles_.state(tile);
+        return state == PassTiles::State::Loaded || (state == PassTiles::State::Untried && tiles_.may_ask_more());
+    }
+    void note(const Brick& b, bool read, bool loaded) {
+        const auto tile = tiles_.of(b);
+        if (!loaded || loaded_ != tile) tiles_.note(tile, loaded, !missed_);
+        loaded_ = loaded ? std::optional(tile) : std::nullopt;
+        if (loaded) columns_.note(b, read);
+        if (!read) missed_ = true;
     }
 };
 
@@ -75,7 +137,7 @@ inline std::optional<Box> original_zone(const Box& zone, const Sizes& sizes, uin
     return stock;
 }
 
-enum class Status { Invalid, Unchanged, Compacted };
+enum class Status { Invalid, Unchanged, Compacted, Unread }; // Unread: the reader stopped, the record stays as it is
 struct Result {
     Status status = Status::Invalid;
     Bytes bytes; // only a validated replacement is returned
@@ -391,6 +453,8 @@ inline const ChunkSummary* find_chunk_summary(const std::vector<ChunkSummary>& s
 
 // Precondition: when prior_chunks is non-null, it was produced for the same stock box, material header,
 // and baked world (enforced by Cache via RegionKey + CacheScope).
+// A reader with stopped() can end its reads at a brick it could not have. A record nothing was proven for before is then
+// left (Status::Unread), at no more cost; with prior_chunks what was proven still goes and the rest waits.
 template<class Reader>
 Result compact_with_prior(View original, const Box& stock, Reader& reader,
                           const std::vector<ChunkSummary>* prior_chunks,
@@ -470,6 +534,13 @@ Result compact_with_prior(View original, const Box& stock, Reader& reader,
             if (stock.touches(brick)) continue;
             Cells saved, base;
             if (!reader.baked(brick, base)) {
+                if constexpr (requires { reader.stopped(); }) {
+                    if (!prior_chunks && reader.stopped()) {
+                        Result left;
+                        left.status = Status::Unread;
+                        return left;
+                    }
+                }
                 unknown |= bit;
                 continue;
             }

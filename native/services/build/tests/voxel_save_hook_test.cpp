@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
+#include <set>
 #include <thread>
 
 namespace kb {
@@ -43,6 +44,9 @@ void* fail_once = nullptr;
 int reads = 0, warnings = 0, infos = 0, debugs = 0;
 std::string last_info;
 int unread_x = -1;  // bricks at this x have no loaded terrain
+bool by_tile = false;  // the tiles case: a read of a tile that isn't loaded asks for it, as in the game
+std::set<std::pair<int, int>> loaded_tiles, asked_tiles;
+std::vector<std::pair<int, int>> asked_in_order;
 int sleep_in_read_ms = 0;
 const void* active_ts_table = nullptr;
 int ts_enters = 0, ts_leaves = 0, ts_depth = 0, ts_notes = 0;
@@ -73,7 +77,21 @@ uintptr_t server_world() { return 1; }
 const VoxelWorld* vox() { return &grid; }
 bool block_base_available() { return true; }
 void block_base_fault() { std::abort(); }
-int block_base_brick(uintptr_t editor, const int32_t brick[3], KilnVoxel* cells, KilnOwner) {
+int block_base_brick(uintptr_t editor, const int32_t brick[3], KilnVoxel* cells, KilnOwner, bool* loaded) {
+    if (by_tile) {
+        ++reads;
+        if (sleep_in_read_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_in_read_ms));
+        const std::pair tile{brick[0] / 32, brick[2] / 32};
+        *loaded = loaded_tiles.contains(tile);
+        if (!*loaded) {
+            asked_tiles.insert(tile);
+            asked_in_order.push_back(tile);
+            return 0;
+        }
+        std::fill_n(cells, 512, baked_cell);
+        return 1;
+    }
+    *loaded = !missing && brick[0] != unread_x;
     assert(editor == grid.voxels && (brick[0] == 8 || brick[0] == 9 || brick[0] == 24) && !brick[1] && !brick[2]);
     ++reads;
     ts_observed_in_read = ts_active_name;
@@ -646,7 +664,8 @@ int main(int argc, char** argv) {
         }
         missing = false;
         assert(infos == i0 + 2); // 1 for compacted record 0 + 1 pass summary
-        assert(last_info.find("1 record(s) keep 1 chunk(s)") != std::string::npos);
+        assert(last_info.find("1 record(s) keep 1 chunk(s) as they are and 0 more are left whole") != std::string::npos);
+        assert(last_info.find("1 tile(s) asked for") != std::string::npos);
         assert(note_enlarged == 2 && note_left == 1);  // one shrunk, one as the game built it
         active_bzs = &bzs;
 
@@ -686,6 +705,104 @@ int main(int argc, char** argv) {
         original[0] = 6;
         std::memcpy(original.data() + 1, editor.guids.data(), sizeof editor.guids);
         append_chunk(original, 192, {compressed_zero});
+
+        // A big world right after a load: 40 enlarged altars over 4 tiles each, none of them loaded. A read asks the game for
+        // the tile, and the game drops others for it, so a pass asks for one a record and kMoreTiles more. The game loads
+        // what was asked before the next save, and in a few saves every record is done.
+        {
+            constexpr int kRecords = 40, kTiles = 4;
+            std::vector<Zone> many(kRecords);
+            std::vector<Region> regions(kRecords);
+            std::vector<Bytes> records;
+            const auto tile_of = [](int record, int n) {
+                const int t = record * kTiles + n;
+                return std::pair{t % 80, 1 + t / 80};
+            };
+            for (int r = 0; r < kRecords; ++r) {
+                many[r] = zones[1];
+                many[r].altar = 10 + r;
+                many[r].id = {uint8_t(r + 1)};
+                many[r].lo[0] += int64_t{r} * 4 << 32;
+                many[r].hi[0] += int64_t{r} * 4 << 32;
+                regions[r] = {many[r].id, base.box};
+                regions[r].box.lo[0] += r * 4.0f;
+                regions[r].box.hi[0] += r * 4.0f;
+                Bytes record(header_size, 0);
+                record[0] = 6;
+                std::memcpy(record.data() + 1, editor.guids.data(), sizeof editor.guids);
+                for (int n = 0; n < kTiles; ++n) {
+                    const auto [x, z] = tile_of(r, n);
+                    const int16_t key[4] = {int16_t(x * 256), 0, int16_t(z * 256), 6};
+                    const auto* bytes = reinterpret_cast<const uint8_t*>(key);
+                    record.insert(record.end(), bytes, bytes + sizeof key);
+                    record.push_back(1);
+                    record.insert(record.end(), 63, 0);
+                }
+                records.push_back(std::move(record));
+            }
+            Array<Zone> many_bzs{many.data(), uint64_t(kRecords), uint64_t(kRecords)};
+            Array<Region> many_list{regions.data(), uint64_t(kRecords), uint64_t(kRecords)};
+            // One save: how many records are written as the header alone (everything proven), and how many as the game built them.
+            const auto save_all = [&](int* whole) {
+                ++step;
+                asked_tiles.clear();
+                asked_in_order.clear();
+                reads = 0;
+                voxel_save_begin(&many_list, &many_bzs);
+                int done = 0;
+                *whole = 0;
+                for (int r = 0; r < kRecords; ++r) {
+                    auto data = records[r];
+                    blob = {data.data(), data.size(), data.size()};
+                    auto call = gf::build::voxelSaveRecord::invoke_for_test(&blob, store, &regions[r].box, materials);
+                    assert(call.ok() && call.value == 1);
+                    done += blob.count == header_size;
+                    *whole += blob.count == records[r].size();
+                }
+                return done;
+            };
+            active_bzs = &many_bzs;
+            by_tile = true;
+            voxel_save_reset();
+            int whole = 0, done = save_all(&whole), saves = 1;
+            assert(!done && whole == kRecords);
+            assert(asked_tiles.size() == kRecords + kMoreTiles);
+            for (int r = 0; r < kRecords; ++r) assert(asked_tiles.contains(tile_of(r, 0)));  // as before: one a record at least
+            assert(asked_in_order.size() == asked_tiles.size());  // and never the same one twice
+            assert(last_info.find("40 record(s) keep 160 chunk(s) as they are and 0 more are left whole") != std::string::npos);
+            assert(last_info.find("72 tile(s) asked for") != std::string::npos);
+            while (done < kRecords) {
+                loaded_tiles.insert(asked_tiles.begin(), asked_tiles.end());
+                const int before_this = done;
+                done = save_all(&whole);
+                assert(++saves <= 5 && done >= before_this && asked_tiles.size() <= kRecords + kMoreTiles);
+            }
+            assert(note_enlarged == kRecords && note_left == 0 && last_info.find("asked for") == std::string::npos);
+            // A tile the game dropped again: what was proven stays proven.
+            loaded_tiles.clear();
+            assert(save_all(&whole) == kRecords && !reads);
+
+            // A pass that takes long already goes no further in a record than its first missing tile, and leaves it.
+            voxel_save_reset();
+            loaded_tiles = {tile_of(0, 0), tile_of(0, 1), tile_of(0, 2), tile_of(0, 3), tile_of(1, 0), tile_of(2, 1)};
+            sleep_in_read_ms = 130;
+            voxel_save_begin(&many_list, &many_bzs);
+            asked_tiles.clear();
+            reads = 0;
+            for (int r = 0; r < 4; ++r) {
+                auto data = records[r];
+                blob = {data.data(), data.size(), data.size()};
+                (void)gf::build::voxelSaveRecord::invoke_for_test(&blob, store, &regions[r].box, materials);
+                assert(blob.count == (r ? records[r].size() : header_size));  // 0: all loaded, done in full however long it takes
+                sleep_in_read_ms = 0;
+                assert(plan.stats.elapsed >= kGoOnWithin);
+            }
+            assert(asked_tiles == (std::set{tile_of(1, 1), tile_of(2, 0), tile_of(3, 0)}) && reads == 4 + 2 + 1 + 1);
+            assert(plan.stats.left == 3 && !plan.stats.unread_records);
+            voxel_save_reset();
+            by_tile = false;
+            active_bzs = &bzs;
+        }
 
         // Cross-thread voxel_save_reset() invalidates the tick thread's thread_local plan AND clears the cache.
         voxel_save_reset();
