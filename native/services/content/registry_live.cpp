@@ -1932,10 +1932,7 @@ LayerEval cfg_list_eval(uintptr_t h, uint8_t band, std::shared_ptr<Binding> owne
         }
         if (els.size() == n) return std::memcpy(out, below, 8), true;
         if (const auto* hit = find_list_copy(h, band, key)) return std::memcpy(out, hit->data(), 8), true;
-        uintptr_t lo = h, hi = h;  // the header points at the list, the list at every config, wherever each one is
-        for (const El& x : els)
-            if (x.data) lo = std::min(lo, x.data), hi = std::max(hi, x.data);
-        auto* arr = static_cast<uint8_t*>(near_alloc_between(lo, hi, els.size() * 12));
+        auto* arr = static_cast<uint8_t*>(near_alloc(h, els.size() * 12));
         if (!arr) return fail(owner, *why = "no memory near the item's configs");
         for (size_t i = 0; i < els.size(); ++i) {
             const uintptr_t el = reinterpret_cast<uintptr_t>(arr) + i * 12;

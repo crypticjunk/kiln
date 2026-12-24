@@ -267,14 +267,7 @@ bool list_with(uintptr_t header, const std::vector<SharedConfig>& adds, const ui
         if (!it->second) return *why = "the configs are out of reach", false;  // refused once: not made again at every evaluation
         arr = it->second;
     } else {
-        // Its header points at the list (for a buff record the header in Kiln's copy of the buffs too) and the list at every
-        // element, and the elements can lie in two places too far apart for one address to stand for them.
-        uintptr_t lo = header, hi = header;
-        const auto reach = [&](uintptr_t at) { lo = std::min(lo, at), hi = std::max(hi, at); };
-        if (g_buff_copy_of) reach(g_buff_copy_of(header));
-        for (const SharedConfig& x : els)
-            if (x.data) reach(x.data);
-        auto* p = static_cast<uint8_t*>(near_alloc_between(lo, hi, els.size() * 12));
+        auto* p = static_cast<uint8_t*>(near_alloc(header, els.size() * 12));
         if (!p) return *why = "no memory near the configs", false;
         arr = reinterpret_cast<uintptr_t>(p);
         for (size_t i = 0; i < els.size(); ++i) {
@@ -513,8 +506,7 @@ bool rewrite_ui_values(KilnOwner owner, uint64_t seq, uint32_t section, const GE
     const uint32_t n = static_cast<uint32_t>(rows.size());
     UiList& list = g_ui_lists[{owner, header}];
     if (n > list.capacity) {
-        const uintptr_t copy = g_buff_copy_of ? g_buff_copy_of(header) : header;  // a buff's header is in Kiln's copy too
-        auto* mem = static_cast<uint8_t*>(near_alloc_between(std::min(header, copy), std::max(header, copy), static_cast<size_t>(n) * ui_t->size));
+        auto* mem = static_cast<uint8_t*>(near_alloc(header, static_cast<size_t>(n) * ui_t->size));
         if (!mem) {
             *err = "no memory near the entry";
             return false;
@@ -641,10 +633,7 @@ void reorder(uintptr_t header, uint32_t id) {
             if (match) return;
         }
     }
-    uintptr_t lo = header, hi = header;  // the header points at the list, the list at every event, wherever each one is
-    for (const Ev& v : sorted)
-        if (v.data) lo = std::min(lo, v.data), hi = std::max(hi, v.data);
-    auto* arr = static_cast<uint8_t*>(near_alloc_between(lo, hi, n * 12));
+    auto* arr = static_cast<uint8_t*>(near_alloc(header, n * 12));
     if (!arr) return;
     const uintptr_t abase = reinterpret_cast<uintptr_t>(arr);
     for (uint32_t i = 0; i < n; ++i) {
@@ -1386,33 +1375,12 @@ void gd_pack_sections(KilnOwner owner, uint64_t seq_base, const gjson& doc, cons
 // element of such a list (impactValues.ManaCost, uiValues[0].value, sequences[0].sequence) would change the game's item and every clone of it.
 // So a clone gets its own copy of every list, recursively; strings stay shared, nothing writes to them.
 namespace {
-// Where the strings of the value at `at` point: they are shared, not copied, so a copy of the value has to reach them.
-void string_reach(const TType* decl, uintptr_t at, int depth, uintptr_t* lo, uintptr_t* hi) {
-    const TType* t = decl ? decl->resolved() : nullptr;
-    if (!t || depth > 12) return;
-    if (t->kind == K_STRUCT) {
-        for (const TField& f : t->fields) string_reach(f.type(), at + f.offset, depth + 1, lo, hi);
-    } else if (t->kind == K_ARRAY) {
-        const TType* el = t->inner();
-        el = el ? el->resolved() : nullptr;
-        if (!el || !el->size) return;
-        const uint32_t n = t->count ? t->count : t->size / el->size;
-        for (uint32_t i = 0; i < n && i < 4096; ++i) string_reach(el, at + static_cast<uintptr_t>(i) * el->size, depth + 1, lo, hi);
-    } else if (t->kind == K_BLOBSTRING) {
-        int32_t rel = 0;
-        if (rdv(at, rel) && rel) *lo = std::min(*lo, at + static_cast<intptr_t>(rel)), *hi = std::max(*hi, at + static_cast<intptr_t>(rel));
-    }
-}
-
 // Each header is read at dst: there it holds what src held, offset included, and for a game item what rules changed is already back to the game's.
 void own_node(const TType* decl, uintptr_t src, uintptr_t dst, int depth, bool game, std::string* err) {
     const TType* t = decl ? decl->resolved() : nullptr;
     if (!t || depth > 12 || !err->empty()) return;
-    // `holder` points at the copy, and the copy at the strings its `n` values of `el` share with `from`.
-    const auto copy_near = [&](uintptr_t from, size_t bytes, uintptr_t holder, const TType* el, uint32_t n, uint32_t es) -> uintptr_t {
-        uintptr_t lo = std::min(holder, from), hi = std::max(holder, from);
-        for (uint32_t i = 0; i < n; ++i) string_reach(el, from + static_cast<uintptr_t>(i) * es, depth, &lo, &hi);
-        auto* mem = static_cast<uint8_t*>(near_alloc_between(lo, hi, bytes));
+    const auto copy_near = [&](uintptr_t from, size_t bytes, uintptr_t near) -> uintptr_t {
+        auto* mem = static_cast<uint8_t*>(near_alloc(near, bytes));
         if (!mem) *err = "no memory near the item";
         else if (!rd(from, mem, bytes)) *err = "the base item's list is not readable";
         else if (game) store_originals(from, bytes, mem);
@@ -1457,7 +1425,7 @@ void own_node(const TType* decl, uintptr_t src, uintptr_t dst, int depth, bool g
             el = el ? el->resolved() : nullptr;
             const uint32_t es = el && el->size ? el->size : 12;  // a variant's record has no size of its own
             const uintptr_t data = src + static_cast<intptr_t>(rel);
-            const uintptr_t mem = copy_near(data, static_cast<size_t>(n) * es, dst, el, n, es);
+            const uintptr_t mem = copy_near(data, static_cast<size_t>(n) * es, dst);
             if (!mem) return;
             for (uint32_t i = 0; i < n; ++i)
                 own_node(el, data + static_cast<uintptr_t>(i) * es, mem + static_cast<uintptr_t>(i) * es, depth + 1, game, err);
@@ -1471,7 +1439,7 @@ void own_node(const TType* decl, uintptr_t src, uintptr_t dst, int depth, bool g
             el = el ? el->resolved() : nullptr;
             if (!el || !el->size) return;
             const uintptr_t data = src + static_cast<intptr_t>(rel);
-            const uintptr_t mem = copy_near(data, el->size, dst, el, 1, el->size);
+            const uintptr_t mem = copy_near(data, el->size, dst);
             if (!mem) return;
             own_node(el, data, mem, depth + 1, game, err);
             point(dst, dst, mem);
@@ -1482,10 +1450,9 @@ void own_node(const TType* decl, uintptr_t src, uintptr_t dst, int depth, bool g
             int32_t rel = 0;
             if (!rdv(dst, h) || !rdv(dst + 4, rel) || !rdv(dst + 8, sz) || !h || !sz || !rel) return;
             const uintptr_t data = src + 4 + static_cast<intptr_t>(rel);
-            const TType* vt = type_hash(h);
-            const uintptr_t mem = copy_near(data, sz, dst, vt, 1, sz);
+            const uintptr_t mem = copy_near(data, sz, dst);
             if (!mem) return;
-            if (vt) own_node(vt, data, mem, depth + 1, game, err);
+            if (const TType* vt = type_hash(h)) own_node(vt, data, mem, depth + 1, game, err);
             point(dst + 4, dst + 4, mem);
             return;
         }

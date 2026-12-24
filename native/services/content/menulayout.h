@@ -123,7 +123,7 @@ std::string drain_applied_text(bool clear);
 struct MenuIo {
     virtual ~MenuIo() = default;
     virtual bool read(uintptr_t address, void* out, size_t n) = 0;               // game memory, guarded
-    virtual void* alloc(uintptr_t anchor, size_t n) = 0;                            // within rel32 reach of anchor and of each other; never freed
+    virtual void* alloc(uintptr_t anchor, size_t n) = 0;                            // within rel32 reach of anchor; never freed
     virtual size_t write(std::vector<Write>& writes, uintptr_t* failed) = 0;     // write_batch: how many landed
     virtual void guid(const std::string& key, uint8_t out[16]) = 0;              // newcontent's cm_guid
     virtual void texts(uint32_t tag, const TextMap& texts) = 0;                  // newcontent's set_texts: the loca hooks answer tag
