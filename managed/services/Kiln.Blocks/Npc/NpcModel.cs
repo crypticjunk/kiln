@@ -741,7 +741,7 @@ public sealed record CreatureBlock : INpcBlock
     /// the server keeps this creature's template replicated. Unset or 0 leaves the game's own rule (100 m normal,
     /// 200 m with <c>farCulling</c>, infinite with <c>alwaysRelevant</c>). Works with older and unmodified clients
     /// (adds no client requirement). Kiln imposes no upper limit of its own; values above 400 m warn once and run as
-    /// asked (see <c>docs/kiln/modding/limits.md</c> for area sleep around 242–258 m, volumetric fog around 350 m, and
+    /// asked (see <c>docs/kiln/modding/limits.md</c> for 256 m cell unload around 258–620 m, volumetric fog around 350 m, and
     /// per-creature/per-player cost). A <c>creatures.visibilityRange</c> registry edit overrides this value.</summary>
     [RequiresCapability("world.relevance_range")]
     public double? VisibilityRange { get; init; }

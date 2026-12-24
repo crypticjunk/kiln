@@ -1548,10 +1548,11 @@ the hysteresis deadband and leaving `RelMasks.pred_inv` untouched. Every pattern
 all 12 recorded exes by `native/services/world/tests/relevance_range_sigdb_test.py` and exercised under ASan/UBSan +
 TSan by `native/services/world/tests/relevance_range_test.sh`.
 
-### Flight past the server sleep distance (~242–258 m) [dis / source check]
+### Flight when a 256 m cell unloads (~258–620 m depending on position in the cell) [dis / source check]
 
 Checking whether `World.KeepAreaLoaded` allows an airborne-only creature driven by `kiln.creature_control` flight to
-keep flying past ~242–258 m: **no, not on its own**.
+keep flying after its 256 m cell unloads (all four corners over 258 m from every player, so roughly 258–620 m horizontally
+depending on where the creature stands in its cell): **no, not on its own**.
 - `actor_is_ready_for_gameplay` (`0x7e120` on server 27410843, evaluated every 16 ticks) sets `Actor` bit 50
   (`IsReadyForGameplay`) only when **both** the 128 m level-6 `VoxelGridReady` check (`0xa56e00` → `0x84b590 == 2`) and
   the 256 m `SceneChunkLive` check (`0x671480`) succeed.
@@ -1563,7 +1564,7 @@ keep flying past ~242–258 m: **no, not on its own**.
   engine holds the body in place while `NotReady`, and `goes_on` (`line 53, 1304–1324`) holds the flight waiting
   (`f.waits = true`) for `kReadyPatience = 30 s` before terminating the lease with `LostAuthority`. Although velocity
   orders with an infinite ceiling do not depend on ground rays (`line 1815, 1851`), keeping an open-air creature flying
-  beyond 258 m requires a separate future lane: verifying live whether `FlyingStep` (`0x1d48b0`) halts on bit 50 clear
+  after cell unload requires a separate future lane: verifying live whether `FlyingStep` (`0x1d48b0`) halts on bit 50 clear
   (and if so adding a narrow airborne-only readiness override for Kiln-controlled flying bodies high above terrain) plus
   an opt-in open-air cruise flag in `flight.cpp` that suspends the 30 s `kReadyPatience` drop when ceiling is infinite
   and no landing is active.
