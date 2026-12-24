@@ -73,13 +73,15 @@ if (api->size >= offsetof(KilnApi, engine_host) + sizeof(api->engine_host) &&
 When a qualifying native mod hosts `"greeneye"`, `kiln-greeneye` steps aside before taking the process-wide Greeneye
 loader claim, starts no mods, does not hot-reload, keeps `kiln_greeneye_bridge` reachable, and writes an early
 `kiln/state/greeneye.json` marking each enabled mod stepped aside for the host (without overwriting it at exit). The
-host mod then writes its own format-1 `kiln/state/greeneye.json` (with its own `"plugin"` id). If the host mod itself
-fails to load or initialize after `kiln-greeneye` stepped aside (phase `boot` or later), Greeneye mods do not run in
-that start: Kiln logs `greeneye: <mod> was to host them and failed: <why>` and writes that failure into
-`kiln/state/greeneye.json` (`"hostFailed": true`). A host of phase `early` that fails before `kiln-greeneye` has had
-its turn is no host: `engine_host` answers `KILN_ERR_NOT_FOUND` and `kiln-greeneye` runs the mods as without it. The launcher and `kilnctl` decide by the same rules (`schema/fixtures/native-hosts/cases.json`),
-skip copying Greeneye mods into `<game>/greeneye/<id>/` while a host is active (removing Kiln's earlier copies while
-keeping player-written files), and restore normal placement when the host is switched off again.
+host mod then writes its own format-1 `kiln/state/greeneye.json`, with its own `"plugin"` id and with `"pid"` and
+`"updatedUnixMs"` (Unix time in ms), so that no later start takes the file for its own. If the host mod itself fails to
+load or initialize after `kiln-greeneye` stepped aside (phase `boot` or later), Greeneye mods do not run in that start:
+Kiln logs `greeneye: <mod> was to host them and failed: <why>` and writes that failure into `kiln/state/greeneye.json`
+(`"hostFailed": true`). A host of phase `early` that fails before `kiln-greeneye` has had its turn is no host:
+`engine_host` answers `KILN_ERR_NOT_FOUND` and `kiln-greeneye` runs the mods as without it. The launcher and `kilnctl`
+decide by the same rules (`schema/fixtures/native-hosts/cases.json`), skip copying Greeneye mods into
+`<game>/greeneye/<id>/` while a host is active (removing Kiln's earlier copies while keeping player-written files), and
+restore normal placement when the host is switched off again. Not tried in the real game yet.
 
 `gate` (0 or 1, since 0.2.0-dev.32): the Gate's generation of the mod, which Kiln declares for its owner (kiln.gate
 `declare_generation`). 1: built for the Gate: its kiln.hooks `write_owned` is the Gate's raw write (queued for the Gate's

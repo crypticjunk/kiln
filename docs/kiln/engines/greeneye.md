@@ -14,6 +14,8 @@ Kiln's copies (keeping any settings or files your mods wrote in `kiln/kept-mod-f
 Mods page, support report and Kiln Doctor show your Greeneye mods' status from `kiln/state/greeneye.json` under the
 host mod's name. If that host mod fails to start, Greeneye mods do not run in that session and Kiln reports which mod
 failed and why; switching the host mod off restores Kiln's normal Greeneye handling on the next profile activation.
+Only a host mod of phase `early` that fails before `kiln-greeneye` had its turn is different: Kiln then runs the
+Greeneye mods itself. Not tried in the real game yet.
 
 ## Install a mod
 

@@ -88,7 +88,8 @@ already inside its wrapper finishes there, and the other mods miss no frame.
 
 `call` and the game's own calls run every wrapper. `call_ex` with `BYPASS_ALL` or `DOWNSTREAM`, and `prepare_call` with
 them, start at Kiln's link once the function has had a subscriber, so wrappers above it are skipped. `state/hooks.json`
-lists a function's wrappers in the order they run (`gameFunctions.functions[].wrappers`).
+lists a function's wrappers in the order they run (`gameFunctions.functions[].wrappers`). Tested on Kiln's real
+hook chain under Wine, not in the real game yet.
 
 ## Hook ownership
 
