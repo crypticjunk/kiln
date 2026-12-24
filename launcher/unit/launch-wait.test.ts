@@ -1,8 +1,8 @@
 // The wait for a start (shell/play.ts useLaunchMemo) ends when the backend's watcher says the game has gone
 // (kiln://game "stopped", which useBackendEvents hands to noteGameStopped), also when the window never drew that game
 // as running: it closed at once, and the status that came with "started" already found it gone. The window said
-// "Starting", with Play off, for two more minutes. The watcher says "started" of each run before its "stopped": a stop
-// that comes after a Play press with no run heard of since the press is an earlier run's, late, and ends nothing.
+// "Starting", with Play off, for two more minutes. The "stopped" of a run from before Play can come after the press (the
+// watcher copies its saves first): it ends nothing.
 import { afterEach, expect, test } from "bun:test";
 import { beginGameFireHold, GAME_EXIT_GRACE_MS, gameActive, isGameActive, noteGameRunning, noteGameStopped } from "../src/shell/gameActive";
 import { rememberLaunch, useLaunchMemo } from "../src/shell/play";
@@ -32,6 +32,12 @@ test("the backend saw the game come and go before any read said it runs: the wai
   noteGameStopped(GAME);
   expect(waits()).toBe(false);
   expect(useLaunchMemo.getState().mode[GAME]).toBeUndefined();
+});
+
+test("a stop with no word of its run before it ends the wait", () => {
+  play();
+  noteGameStopped(GAME);
+  expect(waits()).toBe(false);
 });
 
 test("a game heard of before the start's own answer came (started without Steam) ends the wait too", () => {
