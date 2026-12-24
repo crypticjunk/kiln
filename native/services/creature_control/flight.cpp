@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 
 #include "../world/kiln_world_airborne_internal.h"
 #include "../world/kiln_world_lifetime_internal.h"
@@ -62,6 +63,11 @@ constexpr double kVoxelCell = 0.5, kVoxelFloorGap = 0.001953125;
 // moves a body by at most this much time in one step.
 // kiln-game-value: kept: the most the game moves a body in one server step, measured in a lab and reviewed with the ridden-flight design; no field of the game holds it
 constexpr double kEdgeMargin = 1, kEdgeStep = 0.05;
+// A way of this or less on every axis is none to the game's movement step (docs/re/flight-body.md), in metres.
+constexpr double kNoWay = 0.0005;  // kiln-game-value: kept: a float in the movement step's own code, no symbol names it
+// A body an order holds at a place stands from this way on, and moves again from that speed on. The game starts its clip
+// anew at each change, so the second is more than a target makes that creeps in steps of uneven length.
+constexpr double kHeldWay = 0.001, kHeldSpeed = 0.2;
 constexpr float kFarthestPoint = 16;  // kiln-game-value: not a game value: Kiln's bound for a point of a body, as for a flight's own body
 constexpr uint32_t kStopSequence = 20;  // Flying.stopFlyingSequence, 16 bytes (types_guard.h)
 constexpr uint32_t kRidingSwitches = KILN_WORLD_RIDING_CARRY | KILN_WORLD_RIDING_FLIGHT;
@@ -118,6 +124,9 @@ struct Flight {
     bool placed = false;  // `order` is worked out in each Pre from `place`, at `place_mps` at most (0: no limit)
     KilnVec3 place{};
     float place_mps = 0;
+    bool held = false;       // at its place: the engine sees it stand
+    bool to_place = false;   // the step before this Pre went to a place, and `before` is the velocity from before it
+    FlightVector before{};
     FlightTurn ran{};      // what the step before this Pre was given, all zero when Kiln gave it nothing
     bool shaped = false;  // `body` is what it collides with in the air (flight_contact.h)
     KilnFlightBody body{};
@@ -1774,6 +1783,7 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
             }
             const bool flying = (flags & kFlying) != 0, grounded = (flags & kGrounded) != 0;
             if (f.velocity_order && f.placed) aim_at_place(f, moved_for);
+            const bool went_to_place = std::exchange(f.to_place, false);
             // What ends a landing or a fall. A take-off asks for the ground itself.
             const bool down = grounded || (f.newer && !flying && in_water(f.authority.body.entity));
             if (f.phase == FlightPhase::Falling) {
@@ -1818,6 +1828,11 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
                 f.clearance = -1;
                 continue;
             }
+            // The speed of a step to a place is a way over a step's length, and no speed the body shall go on with: one metre
+            // is 60 m/s. What it had before is left, unless it came to the place more slowly.
+            const FlightVector measured = actual;
+            if (went_to_place && std::hypot(actual.x, actual.y, actual.z) > std::hypot(f.before.x, f.before.y, f.before.z))
+                actual = f.before;
             if (flying) look_down(f);
             f.clearance = flying && f.ground == KILN_FLIGHT_GROUND_FOUND ? f.height : -1;
             // The two modes need the ground below for their ceiling alone: with an open one they fly without it too.
@@ -1876,8 +1891,10 @@ void flight_pre(uint64_t next_epoch, uint32_t broker_id, const KilnTickInfo* tic
                 f.velocity = ordered ? f.order : FlightVector{actual.x, -(kRunSink + f.landing.fall), actual.z};
                 f.coasting = true;
                 const double length = std::hypot(static_cast<double>(f.velocity.x), f.velocity.y, f.velocity.z);
-                // A body an order holds where it is: the way left is rounding, and the engine shall see it stand.
-                if (length > 0 && !(ordered && f.placed && length * moved_for < 0.001))
+                f.to_place = ordered && f.placed;
+                f.before = measured;
+                f.held = f.to_place && (length * moved_for < kHeldWay || (f.held && length < kHeldSpeed));
+                if (length > 0 && !f.held)
                     move = {static_cast<float>(f.velocity.x / length), static_cast<float>(f.velocity.y / length),
                             static_cast<float>(f.velocity.z / length)};
             } else if (steer) {
@@ -2177,20 +2194,21 @@ void tell_contact(const Flight& f, KilnFlightReading* out) {
 }
 
 // Where the body will be once the engine has moved it by what this step's frame gives it. Kiln's Pre built the frame and
-// the movement runs after the mods. A body the game holds stays, and so does one that no step is left to move. With
-// flights_mu held.
+// the movement runs after the mods. A body the game holds stays, and so does one that no step is left to move. In the step
+// that sends the stop event the engine flies the body itself. With flights_mu held.
 void tell_ahead(const Flight& f, KilnFlightReading* out) {
     const KilnEntity entity = f.authority.body.entity;
     const auto frame = std::find_if(frames.begin(), frames.end(), [&](const Frame& x) {
-        return x.authority.body.entity == entity && x.flying && !x.quiet;
+        return x.authority.body.entity == entity && x.flying && !x.quiet && !x.stop;
     });
     KilnVec3 p{};
     if ((!f.waits && frame == frames.end()) || !position_of(entity, p)) return;
     float seconds = 0;
     if (!f.waits && !std::atomic_ref(frame->stores_observed).load(std::memory_order_relaxed)) {
         seconds = frame->seconds;
-        p = {p.x + double{frame->velocity.x} * seconds, p.y + double{frame->velocity.y} * seconds,
-             p.z + double{frame->velocity.z} * seconds};
+        const double x = double{frame->velocity.x} * seconds, y = double{frame->velocity.y} * seconds,
+                     z = double{frame->velocity.z} * seconds;
+        if (std::max({std::abs(x), std::abs(y), std::abs(z)}) > kNoWay) p = {p.x + x, p.y + y, p.z + z};
     }
     out->ahead = p;
     out->ahead_seconds = seconds;
