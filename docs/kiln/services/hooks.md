@@ -51,6 +51,42 @@ boundary (`INT32_MIN`), `KILN_GF_SUB_TYPED_ISOLATED`, and link aliases remain re
 `KILN_GF_ERR_STABILITY_DENIED` remains defined in the ABI; only the host's community library catalog projection
 answers it now.
 
+### Wrap a function: one native hook that calls the game in the middle
+
+A before handler and an after handler cannot be made from one function. A native mod that has its hook as one function,
+with the game's own signature, uses `wrap` (the last member of the table; C# mods use before, after and override):
+
+- `wrap` places a [raw link](#a-raw-link-any-signature) for your owner on the function's address. The checks are those of
+  `subscribe`, and the entry must allow before, after or override. An entry that only names a place inside a function
+  has none of these, so there is no whole function to wrap; neither would one whose code the game shares among several
+  functions, where a hook would run for all of them.
+- Several wrappers are no conflict: all of them run, in [hook order](#order), in one chain with other mods' raw links.
+  Kiln's before, after, override and observe subscribers of the function are one link of that chain, at priority 0;
+  their own priorities do not order them against wrappers. A wrapper that does not call `original` skips the rest.
+- `unsubscribe` and your mod's end take it out without waiting. A call that is already inside still runs your code, so
+  keep the module loaded. Faults in a wrapper are not caught.
+
+```cpp
+#include "game_functions/ui.g.h"  // kiln::gate::functions::ui::commandLoop and the service's table
+
+static void (*g_next)(void* application);  // the rest of the chain, then the game
+static void MyCommandLoop(void* application) {
+    // before the game's command pump
+    g_next(application);
+    // after it
+}
+
+// At start, with gf = the kiln.gate.functions table and self = your owner:
+KilnHandle wrap = 0;
+if (gf->header.size >= offsetof(KilnGateFunctionsApi, wrap) + sizeof(gf->wrap))
+    gf->wrap(self, kiln::gate::functions::ui::commandLoop::kStableId, nullptr,
+             reinterpret_cast<void*>(&MyCommandLoop), reinterpret_cast<void**>(&g_next), &wrap);
+```
+
+`call` and the game's own calls run every wrapper. `call_ex` with `BYPASS_ALL` or `DOWNSTREAM`, and `prepare_call` with
+them, start at Kiln's link once the function has had a subscriber, so wrappers above it are skipped. `state/hooks.json`
+lists a function's wrappers in the order they run (`gameFunctions.functions[].wrappers`).
+
 ## Hook ownership
 
 Why this matters:

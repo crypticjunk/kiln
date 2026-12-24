@@ -14,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <new>
 #include <optional>
@@ -654,7 +655,7 @@ struct OrigScope {
     OrigScope& operator=(const OrigScope&) = delete;
 };
 
-enum class HandleKind : uint8_t { Entry, Tap, DynamicEntry };
+enum class HandleKind : uint8_t { Entry, Tap, DynamicEntry, Wrap };
 
 struct HandleEntry {
     HandleKind kind = HandleKind::Entry;
@@ -1041,6 +1042,7 @@ struct GameFunctionsCore::Impl {
         uintptr_t address = 0;
         uintptr_t rva = 0;
         bool hooked = false;
+        bool wrapped = false;  // a wrapper's raw link was placed here: the detour stays, as a subscription's does (mu)
         std::atomic<bool> checked_entry{false};
         size_t patch_len = 0;
         std::atomic<uint64_t> fault_count{0};
@@ -1093,6 +1095,22 @@ struct GameFunctionsCore::Impl {
     uint64_t next_seq = 1;
     std::unordered_map<KilnHandle, HandleEntry> handles;
     std::unordered_map<KilnHandle, uint32_t> fake_handles;
+
+    // wrap(): each is a kiln.hooks raw link the dispatch never sees. One vector for all functions: few, and two entries
+    // can name one address. Under mu; added only under install_mu.
+    struct Wrap {
+        KilnHandle handle = 0;  // ours (unsubscribe)
+        KilnHandle link = 0;    // kiln.hooks'
+        KilnOwner owner = 0;
+        uint32_t func_idx = 0;
+        uintptr_t target = 0;
+        void* fn = nullptr;
+        int32_t priority = 0;
+        bool newest_first = false;
+        std::string owner_name;
+        std::string label;
+    };
+    std::vector<Wrap> wraps;
 
     // Host-admitted dynamic community functions (cold miss path only; never touches built-in HotFunc/LUT).
     std::atomic<uint32_t> dyn_count{0};
@@ -2160,7 +2178,7 @@ struct GameFunctionsCore::Impl {
         for (uint32_t fi = 0; fi < num_funcs; ++fi) {
             const ColdFunc& cf = cold_funcs[fi];
             if (!(!skip_is_tap && fi == skip_func)) {
-                if ((cf.hooked || !cf.subs.empty()) && overlaps(cf.address, cf.patch_len)) return true;
+                if ((cf.hooked || cf.wrapped || !cf.subs.empty()) && overlaps(cf.address, cf.patch_len)) return true;
             }
             for (uint32_t ti = 0; ti < cf.tap_count; ++ti) {
                 if (skip_is_tap && fi == skip_func && ti == skip_tap) continue;
@@ -4029,6 +4047,130 @@ KilnResult GameFunctionsCore::subscribe_tap(KilnOwner owner, const KilnGameFuncT
     return KILN_OK;
 }
 
+// A wrapper is a kiln.hooks raw link with a record here: nothing of it is in the entry plan, and no call pays for it.
+// install_mu makes wraps one at a time and serialises them with first hooks (the overlap rule); no lock of the core is
+// held while the link calls anything.
+KilnResult GameFunctionsCore::wrap(KilnOwner owner, uint32_t stable_id, const KilnHookOrder* order, void* fn,
+                                   void** original, KilnHandle* out) {
+    if (out) *out = 0;
+    if (!fn) return KILN_ERR_INVALID_ARGUMENT;
+    KilnHookOrder ord{};
+    if (order) {
+        constexpr uint32_t kBase = offsetof(KilnHookOrder, flags);  // flags was appended in dev.21
+        if (order->size < kBase || !str_valid(order->label) || !str_valid(order->before) || !str_valid(order->after))
+            return KILN_ERR_INVALID_ARGUMENT;
+        std::memcpy(&ord, order, std::min<size_t>(order->size, sizeof(ord)));
+    }
+    ord.size = sizeof(ord);
+
+    const OwnerAccess oa = impl_->check_owner_access(owner);
+    if (!oa.alive) return KILN_ERR_REVOKED;
+
+    const uint32_t func_idx = impl_->find_func_idx(stable_id);
+    if (func_idx == kNoIndex) {
+        // A community function is a managed delegate: there is no game code of its own for a native link.
+        if (impl_->dyn_count.load(std::memory_order_acquire) != 0) {
+            std::lock_guard l(impl_->mu);
+            if (impl_->dyn_by_stable.find(stable_id) != impl_->dyn_by_stable.end()) return KILN_GF_ERR_MODE_DENIED;
+        }
+        return KILN_ERR_NOT_FOUND;
+    }
+    Impl::HotFunc& hf = impl_->hot_funcs[func_idx];
+    Impl::ColdFunc& cf = impl_->cold_funcs[func_idx];
+    if (!hf.side_ok) return KILN_GF_ERR_WRONG_SIDE;
+    // A wrapper does what a BEFORE, an AFTER and an OVERRIDE do. An entry that offers none of them (call-only, or only
+    // taps: a place inside a function) takes no wrapper either.
+    if ((hf.modes & (KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER | KILN_GF_MODE_OVERRIDE)) == 0)
+        return KILN_GF_ERR_MODE_DENIED;
+    if (!impl_->env.install_wrap || !impl_->env.remove_wrap) return KILN_ERR_UNAVAILABLE;
+
+    Impl::Wrap rec;
+    rec.owner = owner;
+    rec.func_idx = func_idx;
+    rec.fn = fn;
+    rec.priority = ord.priority;
+    rec.newest_first = (ord.flags & KILN_HOOK_NEWEST_FIRST) != 0;
+    rec.owner_name = impl_->name_of_owner(owner);
+    rec.label = ord.label.len ? std::string(sv(ord.label)) : cf.id;
+    ord.label = KilnStr{rec.label.data(), rec.label.size()};
+    const std::string owner_label = rec.owner_name;
+
+    KilnHandle handle = 0;
+    KilnHandle link = 0;
+    {
+        std::lock_guard ilock(impl_->install_mu);
+        if (!impl_->func_capability_enabled(func_idx)) return KILN_ERR_UNAVAILABLE;
+        const uintptr_t target = impl_->ensure_func_resolved(func_idx);
+        if (target == 0) return KILN_ERR_UNAVAILABLE;
+        rec.target = target;
+        {
+            // Everything that can fail is done before the link is placed.
+            std::lock_guard l(impl_->mu);
+            if (!cf.hooked && !cf.wrapped && cf.subs.empty() &&
+                impl_->has_overlapping_hook_locked(target, func_idx, 0u, false))
+                return KILN_ERR_UNAVAILABLE;
+            impl_->wraps.reserve(impl_->wraps.size() + 1);
+            handle = impl_->next_handle++;
+            rec.handle = handle;
+            impl_->handles.emplace(handle, HandleEntry{HandleKind::Wrap, func_idx, 0});
+        }
+        const auto forget = [&] {
+            std::lock_guard l(impl_->mu);
+            impl_->handles.erase(handle);
+        };
+        KilnResult rc = KILN_ERR_INTERNAL;
+        try {
+            // `original` goes to kiln.hooks as it is: it is written before `fn` can be reached.
+            rc = impl_->env.install_wrap(impl_->env.ctx, owner, target, &ord, fn, original, &link);
+        } catch (...) {
+            forget();
+            throw;
+        }
+        if (rc != KILN_OK || link == 0) {
+            forget();
+            return rc != KILN_OK ? rc : static_cast<KilnResult>(KILN_ERR_UNAVAILABLE);
+        }
+        rec.link = link;
+        size_t patch_len = 0;
+        try {
+            patch_len = impl_->installed_patch_len(target);
+        } catch (...) {  // the overlap rule then counts kMinPatchBytes
+        }
+        bool gone = false;
+        {
+            std::lock_guard l(impl_->mu);
+            cf.wrapped = true;
+            if (!cf.hooked) cf.patch_len = patch_len;
+            // The same fn at this address again: kiln.hooks replaced that link, so its record goes with it.
+            for (auto it = impl_->wraps.begin(); it != impl_->wraps.end();) {
+                if (it->fn == fn && it->target == target) {
+                    impl_->handles.erase(it->handle);
+                    it = impl_->wraps.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            // Asked under mu, which revoke_owner takes: an owner that ended meanwhile keeps no wrapper.
+            if (!impl_->owner_is_alive(owner)) {
+                impl_->handles.erase(handle);
+                gone = true;
+            } else {
+                impl_->wraps.push_back(std::move(rec));  // reserved above
+            }
+        }
+        if (gone) {
+            (void)impl_->env.remove_wrap(impl_->env.ctx, link);
+            return KILN_ERR_REVOKED;
+        }
+    }
+    if (out) *out = handle;
+    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) {
+        impl_->note_mod_use_slow(func_idx, owner, owner_label, false);
+    }
+    if (impl_->env.notify_changed) impl_->env.notify_changed(impl_->env.ctx);
+    return KILN_OK;
+}
+
 KilnResult GameFunctionsCore::unsubscribe(KilnHandle h) {
     if (h == 0) return KILN_ERR_NOT_FOUND;
 
@@ -4037,6 +4179,7 @@ KilnResult GameFunctionsCore::unsubscribe(KilnHandle h) {
     std::shared_ptr<const EntryPlan> old_entry_plan;
     std::shared_ptr<const TapPlan> old_tap_plan;
     std::shared_ptr<DynamicEntry> dyn_owner;
+    KilnHandle wrap_link = 0;
     {
         std::lock_guard l(impl_->mu);
         const auto hit = impl_->handles.find(h);
@@ -4044,7 +4187,14 @@ KilnResult GameFunctionsCore::unsubscribe(KilnHandle h) {
         const HandleEntry he = hit->second;
         impl_->handles.erase(hit);
 
-        if (he.kind == HandleKind::DynamicEntry) {
+        if (he.kind == HandleKind::Wrap) {
+            const auto it = std::find_if(impl_->wraps.begin(), impl_->wraps.end(),
+                                         [h](const auto& w) { return w.handle == h; });
+            if (it != impl_->wraps.end()) {
+                wrap_link = it->link;
+                impl_->wraps.erase(it);
+            }
+        } else if (he.kind == HandleKind::DynamicEntry) {
             const auto dit = impl_->dyn_by_stable.find(he.dyn_stable_id);
             if (dit != impl_->dyn_by_stable.end() && dit->second->generation == he.dyn_generation) {
                 dyn_owner = dit->second;
@@ -4079,6 +4229,13 @@ KilnResult GameFunctionsCore::unsubscribe(KilnHandle h) {
             }
         }
     }
+    if (wrap_link) {
+        // Nothing else to retire, and no reclaim here: this path waits for no call and runs nobody's destroy_user.
+        // (kiln.hooks answers "not found" when the link is gone already.)
+        (void)impl_->env.remove_wrap(impl_->env.ctx, wrap_link);
+        if (impl_->env.notify_changed) impl_->env.notify_changed(impl_->env.ctx);
+        return KILN_OK;
+    }
     if (dyn_owner && dyn_owner->on_unsub && !dyn_owner->retired.load(std::memory_order_acquire)) {
         try {
             dyn_owner->on_unsub(dyn_owner->host_ctx, dyn_owner->generation, h);
@@ -4108,6 +4265,23 @@ uint32_t GameFunctionsCore::revoke_owner(KilnOwner owner) {
     bool dyn_changed = false;
     old_entry_plans.reserve(impl_->num_funcs);
     old_tap_plans.reserve(impl_->num_taps);
+
+    // The wrappers first, so they are out before any of this owner's destroy_user runs. One at a time, outside mu: no
+    // allocation, no wait.
+    for (;;) {
+        KilnHandle link = 0;
+        {
+            std::lock_guard l(impl_->mu);
+            const auto it = std::find_if(impl_->wraps.begin(), impl_->wraps.end(),
+                                         [owner](const auto& w) { return w.owner == owner; });
+            if (it == impl_->wraps.end()) break;
+            link = it->link;
+            impl_->handles.erase(it->handle);
+            impl_->wraps.erase(it);
+        }
+        (void)impl_->env.remove_wrap(impl_->env.ctx, link);
+        ++removed;
+    }
 
     {
         std::lock_guard l(impl_->mu);
@@ -5096,6 +5270,36 @@ std::string GameFunctionsCore::report_json_string() {
     for (size_t di = 0; di < dyn_snap.size(); ++di) {
         dyn_alive[di] = impl_->owner_is_alive(dyn_snap[di]->provider_owner);
     }
+    // The wrappers in the order they run, by function. The order is kiln.hooks', asked outside mu_.
+    std::vector<Impl::Wrap> wrap_snap;
+    {
+        std::lock_guard l(impl_->mu);
+        wrap_snap = impl_->wraps;
+    }
+    std::map<uint32_t, std::vector<const Impl::Wrap*>> wrap_rows;
+    {
+        std::map<uintptr_t, std::pair<bool, std::vector<KilnHandle>>> chains;  // target -> known, links in order
+        std::map<KilnHandle, size_t> place;
+        for (const auto& w : wrap_snap) {
+            auto [it, fresh] = chains.try_emplace(w.target);
+            auto& [known, links] = it->second;
+            if (fresh) {
+                known = impl_->env.chain_order && impl_->env.chain_order(impl_->env.ctx, w.target, &links);
+                for (size_t i = 0; known && i < links.size(); ++i) place[links[i]] = i;
+            }
+            // A link kiln.hooks no longer has (its fn installed again, or taken out there) is not a wrapper any more.
+            if (known && !place.count(w.link)) continue;
+            wrap_rows[w.func_idx].push_back(&w);
+        }
+        for (auto& [fi, rows] : wrap_rows) {
+            std::sort(rows.begin(), rows.end(), [&](const Impl::Wrap* a, const Impl::Wrap* b) {
+                const auto pa = place.find(a->link), pb = place.find(b->link);
+                if (pa != place.end() && pb != place.end()) return pa->second < pb->second;
+                if (a->priority != b->priority) return a->priority > b->priority;
+                return a->handle < b->handle;
+            });
+        }
+    }
 
     uint64_t cnt_registered = impl_->num_funcs;
     uint64_t cnt_resolved = 0;
@@ -5105,6 +5309,7 @@ std::string GameFunctionsCore::report_json_string() {
     uint64_t cnt_conflicts = 0;
     uint64_t cnt_calls = 0;
     uint64_t cnt_faults = 0;
+    uint64_t cnt_wrappers = 0;
 
     ojson jfuncs = ojson::array();
     ojson jconflicts = ojson::array();
@@ -5202,7 +5407,21 @@ std::string GameFunctionsCore::report_json_string() {
                 }
             }
 
-            if (cf.hooked || !active_subs.empty() || fcalls > 0 || ffaults > 0 || has_conflict || any_tap_active) {
+            ojson jwraps = ojson::array();
+            if (const auto wit = wrap_rows.find(i); wit != wrap_rows.end()) {
+                for (const Impl::Wrap* w : wit->second) {
+                    jwraps.push_back({
+                        {"owner", w->owner_name},
+                        {"priority", w->priority},
+                        {"newestFirst", w->newest_first},
+                        {"label", w->label},
+                    });
+                }
+                cnt_wrappers += jwraps.size();
+            }
+
+            if (cf.hooked || !active_subs.empty() || fcalls > 0 || ffaults > 0 || has_conflict || any_tap_active ||
+                !jwraps.empty()) {
                 ojson jsubs = ojson::array();
                 for (const SubRecord* s : active_subs) {
                     jsubs.push_back({
@@ -5226,6 +5445,7 @@ std::string GameFunctionsCore::report_json_string() {
                 jf["calls"] = fcalls;
                 jf["faults"] = ffaults;
                 jf["subscribers"] = std::move(jsubs);
+                if (!jwraps.empty()) jf["wrappers"] = std::move(jwraps);
                 if (!jtaps.empty()) jf["taps"] = std::move(jtaps);
                 jfuncs.push_back(std::move(jf));
             }
@@ -5306,6 +5526,7 @@ std::string GameFunctionsCore::report_json_string() {
         {"conflicts", cnt_conflicts},
         {"calls", cnt_calls},
         {"faults", cnt_faults},
+        {"wrappers", cnt_wrappers},
     };
     doc["functions"] = std::move(jfuncs);
     doc["conflicts"] = std::move(jconflicts);
@@ -5423,6 +5644,11 @@ KilnResult KILN_CALL b_prepare_call(KilnOwner o, uint32_t sid, int32_t below_pri
     auto* c = active_core();
     return c ? c->prepare_call(o, sid, below_priority, flags, out_target) : KILN_ERR_UNAVAILABLE;
 }
+KilnResult KILN_CALL b_wrap(KilnOwner o, uint32_t sid, const KilnHookOrder* order, void* fn, void** original,
+                            KilnHandle* out) {
+    auto* c = active_core();
+    return c ? c->wrap(o, sid, order, fn, original, out) : KILN_ERR_UNAVAILABLE;
+}
 void KILN_CALL b_note_call_fault(uint32_t sid, uintptr_t target, unsigned long code) {
     auto* c = active_core();
     if (c) c->note_call_fault(sid, target, code);
@@ -5455,6 +5681,7 @@ const KilnGateFunctionsApi kBoundTable = {
     &b_tap_address,
     &b_prepare_call,
     &b_note_call_fault,
+    &b_wrap,
 };
 
 }  // namespace

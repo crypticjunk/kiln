@@ -95,6 +95,32 @@ struct MockHost {
     bool throw_on_resolve = false;    // env.resolve_symbol throws (an allocation failure inside the host)
     struct ResolveThrow {};
 
+    // env.install_wrap / remove_wrap / chain_order: a stand-in for kiln.hooks' raw links (the real chain's order and
+    // live behaviour are hooks_gate_test's). Order here: priority, then placement, NEWEST_FIRST ones first and newest.
+    struct WrapLink {
+        KilnHandle handle = 0;
+        KilnOwner owner = 0;
+        uintptr_t target = 0;
+        void* fn = nullptr;
+        int32_t priority = 0;
+        bool newest_first = false;
+        std::string label, before, after;
+        bool live = true;
+    };
+    std::vector<WrapLink> wrap_links;  // under mu
+    KilnHandle next_wrap_link = 5000;
+    int wrap_removes = 0;
+    KilnResult wrap_install_rc = KILN_OK;
+    bool wrap_chain_known = true;
+    std::function<void()> during_wrap_install;  // inside env.install_wrap, after the link is placed, outside mu
+    std::function<void()> during_wrap_remove;   // inside env.remove_wrap, outside mu
+
+    size_t live_wrap_links() {
+        std::lock_guard l(mu);
+        return static_cast<size_t>(
+            std::count_if(wrap_links.begin(), wrap_links.end(), [](const WrapLink& w) { return w.live; }));
+    }
+
     int orig_frame_calls = 0;
     uint64_t orig_frame_ret = 0x5555ull;
     int call_with_frame_calls = 0;
@@ -189,6 +215,58 @@ struct MockHost {
                 return KILN_OK;
             };
         }
+        e.install_wrap = [](void* c, KilnOwner owner, uintptr_t target, const KilnHookOrder* order, void* fn,
+                            void** original, KilnHandle* out) -> KilnResult {
+            auto* h = static_cast<MockHost*>(c);
+            const auto text = [](KilnStr t) { return t.len ? std::string(t.ptr, t.len) : std::string(); };
+            std::function<void()> during;
+            {
+                std::lock_guard l(h->mu);
+                if (h->wrap_install_rc != KILN_OK) return h->wrap_install_rc;
+                for (auto& w : h->wrap_links)
+                    if (w.live && w.target == target && w.fn == fn) w.live = false;
+                if (original) *original = reinterpret_cast<void*>(target + 0x20000000ull);
+                *out = h->next_wrap_link++;
+                h->wrap_links.push_back({*out, owner, target, fn, order->priority,
+                                         (order->flags & KILN_HOOK_NEWEST_FIRST) != 0, text(order->label),
+                                         text(order->before), text(order->after), true});
+                during = h->during_wrap_install;
+            }
+            if (during) during();
+            return KILN_OK;
+        };
+        e.remove_wrap = [](void* c, KilnHandle link) -> KilnResult {
+            auto* h = static_cast<MockHost*>(c);
+            std::function<void()> during;
+            KilnResult rc = KILN_ERR_NOT_FOUND;
+            {
+                std::lock_guard l(h->mu);
+                ++h->wrap_removes;
+                for (auto& w : h->wrap_links)
+                    if (w.live && w.handle == link) {
+                        w.live = false;
+                        rc = KILN_OK;
+                    }
+                during = h->during_wrap_remove;
+            }
+            if (during) during();
+            return rc;
+        };
+        e.chain_order = [](void* c, uintptr_t target, std::vector<KilnHandle>* out) -> bool {
+            auto* h = static_cast<MockHost*>(c);
+            std::lock_guard l(h->mu);
+            if (!h->wrap_chain_known) return false;
+            std::vector<const WrapLink*> live;
+            for (const auto& w : h->wrap_links)
+                if (w.live && w.target == target) live.push_back(&w);
+            std::stable_sort(live.begin(), live.end(), [](const WrapLink* a, const WrapLink* b) {
+                if (a->priority != b->priority) return a->priority > b->priority;
+                if (a->newest_first != b->newest_first) return a->newest_first;
+                return a->newest_first && a->handle > b->handle;
+            });
+            for (const WrapLink* w : live) out->push_back(w->handle);
+            return true;
+        };
         e.call_original_frame = [](void* c, KilnCallFrame* frame) -> KilnResult {
             auto* h = static_cast<MockHost*>(c);
             std::lock_guard l(h->mu);
@@ -2972,12 +3050,12 @@ void test_state_and_tap_state() {
     check(api->header.size >= offsetof(KilnGateFunctionsApi, tap_state) + sizeof(api->tap_state) && api->state &&
               api->tap_state,
           "state: table carries state and tap_state");
-    check(sizeof(KilnGateFunctionsApi) == 208 && offsetof(KilnGateFunctionsApi, state) == 160 &&
+    check(sizeof(KilnGateFunctionsApi) == 216 && offsetof(KilnGateFunctionsApi, state) == 160 &&
               offsetof(KilnGateFunctionsApi, tap_state) == 168 && offsetof(KilnGateFunctionsApi, address) == 176 &&
               offsetof(KilnGateFunctionsApi, tap_address) == 184 &&
               offsetof(KilnGateFunctionsApi, prepare_call) == 192 &&
-              offsetof(KilnGateFunctionsApi, note_call_fault) == 200,
-          "state: appended after call_ex (160 -> 176 -> 208 bytes)");
+              offsetof(KilnGateFunctionsApi, note_call_fault) == 200 && offsetof(KilnGateFunctionsApi, wrap) == 208,
+          "state: appended after call_ex (160 -> 176 -> 208 -> 216 bytes)");
 
     auto agree = [&](uint32_t id, const char* what) {
         KilnGameFuncInfo fi{};
@@ -4350,7 +4428,7 @@ void test_asymmetric_ebr_mt_hammer() {
           "ebr-hammer: 8 readers + 2 writers completed with zero UAF and exact destroy_user reclamation");
 }
 
-// ---- Test 28: Additive tail ABI prefix compatibility (152/160/176/208B) + 48/56B descriptors ------------------------
+// ---- Test 28: Additive tail ABI prefix compatibility (152/160/176/208/216B) + 48/56B descriptors ------------------------
 void test_old_table_prefixes_and_descriptor_sizes() {
     static const TapDesc kAbiTaps[] = {
         {"aTap", "abi/Tap", "", KILN_GF_TAP_OBSERVE, false, KILN_GF_REG_RAX, 0ull},
@@ -4366,15 +4444,16 @@ void test_old_table_prefixes_and_descriptor_sizes() {
     GameFunctionsCore core(host.make_env(true), kAbiFuncs, 1);
     const KilnGateFunctionsApi* full = core.table();
 
-    check(sizeof(KilnGateFunctionsApi) == 208 && full->header.size == 208 &&
+    check(sizeof(KilnGateFunctionsApi) == 216 && full->header.size == 216 &&
               offsetof(KilnGateFunctionsApi, call_ex) == 152 && offsetof(KilnGateFunctionsApi, state) == 160 &&
               offsetof(KilnGateFunctionsApi, address) == 176 && offsetof(KilnGateFunctionsApi, tap_address) == 184 &&
               offsetof(KilnGateFunctionsApi, prepare_call) == 192 &&
-              offsetof(KilnGateFunctionsApi, note_call_fault) == 200,
-          "abi-prefix: exact additive v1 tail layout (152/160/176/208 bytes)");
+              offsetof(KilnGateFunctionsApi, note_call_fault) == 200 && offsetof(KilnGateFunctionsApi, wrap) == 208,
+          "abi-prefix: exact additive v1 tail layout (152/160/176/208/216 bytes)");
 
-    // Simulate older 152-byte (pre-call_ex), 160-byte (pre-state), and 176-byte (pre-address/prepare_call) table views.
-    for (uint32_t prefix_sz : {152u, 160u, 176u}) {
+    // Simulate older 152-byte (pre-call_ex), 160-byte (pre-state), 176-byte (pre-address/prepare_call) and 208-byte
+    // (pre-wrap) table views.
+    for (uint32_t prefix_sz : {152u, 160u, 176u, 208u}) {
         KilnGateFunctionsApi view{};
         std::memcpy(&view, full, prefix_sz);
         view.header.size = prefix_sz;
@@ -4385,8 +4464,10 @@ void test_old_table_prefixes_and_descriptor_sizes() {
         const bool has_call_ex = view.header.size >= offsetof(KilnGateFunctionsApi, call_ex) + sizeof(view.call_ex);
         const bool has_state = view.header.size >= offsetof(KilnGateFunctionsApi, tap_state) + sizeof(view.tap_state);
         const bool has_prep = view.header.size >= offsetof(KilnGateFunctionsApi, note_call_fault) + sizeof(view.note_call_fault);
-        check(has_call_ex == (prefix_sz >= 160u) && has_state == (prefix_sz >= 176u) && !has_prep,
-              "abi-prefix: header.size gates call_ex / state / prepare_call cleanly");
+        const bool has_wrap = view.header.size >= offsetof(KilnGateFunctionsApi, wrap) + sizeof(view.wrap);
+        check(has_call_ex == (prefix_sz >= 160u) && has_state == (prefix_sz >= 176u) &&
+                  has_prep == (prefix_sz >= 208u) && !has_wrap,
+              "abi-prefix: header.size gates call_ex / state / prepare_call / wrap cleanly");
         if (has_call_ex) {
             KilnCallFrame cf{};
             check(view.call_ex(0, 0x00990600u, &cf, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_OK,
@@ -5256,6 +5337,352 @@ void test_open_stability_tiers_and_first_use_logging() {
     for (KilnHandle h : {h_svc_b, h_nat_b, h_sub_b, h_cs_b, h_nat_int, h_sub_tap}) api->unsubscribe(h);
 }
 
+// ---- wrap(): a raw link the service knows about ----------------------------------------------------------------------
+
+namespace wraps {
+
+constexpr uint32_t kWrapped = 0x00990100u, kBeforeOnly = 0x00990101u, kCallOnly = 0x00990102u, kTapOnly = 0x00990103u,
+                   kServerOnly = 0x00990104u, kHeld = 0x00990105u, kMissing = 0x00990106u, kNear = 0x00990107u,
+                   kTwin = 0x00990108u, kService = 0x00990109u;
+
+const TapDesc kTaps[] = {{"site", "wrap/Site", "", KILN_GF_TAP_OBSERVE, false, KILN_GF_REG_RAX, 0}};
+
+FuncDesc wrap_desc(const char* id, const char* symbol, uint32_t stable_id, uint32_t modes,
+                   uint32_t side = KILN_GF_SIDE_BOTH, const char* capability = "",
+                   uint32_t stability = KILN_GF_STABILITY_ADVANCED) {
+    return {id,        id,    symbol, capability, stable_id, side, KILN_GF_THREAD_ANY, stability, modes,
+            1u,        0u,    KILN_SIG_U64, 8u,   false,     nullptr, 0u};
+}
+
+const std::vector<FuncDesc>& catalog() {
+    static const std::vector<FuncDesc> funcs = [] {
+        constexpr uint32_t all = KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER |
+                                 KILN_GF_MODE_OVERRIDE;
+        std::vector<FuncDesc> v{
+            wrap_desc("test.wrapped", "wrap/Fn", kWrapped, all),
+            wrap_desc("test.wrapBeforeOnly", "wrap/BeforeOnly", kBeforeOnly, KILN_GF_MODE_BEFORE),
+            wrap_desc("test.wrapCallOnly", "wrap/CallOnly", kCallOnly, KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE),
+            wrap_desc("test.wrapTapOnly", "wrap/TapOnly", kTapOnly, 0),
+            wrap_desc("test.wrapServerOnly", "wrap/Server", kServerOnly, all, KILN_GF_SIDE_SERVER),
+            wrap_desc("test.wrapHeld", "wrap/Held", kHeld, all, KILN_GF_SIDE_BOTH, "wrap.held"),
+            wrap_desc("test.wrapMissing", "wrap/Missing", kMissing, all),
+            wrap_desc("test.wrapNear", "wrap/Near", kNear, all),
+            wrap_desc("test.wrapTwin", "wrap/Twin", kTwin, all),
+            wrap_desc("test.wrapService", "wrap/Service", kService, all, KILN_GF_SIDE_BOTH, "",
+                      KILN_GF_STABILITY_SERVICE),
+        };
+        v[3].taps = kTaps;
+        v[3].tap_count = 1;
+        return v;
+    }();
+    return funcs;
+}
+
+void symbols(MockHost& h) {
+    const uintptr_t b = h.image_base;
+    h.symbols = {{"wrap/Fn", b + 0x1000},       {"wrap/BeforeOnly", b + 0x2000}, {"wrap/CallOnly", b + 0x3000},
+                 {"wrap/TapOnly", b + 0x4000},  {"wrap/Site", b + 0x4040},       {"wrap/Server", b + 0x5000},
+                 {"wrap/Held", b + 0x6000},     {"wrap/Near", b + 0x1002},       {"wrap/Twin", b + 0x1000},
+                 {"wrap/Service", b + 0x7000}};
+}
+
+// The "wrappers" owners of a function in the report, in the order given; {} when it has no row or no wrapper.
+std::vector<std::string> owners(GameFunctionsCore& core, const std::string& id) {
+    const auto rep = nlohmann::json::parse(core.report_json_string());
+    std::vector<std::string> out;
+    for (const auto& f : rep["functions"])
+        if (f["id"] == id && f.contains("wrappers"))
+            for (const auto& w : f["wrappers"]) out.push_back(w["owner"].get<std::string>());
+    return out;
+}
+
+uint64_t count_of(GameFunctionsCore& core, const char* key) {
+    return nlohmann::json::parse(core.report_json_string())["counts"][key].get<uint64_t>();
+}
+
+KilnHookOrder order_at(int32_t priority, uint32_t flags = 0, std::string_view label = {}) {
+    KilnHookOrder o{};
+    o.size = sizeof(o);
+    o.priority = priority;
+    o.flags = flags;
+    o.label = KilnStr{label.data(), label.size()};
+    return o;
+}
+
+void* handler(int i) {
+    static int slots[64];
+    return &slots[i];
+}
+
+void test_checks() {
+    MockHost host;
+    symbols(host);
+    host.revoked_owners.insert(9);
+    host.features["wrap.held"] = false;
+    GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+    const KilnGateFunctionsApi* api = core.table();
+    check(api->header.size >= offsetof(KilnGateFunctionsApi, wrap) + sizeof(api->wrap) && api->wrap,
+          "wrap: in the table, covered by header.size");
+
+    void* orig = nullptr;
+    KilnHandle h = 77;
+    check(api->wrap(1, kWrapped, nullptr, nullptr, &orig, &h) == KILN_ERR_INVALID_ARGUMENT && h == 0,
+          "wrap: no function -> INVALID_ARGUMENT, *out 0");
+    KilnHookOrder small = order_at(0);
+    small.size = 8;
+    check(api->wrap(1, kWrapped, &small, handler(0), &orig, &h) == KILN_ERR_INVALID_ARGUMENT,
+          "wrap: order smaller than its first shape -> INVALID_ARGUMENT");
+    check(api->wrap(9, kWrapped, nullptr, handler(0), &orig, &h) == KILN_ERR_REVOKED, "wrap: revoked owner");
+    check(api->wrap(1, 0x00990abcu, nullptr, handler(0), &orig, &h) == KILN_ERR_NOT_FOUND, "wrap: unknown id");
+    check(api->wrap(1, kCallOnly, nullptr, handler(0), &orig, &h) == KILN_GF_ERR_MODE_DENIED,
+          "wrap: call-and-observe entry -> MODE_DENIED");
+    check(api->wrap(1, kTapOnly, nullptr, handler(0), &orig, &h) == KILN_GF_ERR_MODE_DENIED,
+          "wrap: tap-only (mid-function) entry -> MODE_DENIED");
+    check(api->wrap(1, kServerOnly, nullptr, handler(0), &orig, &h) == KILN_GF_ERR_WRONG_SIDE, "wrap: wrong side");
+    check(api->wrap(1, kHeld, nullptr, handler(0), &orig, &h) == KILN_ERR_UNAVAILABLE, "wrap: capability held");
+    check(api->wrap(1, kMissing, nullptr, handler(0), &orig, &h) == KILN_ERR_UNAVAILABLE, "wrap: unresolved");
+    host.wrap_install_rc = KILN_ERR_INTERNAL;
+    check(api->wrap(1, kWrapped, nullptr, handler(0), &orig, &h) == KILN_ERR_INTERNAL && h == 0,
+          "wrap: kiln.hooks' refusal is the answer");
+    host.wrap_install_rc = KILN_OK;
+    check(orig == nullptr && host.live_wrap_links() == 0 && count_of(core, "wrappers") == 0 &&
+              owners(core, "test.wrapped").empty(),
+          "wrap: a refused wrap leaves no link and no row");
+    check(api->wrap(1, kBeforeOnly, nullptr, handler(0), &orig, &h) == KILN_OK && h != 0,
+          "wrap: an entry with BEFORE alone takes a wrapper");
+}
+
+void test_rows_and_removal() {
+    MockHost host;
+    symbols(host);
+    host.owner_names = {{11, "native.alpha"}, {12, "native.beta"}, {13, "native.gamma"}};
+    host.advanced_mod_owners = {11, 12, 13};
+    GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+    const KilnGateFunctionsApi* api = core.table();
+    const int notified = host.notify_count.load();
+
+    void* orig_a = nullptr;
+    void* orig_b = nullptr;
+    KilnHandle ha = 0, hb = 0, hc = 0;
+    const KilnHookOrder high = order_at(2, 0, "alpha/draw");
+    const KilnHookOrder low = order_at(1, KILN_HOOK_NEWEST_FIRST);
+    check(api->wrap(12, kWrapped, &low, handler(1), &orig_b, &hb) == KILN_OK, "wrap: second owner, priority 1");
+    check(api->wrap(11, kWrapped, &high, handler(0), &orig_a, &ha) == KILN_OK, "wrap: first owner, priority 2");
+    check(orig_a == reinterpret_cast<void*>(host.image_base + 0x1000 + 0x20000000ull) && orig_b == orig_a,
+          "wrap: *original is what the chain handed out");
+    check(ha != 0 && hb != 0 && ha != hb && host.notify_count.load() == notified + 2, "wrap: handles and notify");
+    check(host.wrap_links[0].label == "test.wrapped" && host.wrap_links[0].newest_first &&
+              host.wrap_links[0].priority == 1 && host.wrap_links[1].label == "alpha/draw",
+          "wrap: order passed on; an empty label becomes the function id");
+    check(owners(core, "test.wrapped") == std::vector<std::string>{"native.alpha", "native.beta"},
+          "wrap: rows in the order they run");
+    check(count_of(core, "wrappers") == 2 && count_of(core, "subscribers") == 0 && count_of(core, "hooked") == 0 &&
+              count_of(core, "conflicts") == 0,
+          "wrap: counted apart, no subscriber, no hook of the service, no conflict");
+    check(api->state(kWrapped) == KILN_GF_STATE_RESOLVED && host.entry_hook_installs == 0,
+          "wrap: places no link of the service");
+
+    // Two OVERRIDEs below the wrappers: the service reports them as it always does; wrappers are no part of it.
+    KilnGameFuncSubDesc d{};
+    d.size = sizeof(d);
+    d.func_id = kWrapped;
+    d.phase = KILN_GF_PHASE_OVERRIDE;
+    const KilnGameFuncFn pass = [](KilnGameFuncCall*, void*) {};
+    KilnHandle o1 = 0, o2 = 0;
+    check(api->subscribe(12, &d, pass, nullptr, &o1) == KILN_OK && count_of(core, "conflicts") == 0,
+          "wrap: one override below two wrappers is no conflict");
+    check(api->subscribe(13, &d, pass, nullptr, &o2) == KILN_OK && count_of(core, "conflicts") == 1 &&
+              count_of(core, "wrappers") == 2 && count_of(core, "subscribers") == 2,
+          "wrap: two overrides conflict as before, the wrappers stay");
+    check(host.entry_hook_installs == 1 && api->state(kWrapped) == KILN_GF_STATE_HOOKED,
+          "wrap: the service's own link is placed by the first subscription");
+
+    const int removes = host.wrap_removes;
+    check(api->unsubscribe(ha) == KILN_OK && host.wrap_removes == removes + 1, "wrap: unsubscribe takes the link out");
+    check(api->unsubscribe(ha) == KILN_ERR_NOT_FOUND && host.wrap_removes == removes + 1,
+          "wrap: the handle is dead afterwards");
+    check(owners(core, "test.wrapped") == std::vector<std::string>{"native.beta"} && count_of(core, "wrappers") == 1 &&
+              count_of(core, "subscribers") == 2,
+          "wrap: the other wrapper and the subscribers stay");
+
+    check(api->wrap(12, kBeforeOnly, nullptr, handler(2), nullptr, &hc) == KILN_OK, "wrap: NULL original is allowed");
+    check(api->revoke_owner(12) == 3, "wrap: revoke_owner counts wrappers and subscriptions");
+    check(host.live_wrap_links() == 0 && count_of(core, "wrappers") == 0 && count_of(core, "subscribers") == 1,
+          "wrap: the owner's wrappers are gone, the other owner's subscription stays");
+    check(api->unsubscribe(hb) == KILN_ERR_NOT_FOUND && api->unsubscribe(hc) == KILN_ERR_NOT_FOUND,
+          "wrap: revoked handles are dead");
+
+    // First use of a non-advanced entry by a mod is noted, as for a subscription.
+    check(api->wrap(11, kService, nullptr, handler(3), &orig_a, &ha) == KILN_OK, "wrap: a service-tier entry");
+    const auto rep = nlohmann::json::parse(core.report_json_string());
+    check(rep.contains("nonAdvancedUses") && rep["nonAdvancedUses"].size() == 1 &&
+              rep["nonAdvancedUses"][0]["function"] == "test.wrapService",
+          "wrap: recorded in nonAdvancedUses");
+}
+
+void test_replacement_and_outside_removal() {
+    MockHost host;
+    symbols(host);
+    host.owner_names = {{21, "native.one"}, {22, "native.two"}};
+    GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+    const KilnGateFunctionsApi* api = core.table();
+    void* orig = nullptr;
+    KilnHandle first = 0, second = 0, twin = 0;
+
+    check(api->wrap(21, kWrapped, nullptr, handler(0), &orig, &first) == KILN_OK, "replace: first");
+    check(api->wrap(21, kWrapped, nullptr, handler(0), &orig, &second) == KILN_OK && second != first,
+          "replace: the same fn again");
+    check(count_of(core, "wrappers") == 1 && host.live_wrap_links() == 1 &&
+              api->unsubscribe(first) == KILN_ERR_NOT_FOUND && host.live_wrap_links() == 1,
+          "replace: one row, the earlier handle is dead and takes nothing with it");
+    // The twin entry names the same address: the same fn there replaces the link too (one chain per address).
+    check(api->wrap(22, kTwin, nullptr, handler(0), &orig, &twin) == KILN_OK, "replace: through the twin entry");
+    check(owners(core, "test.wrapped").empty() && owners(core, "test.wrapTwin") == std::vector<std::string>{"native.two"} &&
+              api->unsubscribe(second) == KILN_ERR_NOT_FOUND,
+          "replace: the row moved to the twin, the replaced handle is dead");
+
+    // Taken out behind the service's back (kiln.hooks revoke_owner, or raw_detour with the same fn).
+    {
+        std::lock_guard l(host.mu);
+        for (auto& w : host.wrap_links) w.live = false;
+    }
+    check(count_of(core, "wrappers") == 0 && owners(core, "test.wrapTwin").empty(),
+          "outside: a link kiln.hooks no longer has is not reported");
+    host.wrap_chain_known = false;
+    check(count_of(core, "wrappers") == 1, "outside: with no order to ask, the record is reported");
+    host.wrap_chain_known = true;
+    check(api->unsubscribe(twin) == KILN_OK && api->unsubscribe(twin) == KILN_ERR_NOT_FOUND,
+          "outside: its handle still unsubscribes, once");
+}
+
+void test_owner_ends_during_wrap() {
+    MockHost host;
+    symbols(host);
+    GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+    const KilnGateFunctionsApi* api = core.table();
+    host.during_wrap_install = [&] {
+        {
+            std::lock_guard l(host.mu);
+            host.revoked_owners.insert(31);
+        }
+        (void)api->revoke_owner(31);  // the retiring observer: it cannot see a record that is not there yet
+    };
+    void* orig = nullptr;
+    KilnHandle h = 0;
+    check(api->wrap(31, kWrapped, nullptr, handler(0), &orig, &h) == KILN_ERR_REVOKED && h == 0,
+          "race: the owner ended while the link was placed -> REVOKED");
+    check(host.live_wrap_links() == 0 && count_of(core, "wrappers") == 0 && orig != nullptr,
+          "race: the link is taken out again (and *original stays good)");
+
+    // Removing holds no lock of the service: the host can come back in from inside remove_wrap.
+    host.during_wrap_install = {};
+    check(api->wrap(32, kWrapped, nullptr, handler(1), &orig, &h) == KILN_OK, "locks: wrap");
+    KilnHandle inner = 0;
+    host.during_wrap_remove = [&] {
+        host.during_wrap_remove = {};
+        check(api->wrap(33, kBeforeOnly, nullptr, handler(2), &orig, &inner) == KILN_OK,
+              "locks: wrap() from inside a removal (install_mu and mu are free)");
+        (void)core.report_json_string();
+    };
+    check(api->unsubscribe(h) == KILN_OK && inner != 0, "locks: unsubscribe returns");
+    check(api->revoke_owner(33) == 1 && host.live_wrap_links() == 0, "locks: and revoke_owner");
+}
+
+void test_overlap() {
+    void* orig = nullptr;
+    KilnHandle h = 0;
+    KilnGameFuncSubDesc d{};
+    d.size = sizeof(d);
+    d.phase = KILN_GF_PHASE_BEFORE;
+    const KilnGameFuncFn pass = [](KilnGameFuncCall*, void*) {};
+    {
+        MockHost host;
+        symbols(host);
+        GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+        const KilnGateFunctionsApi* api = core.table();
+        check(api->wrap(41, kWrapped, nullptr, handler(0), &orig, &h) == KILN_OK, "overlap: wrap first");
+        d.func_id = kNear;
+        check(api->subscribe(42, &d, pass, nullptr, nullptr) == KILN_ERR_UNAVAILABLE &&
+                  api->wrap(42, kNear, nullptr, handler(1), &orig, nullptr) == KILN_ERR_UNAVAILABLE,
+              "overlap: two bytes further on, neither a subscription nor a wrapper is placed");
+        check(api->unsubscribe(h) == KILN_OK && api->subscribe(42, &d, pass, nullptr, nullptr) == KILN_ERR_UNAVAILABLE,
+              "overlap: the detour stays when the wrapper goes, so the refusal does too");
+    }
+    {
+        MockHost host;
+        symbols(host);
+        GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+        const KilnGateFunctionsApi* api = core.table();
+        d.func_id = kNear;
+        check(api->subscribe(42, &d, pass, nullptr, nullptr) == KILN_OK, "overlap: subscription first");
+        check(api->wrap(41, kWrapped, nullptr, handler(0), &orig, &h) == KILN_ERR_UNAVAILABLE &&
+                  host.live_wrap_links() == 0,
+              "overlap: a wrapper is refused over it");
+    }
+}
+
+// TSan's part: wrap, unsubscribe, revoke_owner, report, subscribe and call at once.
+void test_threads() {
+    MockHost host;
+    symbols(host);
+    GameFunctionsCore core(host.make_env(true), catalog().data(), catalog().size());
+    const KilnGateFunctionsApi* api = core.table();
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&, t] {
+            for (int i = 0; i < 300; ++i) {
+                void* orig = nullptr;
+                KilnHandle h = 0;
+                const KilnOwner owner = 50 + static_cast<KilnOwner>(t % 2);
+                const uint32_t id = (i % 3) == 0 ? kTwin : kWrapped;
+                if (api->wrap(owner, id, nullptr, handler(t * 4 + i % 3), &orig, &h) != KILN_OK || h == 0)
+                    check(false, "threads: wrap failed");
+                if (i % 2) (void)api->unsubscribe(h);
+            }
+        });
+    }
+    threads.emplace_back([&] {
+        while (!stop.load()) {
+            (void)api->revoke_owner(50);
+            (void)core.report_json_string();
+        }
+    });
+    threads.emplace_back([&] {
+        KilnGameFuncSubDesc d{};
+        d.size = sizeof(d);
+        d.func_id = kWrapped;
+        d.phase = KILN_GF_PHASE_BEFORE;
+        while (!stop.load()) {
+            KilnHandle h = 0;
+            if (api->subscribe(60, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h) == KILN_OK) {
+                KilnCallFrame f{};
+                (void)api->call(60, kWrapped, &f);
+                (void)api->unsubscribe(h);
+            }
+        }
+    });
+    for (int t = 0; t < 4; ++t) threads[static_cast<size_t>(t)].join();
+    stop.store(true);
+    threads[4].join();
+    threads[5].join();
+    (void)api->revoke_owner(50);
+    (void)api->revoke_owner(51);
+    check(count_of(core, "wrappers") == 0 && host.live_wrap_links() == 0,
+          "threads: every wrapper gone after both owners ended");
+}
+
+void run() {
+    test_checks();
+    test_rows_and_removal();
+    test_replacement_and_outside_removal();
+    test_owner_ends_during_wrap();
+    test_overlap();
+    test_threads();
+}
+
+}  // namespace wraps
+
 int main() {
     test_single_hook_multiplexing_and_order();
     test_engine_boundary_order();
@@ -5295,6 +5722,7 @@ int main() {
     test_no_caller_flag_skips_lookup();
     test_sampled_timing_and_fast_paths();
     test_open_stability_tiers_and_first_use_logging();
+    wraps::run();
     // The seq_cst path (Wine/Proton, TSan, no membarrier) under the same hammer; quiescent here, as the seam requires.
     GameFunctionsCore::ebr_force_symmetric_for_test();
     check(!GameFunctionsCore::ebr_asymmetric(), "ebr: forced onto the seq_cst path");

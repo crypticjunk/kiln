@@ -52,8 +52,8 @@
  *  - Tap subscriptions receive the mid-hook register snapshot (KilnRegisters*). For KILN_GF_TAP_OBSERVE or
  *    KILN_GF_TAP_MODIFY, the runtime enforces write_mask: any register outside write_mask is restored to its pre-tap
  *    value after the callback returns.
- *  - Every subscription is owner-scoped. revoke_owner(owner) removes every entry and tap subscription of that owner.
- *    If destroy_user is provided in KilnGameFuncSubDesc / KilnGameFuncTapDesc, Kiln invokes destroy_user(user) only
+ *  - Every subscription is owner-scoped. revoke_owner(owner) removes every entry and tap subscription of that owner,
+ *    and every wrapper (see wrap below). If destroy_user is provided in KilnGameFuncSubDesc / KilnGameFuncTapDesc, Kiln invokes destroy_user(user) only
  *    after the subscription is removed and all in-flight invocations referencing it have completed.
  *  - Faults: a subscriber whose callback faults (structured exception or C++ exception) is switched off for good, with
  *    every other entry and tap subscription its owner holds on the same function (not for owner 0), and kiln.log names
@@ -62,6 +62,47 @@
  *    unsubscribe or revoke. An exception it raises is caught and ignored.
  *  - state(stable_id) / tap_state(stable_id, tap_index) (v1 tail): the KILN_GF_STATE_* info() / tap_info() would
  *    report, read lock-free without copying the record (the generated is_resolved() helpers use them).
+ *
+ * Wrappers (wrap, v1 tail): one native function with the game function's own signature that does something, calls
+ * *original, and does something with the result; the form BEFORE + AFTER cannot be made from and OVERRIDE runs only one
+ * of. It is a kiln.hooks raw link (raw_detour) of `owner` on the function's address that this service knows about: a row
+ * in the function's report ("wrappers"), counted, removed by unsubscribe(handle) and revoke_owner(owner). Every wrapper
+ * runs, nested in chain order; several are never a conflict.
+ *  - Checks, as subscribe's: KILN_ERR_REVOKED (owner gone), KILN_ERR_NOT_FOUND (unknown id), KILN_GF_ERR_WRONG_SIDE,
+ *    KILN_GF_ERR_MODE_DENIED (an entry whose modes have none of before, after and override: call-only and tap-only
+ *    entries, which include every entry that names only a place inside a function; community functions, which are
+ *    managed delegates and not game code), KILN_ERR_UNAVAILABLE (capability off, unresolved, another cataloged hook
+ *    overlaps the address, or kiln.hooks refused it), KILN_ERR_INVALID_ARGUMENT. An entry whose code the game shares
+ *    among several different functions belongs without those modes too, since a hook there runs for all of them; none
+ *    is known today.
+ *  - `fn` has the function's signature (params and returns of the catalog; native/core/abi/game_functions/ has typed
+ *    ones). *original is written before `fn` can be reached; it may be NULL (a wrapper that never calls it replaces
+ *    everything behind it). `order` may be NULL; `out` may be NULL.
+ *  - One chain: wrappers and raw links on a function are ordered together by KilnHookOrder (priority DESC,
+ *    KILN_HOOK_NEWEST_FIRST, before/after, then registration order). The service's own subscribers (BEFORE, OVERRIDE,
+ *    AFTER, OBSERVE) run together inside one link of that chain: owner "kiln", labelled with the function id, at the
+ *    catalog's priority (0 for every function entry today, some with before/after pins), placed by the first
+ *    subscription and kept from then on. A wrapper above that priority runs outside every subscriber: it sees the call
+ *    before any BEFORE and the result after every AFTER. One below runs inside them: it sees the arguments the BEFOREs
+ *    left, and does not run when a BEFORE cancels or an OVERRIDE does not call the original. At the same priority,
+ *    registration order decides, or KILN_HOOK_NEWEST_FIRST (which puts the wrapper first). A subscriber's desc->priority
+ *    orders subscribers among themselves only; it does not place them among wrappers.
+ *  - The same `fn` again on the same function replaces the earlier link, as raw_detour does (also a link made by
+ *    raw_detour with that fn): the earlier handle stops working. Use one function pointer per wrapper.
+ *  - No cost per call beyond the raw link: no frame, no copies, no guard. A fault in a wrapper is not caught (as in a
+ *    raw detour), a wrapper runs on whichever thread calls the function, and calling the function again from inside it
+ *    (also through call()) enters it again: call *original for what lies behind.
+ *  - Removal never waits. unsubscribe and revoke_owner return at once, also while calls are inside the wrapper, on this
+ *    or another thread, so a caller may hold a lock such a call is waiting for. Those calls run on and may still call
+ *    *original (it stays valid for the life of the process and then leads past the removed wrapper). A call that starts
+ *    after the return does not enter; one already on its way in may. So keep the function in memory: never unload its
+ *    module.
+ *  - call() and the game's own calls reach every wrapper. call_ex's BYPASS_ALL and DOWNSTREAM (and prepare_call with
+ *    them) start at the service's own link once the first subscription has placed it (it stays when the subscribers
+ *    leave): wrappers above it are not reached, those below are; before that they call the function and reach all.
+ *  - Taps are separate sites inside the function: a wrapper that does not call *original also skips them. A fake
+ *    (set_fake) replaces the call target of call(), not the game function, so a faked call reaches no wrapper.
+ *  - info() / state() keep describing the service's own hook: a function that has only wrappers reads RESOLVED.
  *
  * Testing:
  *  - set_fake / clear_fake replace the underlying call target with a test fake without installing live hooks.
@@ -359,6 +400,11 @@ typedef struct KilnGateFunctionsApi {
     KilnResult(KILN_CALL* prepare_call)(KilnOwner owner, uint32_t stable_id, int32_t below_priority, uint32_t flags,
                                         uintptr_t* out_target);
     void(KILN_CALL* note_call_fault)(uint32_t stable_id, uintptr_t target, unsigned long code);
+
+    /* A chained wrapper on a cataloged function (v1 tail append; check header.size >= offsetof(wrap) + sizeof(wrap));
+     * see "Wrappers" above. *out takes unsubscribe() like a subscription's handle. */
+    KilnResult(KILN_CALL* wrap)(KilnOwner owner, uint32_t stable_id, const KilnHookOrder* order, void* fn,
+                                void** original, KilnHandle* out);
 } KilnGateFunctionsApi;
 
 #ifdef __cplusplus
@@ -409,7 +455,7 @@ KILN_GF_ASSERT(sizeof(KilnGameFuncTapDesc) == 56 && offsetof(KilnGameFuncTapDesc
                offsetof(KilnGameFuncTapDesc, on_disabled) == 48,
                "KilnGameFuncTapDesc v1 (+ on_disabled tail)");
 
-KILN_GF_ASSERT(sizeof(KilnGateFunctionsApi) == 208 && offsetof(KilnGateFunctionsApi, find) == 8 &&
+KILN_GF_ASSERT(sizeof(KilnGateFunctionsApi) == 216 && offsetof(KilnGateFunctionsApi, find) == 8 &&
                offsetof(KilnGateFunctionsApi, find_by_symbol) == 16 && offsetof(KilnGateFunctionsApi, info) == 24 &&
                offsetof(KilnGateFunctionsApi, count) == 32 && offsetof(KilnGateFunctionsApi, at) == 40 &&
                offsetof(KilnGateFunctionsApi, tap_info) == 48 && offsetof(KilnGateFunctionsApi, subscribe) == 56 &&
@@ -425,7 +471,7 @@ KILN_GF_ASSERT(sizeof(KilnGateFunctionsApi) == 208 && offsetof(KilnGateFunctions
                offsetof(KilnGateFunctionsApi, tap_state) == 168 && offsetof(KilnGateFunctionsApi, address) == 176 &&
                offsetof(KilnGateFunctionsApi, tap_address) == 184 &&
                offsetof(KilnGateFunctionsApi, prepare_call) == 192 &&
-               offsetof(KilnGateFunctionsApi, note_call_fault) == 200,
+               offsetof(KilnGateFunctionsApi, note_call_fault) == 200 && offsetof(KilnGateFunctionsApi, wrap) == 208,
                "KilnGateFunctionsApi v1");
 
 #undef KILN_GF_ASSERT

@@ -140,7 +140,9 @@ __declspec(dllexport) int KILN_CALL kiln_native_init(const KilnNativeContext* ct
 - `api->service(KilnStr{"kiln.profile", 12}, 1)` answers in every phase, safe idle included.
 - `api->service(KilnStr{"kiln.gate.functions", 19}, 1)` (`services/kiln_gate_functions.h`, typed C++ headers in
   `game_functions/<area>.g.h`) lets native mods and their `bind_foreign` sub-owners call, subscribe to and tap every
-  listed game function whose `modes`, side, thread and capability allow it, across all stability tiers. Stability is
+  listed game function whose `modes`, side, thread and capability allow it, across all stability tiers; `wrap` puts a
+  native function with the game's own signature around an entry
+  ([hooks](services/hooks.md#wrap-a-function-one-native-hook-that-calls-the-game-in-the-middle)). Stability is
   informational: **advanced** is kept through 1.x like the rest of the API; **service** sits under Kiln's own services
   (its order, arguments or entry may change in any release, and cancelling or overriding it can break the Kiln feature
   that uses it); **internal** is a scope anchor or untried function (may change or go in any release). The 1.0 promise
