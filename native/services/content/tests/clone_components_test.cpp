@@ -2300,9 +2300,9 @@ void test_strip_combat_colliders() {
     // root Combat colliders intact so creatures stay hittable.
     const char* kFallbackGuid = "70000000-0000-4000-8000-000000000093";
     auto prev_feat = g_fake_api.feature;
-    g_fake_api.feature = [](KilnStr name) -> uint8_t {
-        if (name.ptr && std::string_view(name.ptr, name.len) == "creatures.hit_shapes") return 0;
-        return 1;
+    g_fake_api.feature = [](KilnStr name) -> bool {
+        if (name.ptr && std::string_view(name.ptr, name.len) == "creatures.hit_shapes") return false;
+        return true;
     };
     check(define_any(KILN_GD_TEMPLATES, {{"guid", kFallbackGuid}, {"name", "Fallback_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
           "define fallback clone when hit_shapes feature off: " + err);

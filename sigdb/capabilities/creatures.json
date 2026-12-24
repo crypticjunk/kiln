@@ -365,7 +365,7 @@
       ],
       "evidence": [
         "native/services/creatures/creatures.cpp:109-112",
-        "native/services/creatures/creatures.cpp:163"
+        "native/services/creatures/creatures.cpp:166"
       ],
       "confidence": "checked",
       "note": "the FSM transition table's address is kept in fn.transition_table and only logged (creatures.cpp:167); no code in native/services reads or writes through it"

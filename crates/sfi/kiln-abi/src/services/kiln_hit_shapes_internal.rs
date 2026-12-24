@@ -21,4 +21,5 @@ pub struct KilnHitShapeHitInfo {
 pub struct KilnHitShapesInternalApi {
     pub header: KilnServiceHeader,
     pub lookup_part: Option<unsafe extern "C" fn(KilnEntity, *mut KilnHitShapeHitInfo) -> u8>,
+    pub any_active: Option<unsafe extern "C" fn() -> u8>,
 }

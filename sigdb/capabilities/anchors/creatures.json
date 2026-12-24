@@ -34,7 +34,7 @@
     "native/services/creatures/creatures.cpp:112-114": {"text": "F.ready = feat(\"creatures", "offset": 1},
     "native/services/creatures/creatures.cpp:115-119": "if (feat(\"creatures.arsenals",
     "native/services/creatures/creatures.cpp:118-128": {"text": "if (feat(\"creatures.reflection", "offset": 1},
-    "native/services/creatures/creatures.cpp:163": "F.slots ? \"on\" : \"off\", ai_hooks_on",
+    "native/services/creatures/creatures.cpp:166": "F.slots ? \"on\" : \"off\", ai_hooks_on",
     "native/services/creatures/motion.cpp:147-195": "KilnResult KILN_CALL npc_go_to_api",
     "native/services/creatures/rules.cpp:923-934": {"text": "void rules_resolve()", "offset": 1},
     "native/services/creatures/rules.cpp:927-931": "if (g_api->constant(",
