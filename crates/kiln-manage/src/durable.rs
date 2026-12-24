@@ -79,8 +79,9 @@ pub(crate) fn flush_tree(root: &Path) -> Result<()> {
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).map_err(io_at(&d, "reading"))? {
             let e = e?;
-            let meta = std::fs::symlink_metadata(e.path())?;
-            if meta.is_dir() && !crate::quick::import_is_link(&meta) { stack.push(e.path()); }
+            let path = e.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() && !crate::util::is_link_path(&path, &meta) { stack.push(path); }
         }
         dirs.push(d);
     }
@@ -114,7 +115,7 @@ pub(crate) fn flush_contents(root: &Path) -> Result<()> {
         for entry in std::fs::read_dir(&dir).map_err(io_at(&dir, "reading"))? {
             let path = entry?.path();
             let meta = std::fs::symlink_metadata(&path)?;
-            if crate::quick::import_is_link(&meta) { return Err(crate::Error::invalid("link in durable tree")); }
+            if crate::util::is_link_path(&path, &meta) { return Err(crate::Error::invalid("link in durable tree")); }
             if meta.is_dir() { stack.push(path); } else if meta.is_file() { flush_file(&path)?; }
         }
     }

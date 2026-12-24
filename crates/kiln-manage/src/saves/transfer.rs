@@ -440,15 +440,8 @@ fn active_profile_meta(dirs: &DataDirs, install: &GameInstall) -> Option<Transfe
     })
 }
 
-fn is_symlink_or_reparse(md: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        md.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let reparse = false;
-    md.file_type().is_symlink() || reparse
+fn is_symlink_or_reparse(path: &Path, md: &std::fs::Metadata) -> bool {
+    crate::util::is_link_path(path, md)
 }
 
 fn refuse_save_dir_ancestors(save_dir: &Path) -> Result<()> {
@@ -459,7 +452,7 @@ fn refuse_save_dir_ancestors(save_dir: &Path) -> Result<()> {
             break;
         }
         match std::fs::symlink_metadata(p) {
-            Ok(md) if is_symlink_or_reparse(&md) => {
+            Ok(md) if is_symlink_or_reparse(p, &md) => {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("refusing symlinked save folder: {}", p.display()),
@@ -527,7 +520,7 @@ fn path_is_inside(candidate: &Path, dir: &Path) -> bool {
 #[cfg(feature = "zip")]
 fn refuse_export_destination(install: &GameInstall, saves: &[SaveDir], out_path: &Path) -> Result<()> {
     if let Ok(md) = std::fs::symlink_metadata(out_path)
-        && is_symlink_or_reparse(&md)
+        && is_symlink_or_reparse(out_path, &md)
     {
         return Err(Error::new(
             ErrorCode::Refused,
@@ -614,7 +607,7 @@ fn walk_export_dir(
         let path = e.path();
         let md = std::fs::symlink_metadata(&path)?;
         let ft = md.file_type();
-        if is_symlink_or_reparse(&md) {
+        if is_symlink_or_reparse(&path, &md) {
             return Err(Error::new(
                 ErrorCode::Refused,
                 format!("refusing symlinked path in save data: {}", path.display()),
@@ -689,7 +682,7 @@ fn collect_export_candidates(
         let root = restore_path(&install.path, rel_root)?;
         crate::engine_mods::refuse_symlink_path(&install.path, &root)?;
         match std::fs::symlink_metadata(&root) {
-            Ok(md) if is_symlink_or_reparse(&md) => {
+            Ok(md) if is_symlink_or_reparse(&root, &md) => {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("refusing symlinked Kiln data folder: {}", root.display()),
@@ -731,7 +724,7 @@ fn collect_export_candidates(
             }
             refuse_save_dir_ancestors(&d.path)?;
             match std::fs::symlink_metadata(&d.path) {
-                Ok(md) if is_symlink_or_reparse(&md) => {
+                Ok(md) if is_symlink_or_reparse(&d.path, &md) => {
                     return Err(Error::new(
                         ErrorCode::Refused,
                         format!("refusing symlinked save folder: {}", d.path.display()),
@@ -927,7 +920,7 @@ pub fn export_transfer_in(
 
         for c in &candidates {
             let src_md = std::fs::symlink_metadata(&c.abs_path)?;
-            if is_symlink_or_reparse(&src_md) || !src_md.file_type().is_file() {
+            if is_symlink_or_reparse(&c.abs_path, &src_md) || !src_md.file_type().is_file() {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("source path is not a regular file: {}", c.abs_path.display()),
@@ -1139,7 +1132,7 @@ fn discover_target_save_dirs(
         let mut user_dirs: Vec<(String, PathBuf)> = Vec::new();
         for r in &preferred_roots {
             let userdata = r.path.join("userdata");
-            if std::fs::symlink_metadata(&userdata).is_ok_and(|md| is_symlink_or_reparse(&md)) {
+            if std::fs::symlink_metadata(&userdata).is_ok_and(|md| is_symlink_or_reparse(&userdata, &md)) {
                 continue;
             }
             for e in std::fs::read_dir(&userdata).into_iter().flatten().flatten() {
@@ -1148,7 +1141,7 @@ fn discover_target_save_dirs(
                     continue;
                 };
                 if uid.bytes().all(|b| b.is_ascii_digit())
-                    && std::fs::symlink_metadata(&p).is_ok_and(|md| !is_symlink_or_reparse(&md) && md.is_dir())
+                    && std::fs::symlink_metadata(&p).is_ok_and(|md| !is_symlink_or_reparse(&p, &md) && md.is_dir())
                 {
                     user_dirs.push((uid.to_string(), p));
                 }
@@ -1674,7 +1667,7 @@ fn build_import_plan(
         }
 
         match std::fs::symlink_metadata(&target) {
-            Ok(md) if is_symlink_or_reparse(&md) => {
+            Ok(md) if is_symlink_or_reparse(&target, &md) => {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("target path is a symlink: {}", target.display()),
