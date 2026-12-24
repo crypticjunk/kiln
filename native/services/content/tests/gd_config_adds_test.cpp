@@ -14,7 +14,8 @@
 //  - the content sync's "match the server" ({"mul": 1} on an added config): the game's list with the sync's own adds, in either order;
 //  - code resetting a config it set on another owner's add: its add comes off, the other owner's stays;
 //  - on the real near allocator (near_real.h), with Kiln's pieces 3.5 GB apart: a new config list and a sorted event list
-//    land where they reach their header and every element, and an item clone's copied list where it reaches its strings.
+//    land where they reach their header and every element, an item clone's copied list where it reaches its strings, and
+//    rows written whole where the record's header and the one in Kiln's copy of the record both reach them.
 // gdundo_test.sh builds and runs it (with store.cpp as its own unit).
 #include "../gamedata_walk.cpp"
 #include "../gamedata_packs.cpp"
@@ -732,6 +733,42 @@ void an_own_list_reaches_its_strings() {
     check(mapped, "the layout can be mapped");
     check(own && copy != list && copied_name == name, "the clone's own list reaches the record and the strings: " + err);
 }
+
+// A list of rows written whole ("uiValues"): the header points at the rows, and for a buff record so does the header in
+// Kiln's copy of the record.
+void written_rows_reach_both_headers() {
+    static TType row_t, rows_t;
+    row_t = {.name = "keen::ImpactUiValue", .size = 4, .kind = K_STRUCT};
+    row_t.fields = {{"value", rec(s32), 0}};
+    rows_t = {.name = "rows", .size = 8, .kind = K_BLOBARRAY, .inner_rec = rec(row_t)};
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow, at = g + 64;
+    check(real.map(g, 1 << 16) && real.map(above, 1 << 17) && real.map_piece(below, 1 << 16), "the layout can be mapped");
+    real.piece(above + 0x10000, 1 << 16);
+    Resolved r;
+    r.node = Node{&rows_t, at};
+    r.path = "uiValues";
+    std::string err, flush_err;
+    g_copy_header = above + 128;
+    kc::g_buff_copy_of = [](uintptr_t) { return g_copy_header; };
+    g_near_real = &real;
+    bool wrote = false;
+    {
+        std::lock_guard lock(store_mutex());
+        wrote = rewrite_ui_values(21, pack_seq(0, 1), KILN_GD_SEQUENCES, ge, r, gjson::parse(R"([{"value":7}])"), "a/rows.json", &err);
+        store_flush(&flush_err);
+    }
+    g_near_real = nullptr;
+    kc::g_buff_copy_of = nullptr;
+    const uintptr_t rows = wrote && get32(at + 4) == 1 ? follow(at) : 0;
+    const uint32_t value = rows ? get32(rows) : 0;
+    {
+        std::lock_guard lock(store_mutex());
+        store_reset(true, &flush_err);  // the header goes back while its memory is still mapped
+    }
+    g_ui_lists.clear();
+    check(value == 7 && fake::rel32_holds(g_copy_header, rows), "the rows reach the header and the one in Kiln's copy of the record: " + err);
+}
 }  // namespace
 
 int main() {
@@ -745,7 +782,8 @@ int main() {
              {"reset before a flush", reset_before_a_flush}, {"transaction rollback", transaction_rollback},
              {"a list reaches what it points at", a_list_reaches_what_it_points_at},
              {"the event order reaches every event", event_order_reaches_every_event},
-             {"an own list reaches its strings", an_own_list_reaches_its_strings}}) {
+             {"an own list reaches its strings", an_own_list_reaches_its_strings},
+             {"written rows reach both headers", written_rows_reach_both_headers}}) {
         try {
             run();
         } catch (const std::exception& e) {
