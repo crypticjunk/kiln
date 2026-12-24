@@ -6273,6 +6273,14 @@
     "mods": "Mod"
   },
   "shell": {
+    "outside": {
+      "mark": "Modifica il gioco al di fuori di Kiln",
+      "text": {
+        "one": "{mods} modifica il gioco direttamente, in punti usati anche da Kiln e dalle sue mod. Finché è accesa, alcune funzioni di Kiln o altre mod possono smettere di funzionare, e un aggiornamento del gioco può romperla. Kiln non si fa da parte per lei. Puoi continuare a usarla; se qualcosa va storto, prova prima senza. Meglio ancora: chiedi al suo autore una versione per Kiln.",
+        "other": "{mods} modificano il gioco direttamente, in punti usati anche da Kiln e dalle sue mod. Finché sono accese, alcune funzioni di Kiln o altre mod possono smettere di funzionare, e un aggiornamento del gioco può romperle. Kiln non si fa da parte per loro. Puoi continuare a usarle; se qualcosa va storto, prova prima senza. Meglio ancora: chiedi ai loro autori una versione per Kiln."
+      },
+      "ask": "Come chiedere una versione per Kiln"
+    },
     "serverNav": {
       "groupRun": "Esecuzione",
       "overview": "Panoramica",
@@ -10135,6 +10143,16 @@
     "blocked": "Non ora: {why}",
     "skippedLabel": "Cosa Kiln Doctor non è riuscito a controllare",
     "finding": {
+      "outside-mods": {
+        "title": {
+          "one": "{mods} modifica il gioco al di fuori di Kiln",
+          "other": "{mods} modificano il gioco al di fuori di Kiln"
+        },
+        "text": {
+          "one": "{mods} modifica il gioco direttamente, in punti usati anche da Kiln e dalle sue mod. Finché è accesa, alcune funzioni di Kiln o altre mod possono smettere di funzionare, e un aggiornamento del gioco può romperla. Kiln non si fa da parte per lei. Puoi continuare a usarla; se qualcosa va storto, prova prima senza. Meglio ancora: chiedi al suo autore una versione per Kiln.",
+          "other": "{mods} modificano il gioco direttamente, in punti usati anche da Kiln e dalle sue mod. Finché sono accese, alcune funzioni di Kiln o altre mod possono smettere di funzionare, e un aggiornamento del gioco può romperle. Kiln non si fa da parte per loro. Puoi continuare a usarle; se qualcosa va storto, prova prima senza. Meglio ancora: chiedi ai loro autori una versione per Kiln."
+        }
+      },
       "mod-cook": {
         "title": "Kiln non ha potuto preparare le risorse delle mod",
         "text": "Modelli, animazioni o suoni di {mods} potrebbero mancare o essere obsoleti. In Mod, apri il menu della mod e scegli «Ricompila». Kiln riprova anche all’avvio del gioco."

@@ -264,6 +264,30 @@ test.describe("what a player does", () => {
     await expect(page.locator('[data-deck-id="mod-kiln-lantern-glow"]')).toContainText("On");
   });
 
+  // (33.32) A before the launcher had read the game or its state said "No game yet" or "Install Kiln first" and added nothing
+  for (const [what, command] of [["the game", "game_list"], ["its state", "game_status"]] as const) {
+    test(`A on a mod before ${what} is read waits for it, then adds the mod`, async ({ page }) => {
+      await page.addInitScript((c) => { (window as unknown as { __kilnMockPlans: unknown }).__kilnMockPlans = { [c]: Array.from({ length: 8 }, () => ({ gate: "read" })) }; }, command);
+      await page.goto("/?deck=steamdeck#/deck/add");
+      const row = page.locator('[data-deck-id="file-lantern-glow-1.2.0.zip"]');
+      await row.focus();
+      await pad(page, "a");
+      await expect(row).toContainText("Adding");
+      await expect(page.locator(".deck-toast")).toHaveCount(0);
+      await page.evaluate(() => (window as unknown as { __kilnMock: { openGate: (name: string) => void } }).__kilnMock.openGate("read"));
+      await expect(page.locator(".deck-toast")).toContainText("Added Lantern Glow");
+      await expect(row).toContainText("On");
+    });
+  }
+
+  test("A on a mod when the game's state cannot be read tries the add", async ({ page }) => {
+    await page.addInitScript(() => { (window as unknown as { __kilnMockPlans: unknown }).__kilnMockPlans = { game_status: Array.from({ length: 40 }, () => ({ error: { code: "io", message: "unreadable" } })) }; });
+    await page.goto("/?deck=steamdeck#/deck/add");
+    await page.locator('[data-deck-id="file-lantern-glow-1.2.0.zip"]').focus();
+    await pad(page, "a");
+    await expect(page.locator(".deck-toast").filter({ hasText: "Added Lantern Glow" })).toBeVisible();
+  });
+
   test("browse other folders: Places, a folder, B goes back up", async ({ page }) => {
     await openDeck(page);
     await page.goto("/?deck=steamdeck#/deck/add");
