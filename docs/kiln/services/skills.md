@@ -1483,18 +1483,19 @@ Kiln.Skills follows [the API contract](../modding/contract.md).
 ## Start-time game-tree layout and cross-loader mod conditions (1.0, kiln#389)
 
 Mods that place game-tree nodes alongside another tree overhaul (ShroudForge, EML, EMF, native, or another Kiln mod) have
-three composable tools evaluated per process before the first world loads:
+four composable tools evaluated per process before the first world loads:
 
 1. **Cross-loader mod inventory (`Mods.Known`, `Mods.FindKnown`, `Mods.IsInstalled`, `Mods.IsEnabled`, `Mods.VersionOf`).**
    Reads every mod Kiln knows across all loaders (`Kiln`, `Native`, `Plugin`, `Emf`, `Eml`, `ShroudForge`, `Set`,
-   `Greeneye`, `Flame`, `Shroudtopia`, `Enshwick`, `Shroudlink`, `Ember`, `DllMod`), distinguishing installed vs enabled
+   `Greeneye`, `Flame`, `Shroudtopia`, `Enshwick`, `ShroudLink`, `Ember`, `DllMod`), distinguishing installed vs enabled
    and exposing the version when known. Backed by `KilnProfileApi.known_mods` (`kiln.profile` v1 appended member).
 2. **Per-file `"when"` / `"unless"` conditions in `skills/*.json` and `kiln.log` reporting.**
-   Any `skills/*.json` file may declare top-level `"when"` and/or `"unless"` conditions over any known mod (`mod`,
-   `shroudforgeMod` / `kilnMod` / `emlMod` / etc., optional `loader`, optional semver `version` range, `installed` vs
-   enabled, optional `side`, plus `all` / `any` / `not`). Evaluated identically in native `kiln.skills` (`file_conditions.h`)
-   and managed `Kiln.Skills` (`SkillsFileConditions`). `kiln.log` names every file each mod used or skipped with its reason
-   (`skills: mod <id>: using skills/<file> (...)` / `skipped skills/<file> (...)`).
+   Any `skills/*.json` file may declare top-level `"when"` and/or `"unless"` conditions (a condition object or an array of
+   condition objects) over any known mod (`mod`, `shroudforgeMod` / `kilnMod` / `emlMod` / `emfMod` / `nativeMod`,
+   optional `loader` / `engine`, optional semver `version` range, `installed` vs enabled, optional `side`). Evaluated
+   identically in native `kiln.skills` (`file_conditions.h`) and managed `Kiln.Skills` (`SkillsFileConditions`).
+   `kiln.log` names every file each mod used or skipped with its reason (`skills: mod <id>: using skills/<file> (...)` /
+   `skipped skills/<file> (...)`).
 3. **`OnBoot` `gameTree` staging (`GameTreeBlock`).**
    `BootDefinitions.For(boot).Define("layout", new GameTreeBlock { Nodes = [...], Edits = [...], Labels = [...] })`
    stages game-tree nodes, edits, and SKILLS page labels in `OnBoot` alongside `skills/*.json` (files win on conflicts).
