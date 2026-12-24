@@ -246,20 +246,16 @@ without any mod installed there.
 ```csharp
 using Kiln;
 
-// Cheap check (poll on a timer or subscribe to LocalNpcDialogue.Changed):
-ulong seen = 0;
-void RefreshNpcIcons()
+// Subscribe once (or compare LocalNpcDialogue.Revision on your own timer):
+LocalNpcDialogue.Changed += rev =>
 {
-    if (LocalNpcDialogue.Revision == seen) return;
-    seen = LocalNpcDialogue.Revision;
     foreach (var npc in LocalNpcDialogue.LoadedNpcs())
     {
         var snap = LocalNpcDialogue.Read(npc);
-        if (!snap.IsReady) continue;
-        if (snap.HasUnheardQuestConversation)
+        if (snap.IsReady && snap.HasUnheardQuestConversation)
             Log.Info($"{npc}: overhead={snap.OverheadHint}, options={snap.Options.Count}");
     }
-}
+};
 ```
 
 | Member | Threads | Notes |
