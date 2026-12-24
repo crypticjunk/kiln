@@ -44,8 +44,9 @@ public sealed class CreatureModelTests : IDisposable
             return NativeRc;
         }
 
+        public int StateRc = VisualsNative.Ok;
         public int NativeState(uint entity, out CreatureModelDrawn state) =>
-            States.TryGetValue(entity, out state) ? VisualsNative.Ok : VisualsNative.ErrNotFound;
+            !States.TryGetValue(entity, out state) ? VisualsNative.ErrNotFound : StateRc;
 
         public Guid? ModelOf(GameModelRef model) => model.Key == "prop:Barding" ? Armour : null;
         public Guid? Template(EntityId entity) => Templates.TryGetValue(entity.Value, out var t) ? t : null;
@@ -491,6 +492,50 @@ public sealed class CreatureModelTests : IDisposable
         }
         var line = Assert.Single(_host.Logs, l => l.Contains("its look hasn't changed"));
         Assert.EndsWith($"{E.Value} has been here for 5 s and its look hasn't changed: {why}", line);
+    }
+
+    [Fact]
+    public void A_drawn_or_refused_change_says_which_model_and_what_met_the_creature()
+    {
+        Join();
+        const string how = "met by the drawing program 0 times, by Kiln's stage for creatures drawn once 4";
+        _host.Why = how;
+        for (uint i = 0; i < 30; i++)
+        {
+            _host.Templates[8000 + i] = Horse;
+            Receive(Row(8000 + i));
+            _host.Draw(8000 + i, CreatureModelState.Chosen, 1, Armour);
+        }
+        _host.NowMs += 120;
+        CreatureModelSync.ClientTick();
+        CreatureModelSync.ClientTick();
+        var drawn = _host.Logs.Where(l => l.Contains("ms after it was set")).ToList();
+        Assert.Equal(30, drawn.Count);
+        Assert.EndsWith($"8000 drawn 120 ms after it was set, with model {Armour} ({how})", drawn[0]);
+        Assert.Equal(20, drawn.Count(l => l.EndsWith($"({how})")));  // a herd says it once, not three hundred times
+
+        _host.Draw(E.Value, CreatureModelState.Refused, 1, OwnModel, 5);
+        Receive(Row());
+        CreatureModelSync.ClientTick();
+        CreatureModelSync.ClientTick();
+        Assert.Single(_host.Logs, l => l.EndsWith($"{E.Value} keeps its own look: the game kept the old body ({how})"));
+    }
+
+    [Theory]
+    [InlineData(CreatureModelState.Own, 0, "this game's table has no row for it")]
+    [InlineData(CreatureModelState.Loading, VisualsNative.ErrUnavailable, "Kiln can't read its look (code ")]
+    public void A_change_that_reaches_no_table_is_logged_once(CreatureModelState state, int rc, string reason)
+    {
+        Join();
+        _host.Draw(E.Value, state, 0, OwnModel);
+        _host.StateRc = rc;
+        Receive(Row());
+        for (var i = 0; i < 6; i++)
+        {
+            _host.NowMs += 2000;
+            CreatureModelSync.ClientTick();
+        }
+        Assert.Contains(reason, Assert.Single(_host.Logs, l => l.Contains("its look hasn't changed")));
     }
 
     [Fact]

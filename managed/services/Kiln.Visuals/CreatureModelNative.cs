@@ -10,7 +10,7 @@ internal static unsafe class CreatureModelNative
     public const string Service = "kiln.internal.creature_model";
     public const uint Version = 1;
     private const int Ok = 0;
-    private const int WhyBytes = 1024;
+    private const int WhyBytes = 2048;
 
     /// <summary>KilnCreatureModelApi v1 (16 B).</summary>
     [StructLayout(LayoutKind.Sequential)]
