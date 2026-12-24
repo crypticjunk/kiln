@@ -946,3 +946,36 @@ Host evidence: `native/core/tests/test-map-actions.sh` (C11 header, production s
 `native/plugins/emf/tests/actions_test.cpp` (production EMF adapter and registry), and
 `managed/tests/Kiln.Map.Tests/NativeActionsTests.cs` (authenticated dispatch, chunks and hold lifecycle).
 No Windows/game/client drawing or multiplayer run has been performed for this addition.
+
+## Custom map pin kinds (`MapCustomPins`, since 1.0, experimental `KILNX002`)
+
+`MapCustomPins` lets a client mod register its own custom map pin kind (with a custom PNG icon and a required game
+fallback icon) that players can place, edit (with a note up to 256 UTF-8 bytes, colour, and compass/world visibility)
+and remove on the world map — without modifying the game's fixed 10-slot custom-pin registry or risking broken pins in
+the character save ([docs/re/map.md](../../re/map.md)).
+
+- **Why on Kiln's side.** Static analysis of client build `27410447` confirmed that `CustomMarkerWindow` (`0xb8f200` /
+  `0xb54ce0`) has a hardcoded 10-slot stack array already filled by vanilla, and `MapRebuildMarkers` (`0xdbe540`) writes
+  zeroed texture UVs with no fallback if a character save contains an unknown `typeId` after a mod is removed.
+- **Per-character storage (`Kiln.Saves`).** Pins are saved atomically per character under
+  `kiln/data/custom-pins/<character>.json` using `Kiln.Saves`' `.prev` backup / corrupt-archival writer. On a hosted
+  game or a Kiln server, `<character>` is the character's `keen::CharacterId` GUID (so pins travel with that character
+  across worlds, whether or not the server has the mod). On a vanilla server (no `kiln:character` hello), pins use the
+  client key `"local"`.
+- **Safe mod removal.** Disposing the registration handle or unloading/removing the mod removes the kind and its PNG
+  icon, **never the player's pins**. Saved pins still load, draw on the map using their saved `FallbackIcon`, and stay
+  editable and removable in Kiln's pin window; reinstalling the mod automatically restores the custom PNG icon.
+- **Placement and editing.** Registered kinds appear in Kiln's map menu (`MapMenu`: `"Place custom pin"`) on ground
+  and `"Edit pin"` / `"Remove pin"` on an existing custom pin; left-clicking an existing custom pin on the open map
+  also opens Kiln's small edit/remove window directly, and mods can call `MapCustomPins.OpenCreateWindow` /
+  `OpenEditWindow` or `Place` / `Update` / `Remove` programmatically.
+
+```csharp
+#pragma warning disable KILNX002
+var icon = Markers.Icons.Resolve("icon_chest").Icon!.Icon;
+using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec(
+    "herb", "Herb Spot", icon) { IconPath = "icons/herb.png", DefaultRgba = 0x99d999ffu });
+var kind = MapCustomPins.FindKind(Info.Id, "herb")!;
+var pin = MapCustomPins.Place(kind, new WorldPosition(3670, 820, 1500), "Saffron patch");
+MapCustomPins.Update(pin.Id, note: "Saffron + Chamomile", showOnCompass: true);
+```

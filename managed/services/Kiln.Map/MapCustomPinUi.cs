@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: MIT
+// Overlay drawing of custom PNG map pin icons, hit-testing, MapMenu entries, and Kiln's small place/edit/remove window
+// for MapCustomPins (since 1.0, experimental KILNX002).
+using System.Numerics;
+
+#pragma warning disable KILNX002
+
+namespace Kiln;
+
+internal static class MapCustomPinUi
+{
+    private const float IconSizeUnits = 24f;
+
+    // The game's 8 pin colour presets (matching docs/kiln/services/markers.md "Map colours")
+    internal static readonly (string Name, uint Rgba)[] Palette =
+    [
+        ("White", 0xffffffffu),
+        ("Pink", 0xf2c4c4ffu),
+        ("Green", 0x99d999ffu),
+        ("Lavender", 0xc4c4f2ffu),
+        ("Gold", 0x9a732bffu),
+        ("Purple", 0x9966ccffu),
+        ("Teal", 0x66ccccffu),
+        ("Grey", 0x666666ffu),
+    ];
+
+    private sealed class EditorState
+    {
+        public bool IsEdit;
+        public string? PinId;
+        public MapCustomPinKind? Kind;
+        public string KindDisplayName = "";
+        public bool ModLoaded = true;
+        public WorldPosition Position;
+        public string Note = "";
+        public uint Rgba = 0xffffffffu;
+        public bool ShowOnCompass;
+        public bool ShowInWorld;
+        public volatile bool Closing;
+    }
+
+    private static readonly object Lock = new();
+    private static UiWindow? _window;
+    private static EditorState? _editor;
+
+    internal static bool IsEditorOpen
+    {
+        get { lock (Lock) return _editor is { Closing: false }; }
+    }
+
+    /// <summary>Finds the nearest custom pin under <paramref name="pixel"/> on the open map, or null.</summary>
+    internal static MapCustomPin? HitTest(MapView view, Vector2 pixel)
+    {
+        if (!MapCustomPinStore.HasPins) return null;
+        var radius = MapRuntime.HitRadiusUnits * view.PixelsPerUnit;
+        MapCustomPin? best = null;
+        var bestDist = float.MaxValue;
+        foreach (var pin in MapCustomPinStore.GetPins())
+        {
+            if (!view.IsVisible(pin.Position)) continue;
+            var at = view.WorldToScreen(pin.Position);
+            var d = Vector2.Distance(at, pixel);
+            if (float.IsFinite(d) && d <= radius && d < bestDist)
+            {
+                best = pin;
+                bestDist = d;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Builds Kiln's automatic MapMenu rows for custom pins (empty when no kinds and no hit pin).</summary>
+    internal static IEnumerable<MapMenuItem> BuildMenuItems(MapClick click)
+    {
+        var hit = HitTest(click.View, click.Pixel);
+        if (hit is not null)
+        {
+            var editEntry = new MapMenuEntry($"Edit pin ({hit.DisplayName})", _ => MapCustomPins.OpenEditWindow(hit.Id));
+            var removeEntry = new MapMenuEntry($"Remove pin ({hit.DisplayName})", _ => MapCustomPins.Remove(hit.Id));
+            return
+            [
+                new MapMenuItem("Custom pins", false, null, null, null, "", [], IsHeading: true),
+                new MapMenuItem(editEntry.Label, true, null, editEntry, null, MapCustomPins.MarkerNamespace, []),
+                new MapMenuItem(removeEntry.Label, true, null, removeEntry, null, MapCustomPins.MarkerNamespace, []),
+            ];
+        }
+        var kinds = MapCustomPinStore.GetKinds();
+        if (!click.OnGround || kinds.Count == 0) return [];
+        var children = new List<MapMenuItem>(kinds.Count);
+        foreach (var k in kinds)
+        {
+            var kind = k;
+            var entry = new MapMenuEntry(kind.DisplayName, c => MapCustomPins.OpenCreateWindow(kind, c.Position));
+            children.Add(new MapMenuItem(kind.DisplayName, true, null, entry, null, kind.ModId, []));
+        }
+        var parent = new MapMenuEntry("Place custom pin");
+        return
+        [
+            new MapMenuItem("Custom pins", false, null, null, null, "", [], IsHeading: true),
+            new MapMenuItem("Place custom pin", true, null, parent, null, MapCustomPins.MarkerNamespace, children),
+        ];
+    }
+
+    internal static void OpenCreate(MapCustomPinKind kind, WorldPosition position)
+    {
+        var st = new EditorState
+        {
+            IsEdit = false,
+            Kind = kind,
+            KindDisplayName = kind.DisplayName,
+            ModLoaded = true,
+            Position = position,
+            Note = "",
+            Rgba = kind.DefaultRgba,
+            ShowOnCompass = kind.ShowOnCompass,
+            ShowInWorld = kind.ShowInWorld,
+        };
+        OpenWindow(st);
+    }
+
+    internal static void OpenEdit(MapCustomPin pin)
+    {
+        var kind = MapCustomPinStore.FindKind(pin.ModId, pin.KindId);
+        var st = new EditorState
+        {
+            IsEdit = true,
+            PinId = pin.Id,
+            Kind = kind,
+            KindDisplayName = kind?.DisplayName ?? pin.KindDisplayName,
+            ModLoaded = kind is not null,
+            Position = pin.Position,
+            Note = pin.Note,
+            Rgba = pin.Rgba,
+            ShowOnCompass = pin.ShowOnCompass,
+            ShowInWorld = pin.ShowInWorld,
+        };
+        OpenWindow(st);
+    }
+
+    private static void OpenWindow(EditorState st)
+    {
+        CloseWindow();
+        lock (Lock) _editor = st;
+        if (!Ui.Available) return;
+        using var kiln = MapRuntime.AsKiln();
+        using var noModFlow = ModAttribution.WithoutModFlow();
+#pragma warning disable KILNX033 // Kiln's own overlay window over the map
+        var w = Ui.Window(st.IsEdit ? "Edit Custom Pin###kiln-custom-pin" : "Place Custom Pin###kiln-custom-pin",
+            ui => DrawEditor(ui, st), new UiWindowOptions
+            {
+                TitleBar = true,
+                AutoResize = true,
+                Interactive = true,
+                StartOpen = true,
+                Backdrop = false,
+            });
+#pragma warning restore KILNX033
+        lock (Lock)
+        {
+            if (!ReferenceEquals(_editor, st))
+            {
+                w.Dispose();
+                return;
+            }
+            _window = w;
+        }
+    }
+
+    internal static void CloseWindow()
+    {
+        UiWindow? w;
+        lock (Lock)
+        {
+            if (_editor is { } e) e.Closing = true;
+            _editor = null;
+            w = _window;
+            _window = null;
+        }
+        if (w is null) return;
+        try { w.Dispose(); } catch { /* overlay down */ }
+    }
+
+    internal static void Step()
+    {
+        bool close;
+        lock (Lock) close = _editor is { } e && (e.Closing || (_window is { } w && !w.Open));
+        if (close || (IsEditorOpen && !Map.IsOpen)) CloseWindow();
+    }
+
+    // ---- Overlay render pass: draw custom PNG pin icons on the open map ----
+
+    internal static void Draw(RenderFrameEvent frame)
+    {
+        if (!MapCustomPinStore.HasPins) return;
+        var view = MapRuntime.CurrentView();
+        if (view is null) return;
+        var pins = MapCustomPinStore.GetPins();
+        if (pins.Count == 0) return;
+
+        var size = IconSizeUnits * view.PixelsPerUnit;
+        var cursor = ClientArea.Cursor();
+        MapCustomPin? hovered = null;
+        var bestHover = MapRuntime.HitRadiusUnits * view.PixelsPerUnit;
+
+        foreach (var pin in pins)
+        {
+            if (!view.IsVisible(pin.Position)) continue;
+            var at = view.WorldToScreen(pin.Position);
+            if (!float.IsFinite(at.X) || !float.IsFinite(at.Y)) continue;
+
+            var kindEntry = MapCustomPinStore.FindKindEntry(pin.ModId, pin.KindId);
+            if (kindEntry is { PngBytes: not null })
+            {
+                var img = EnsureImage(kindEntry);
+                if (img is not null)
+                {
+                    var tint = Color.FromRgba(pin.Rgba);
+                    frame.Draw.ImageCentered(img, at.X, at.Y, size, size, tint);
+                }
+                else
+                {
+                    DrawFallbackDot(frame, at, size * 0.35f, pin.Rgba);
+                }
+            }
+
+            if (cursor is { } ptr)
+            {
+                var d = Vector2.Distance(at, ptr);
+                if (float.IsFinite(d) && d <= bestHover)
+                {
+                    bestHover = d;
+                    hovered = pin;
+                }
+            }
+        }
+
+        if (hovered is not null && cursor is { } tipAt)
+        {
+            var kindLoaded = MapCustomPinStore.FindKind(hovered.ModId, hovered.KindId) is not null;
+            var label = string.IsNullOrWhiteSpace(hovered.Note)
+                ? hovered.KindDisplayName
+                : $"{hovered.KindDisplayName}: {hovered.Note}";
+            if (!kindLoaded) label += " (mod not loaded)";
+            frame.Draw.Text(tipAt.X + 14 * frame.Scale, tipAt.Y - 12 * frame.Scale, label, Color.White, 15 * frame.Scale);
+        }
+    }
+
+    private static UiImage? EnsureImage(MapCustomPinStore.KindEntry entry)
+    {
+        if (entry.LoadedImage is { Handle: not 0 } img) return img;
+        if (entry.ImageFailed || entry.PngBytes is null || !Ui.Available) return null;
+        using var kiln = MapRuntime.AsKiln();
+        using var noModFlow = ModAttribution.WithoutModFlow();
+        var loaded = Ui.LoadImage(entry.PngBytes);
+        if (loaded is null) entry.ImageFailed = true;
+        else entry.LoadedImage = loaded;
+        return loaded;
+    }
+
+    private static void DrawFallbackDot(RenderFrameEvent frame, Vector2 at, float r, uint rgba)
+    {
+        frame.Draw.CircleFilled(at.X, at.Y, r + 1.5f, new Color(0, 0, 0, 190));
+        frame.Draw.CircleFilled(at.X, at.Y, r, Color.FromRgba(rgba));
+    }
+
+    // ---- Small Kiln edit/remove window (render thread) ----
+
+    private static void DrawEditor(UiDraw ui, EditorState st)
+    {
+        if (st.Closing) return;
+        var kindEntry = st.Kind is { } k ? MapCustomPinStore.FindKindEntry(k.ModId, k.Id) : null;
+        if (kindEntry is not null && EnsureImage(kindEntry) is { } img)
+        {
+            ui.Image(img, 24 * ui.Scale, 24 * ui.Scale);
+            ui.SameLine();
+        }
+        ui.Text(st.KindDisplayName);
+        if (!st.ModLoaded) ui.TextDisabled("(mod not loaded — fallback icon active)");
+        ui.TextDisabled($"Position: {st.Position.X:F0}, {st.Position.Z:F0}");
+        ui.Separator();
+
+        var note = st.Note;
+        if (ui.InputText("Note##kiln-pin-note", ref note, MapCustomPins.MaxNoteBytes)) st.Note = note;
+
+        ui.Text("Colour:");
+        for (var i = 0; i < Palette.Length; i++)
+        {
+            if (i > 0 && i != 4) ui.SameLine();
+            var (name, rgba) = Palette[i];
+            var selected = st.Rgba == rgba;
+            if (ui.Button((selected ? $"[{name}]" : name) + $"##kiln-pin-c{i}")) st.Rgba = rgba;
+        }
+
+        var compass = st.ShowOnCompass;
+        if (ui.Checkbox("Show on compass##kiln-pin-compass", ref compass)) st.ShowOnCompass = compass;
+        var world = st.ShowInWorld;
+        if (ui.Checkbox("Show in world##kiln-pin-world", ref world)) st.ShowInWorld = world;
+
+        ui.Separator();
+        if (ui.Button("Save##kiln-pin-save"))
+        {
+            st.Closing = true;
+            var snap = (st.IsEdit, st.PinId, st.Kind, st.Position, st.Note, st.Rgba, st.ShowOnCompass, st.ShowInWorld);
+            MapRuntime.Transport.PostClient(() =>
+            {
+                CloseWindow();
+                if (snap.IsEdit && snap.PinId is not null)
+                    MapCustomPins.Update(snap.PinId, snap.Note, snap.Rgba, null, snap.ShowOnCompass, snap.ShowInWorld);
+                else if (snap.Kind is not null)
+                    MapCustomPins.Place(snap.Kind, snap.Position, snap.Note, snap.Rgba, snap.ShowOnCompass, snap.ShowInWorld);
+            });
+            return;
+        }
+        if (st.IsEdit && st.PinId is { } removeId)
+        {
+            ui.SameLine();
+            if (ui.Button("Remove##kiln-pin-remove"))
+            {
+                st.Closing = true;
+                MapRuntime.Transport.PostClient(() =>
+                {
+                    CloseWindow();
+                    MapCustomPins.Remove(removeId);
+                });
+                return;
+            }
+        }
+        ui.SameLine();
+        if (ui.Button("Cancel##kiln-pin-cancel"))
+        {
+            st.Closing = true;
+            MapRuntime.Transport.PostClient(CloseWindow);
+        }
+    }
+
+    internal static void ResetForTests()
+    {
+        lock (Lock)
+        {
+            _editor = null;
+            _window = null;
+        }
+    }
+}
