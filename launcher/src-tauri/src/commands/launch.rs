@@ -1146,6 +1146,44 @@ mod tests {
 struct StopRun {
     identity: Option<kiln_manage::stopped_start::StartIdentity>,
     result: Option<kiln_manage::stopped_start::StoppedStart>,
+    looked: Looked,
+}
+
+/// How often the files of a stop are read again while they look the same: one could not be opened a moment ago (a virus
+/// scanner).
+const STOP_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// What a look for a stop was made from: the run it is about, and the times and sizes of the files it reads.
+#[derive(Clone, PartialEq)]
+struct StopInputs {
+    began_ms: i64,
+    pid: Option<u32>,
+    ended: bool,
+    files: [Option<(std::time::SystemTime, u64)>; 4],
+}
+
+impl StopInputs {
+    fn of(game: &std::path::Path, run: &kiln_manage::stopped_start::StartIdentity) -> StopInputs {
+        let files = ["roster-refused.json", "content-refused.json", "boot.json", "progress.json"].map(|name| {
+            std::fs::metadata(game.join("kiln/state").join(name)).ok().and_then(|m| Some((m.modified().ok()?, m.len())))
+        });
+        StopInputs { began_ms: run.began_ms, pid: run.pid, ended: run.ended_ms.is_some(), files }
+    }
+}
+
+/// The last look for a stop. The watcher asks every second, for as long as the launcher is open after a game: the files
+/// are read and parsed only when one of them or the run changed (33.30 read them every second, also while the game ran).
+#[derive(Default)]
+struct Looked(Option<(StopInputs, std::time::Instant)>);
+
+impl Looked {
+    fn due(&mut self, inputs: StopInputs, now: std::time::Instant) -> bool {
+        if self.0.as_ref().is_some_and(|(seen, at)| *seen == inputs && now.duration_since(*at) < STOP_AGAIN) {
+            return false;
+        }
+        self.0 = Some((inputs, now));
+        true
+    }
 }
 static STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, StopRun>>> = std::sync::LazyLock::new(Default::default);
 
@@ -1155,7 +1193,7 @@ fn adopt_stop_process(run: &mut StopRun, pid: u32, at: i64, began: Option<i64>) 
     {
         *run = StopRun { identity: Some(kiln_manage::stopped_start::StartIdentity {
             pid: cfg!(windows).then_some(pid), began_ms: at, ended_ms: None,
-        }), result: None };
+        }), result: None, looked: Looked::default() };
     }
 }
 
@@ -1175,7 +1213,7 @@ pub(crate) fn observe_stop(g: &kiln_manage::game::GameInstall, pid: Option<u32>)
         run.identity = ss::failed_identity(&g.path, asked, now_ms());
     }
     let Some(identity) = &mut run.identity else { return };
-    if run.result.is_some() { return; }
+    if run.result.is_some() || !run.looked.due(StopInputs::of(&g.path, identity), std::time::Instant::now()) { return; }
     if pid.is_some() && let Some((progress, _)) = sp::read_progress(g) {
         identity.pid = Some(progress.pid);
     }
@@ -1205,6 +1243,29 @@ pub(crate) fn observe_stop(g: &kiln_manage::game::GameInstall, pid: Option<u32>)
 #[cfg(test)]
 mod stop_process_tests {
     use super::*;
+
+    /// A launcher that sat open for a minute after a game read the stop's files sixty times; now twice, and at once when
+    /// one of them changes or the game ends.
+    #[test]
+    fn the_stops_files_are_read_when_they_change() {
+        let tmp = kiln_manage::library::TempDir::new(&std::env::temp_dir(), "stop-looked").unwrap();
+        std::fs::create_dir_all(tmp.path().join("kiln/state")).unwrap();
+        std::fs::write(tmp.path().join("kiln/state/boot.json"), b"{}").unwrap();
+        let mut run = kiln_manage::stopped_start::StartIdentity { pid: None, began_ms: 1000, ended_ms: None };
+        let mut looked = Looked::default();
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let mut reads = |run: &kiln_manage::stopped_start::StartIdentity, from: u64, to: u64| {
+            (from..to).filter(|s| looked.due(StopInputs::of(tmp.path(), run), at(*s))).count()
+        };
+        assert_eq!(reads(&run, 0, 60), 2);
+        std::fs::write(tmp.path().join("kiln/state/boot.json"), b"{\"format\":1}").unwrap();
+        assert_eq!(reads(&run, 60, 70), 1, "a file was written");
+        run.ended_ms = Some(2000);
+        assert_eq!(reads(&run, 70, 80), 1, "the game ended");
+        std::fs::write(tmp.path().join("kiln/state/roster-refused.json"), b"{}").unwrap();
+        assert_eq!(reads(&run, 80, 90), 1, "a file appeared");
+    }
     #[test]
     fn a_later_external_process_replaces_the_refused_run_without_a_launcher_request() {
         let stop = kiln_manage::stopped_start::StoppedStart {
@@ -1213,7 +1274,7 @@ mod stop_process_tests {
         };
         let mut run = StopRun { identity: Some(kiln_manage::stopped_start::StartIdentity {
             pid: Some(42), began_ms: 1000, ended_ms: Some(1500),
-        }), result: Some(stop.clone()) };
+        }), result: Some(stop.clone()), looked: Looked::default() };
         adopt_stop_process(&mut run, 9000, 2000, None);
         assert_eq!(run.identity.as_ref().unwrap().began_ms, 2000);
         assert!(run.result.is_none(), "old refusal must not be returned for the later Steam process");
