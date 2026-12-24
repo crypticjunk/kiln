@@ -733,13 +733,23 @@ pub struct HeldLock {
 /// 100 ms until it is free, `canceled()` says stop (`Canceled`) or `wait` is over (`Busy`, with `busy` as the message).
 /// The lock goes when the [`HeldLock`] is dropped, and with the process. The file itself stays (an empty file).
 pub fn lock_file(path: &Path, wait: std::time::Duration, canceled: &dyn Fn() -> bool, busy: &str) -> Result<HeldLock> {
+    lock_file_mode(path, wait, canceled, busy, false)
+}
+
+/// Like [`lock_file`], taking a shared lock so concurrent readers may run together while blocking exclusive writers.
+pub fn lock_file_shared(path: &Path, wait: std::time::Duration, canceled: &dyn Fn() -> bool, busy: &str) -> Result<HeldLock> {
+    lock_file_mode(path, wait, canceled, busy, true)
+}
+
+fn lock_file_mode(path: &Path, wait: std::time::Duration, canceled: &dyn Fn() -> bool, busy: &str, shared: bool) -> Result<HeldLock> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(crate::util::io_at(dir, "creating"))?;
     }
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(crate::util::io_at(path, "opening"))?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path).map_err(crate::util::io_at(path, "opening"))?;
     let start = std::time::Instant::now();
     loop {
-        match file.try_lock() {
+        let locked = if shared { file.try_lock_shared() } else { file.try_lock() };
+        match locked {
             Ok(()) => return Ok(HeldLock { _file: crate::util::LockedFile(file), _asked: None }),
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Err(crate::util::io_at(path, "locking")(e)),

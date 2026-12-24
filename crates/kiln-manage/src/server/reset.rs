@@ -60,8 +60,9 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     running(instance)?;
     let save = save_dir(instance)?;
     let backups = instance.backups().ok_or_else(|| Error::new(ErrorCode::Unsupported, "this server has no backup folder"))?;
+    let stopped = || running(instance);
     // else the backup would hold half a world, and the next start would bring the old one back
-    if let Some(line) = super::backup::settle_restore(&server, &backups, super::backup::mods_off_id(instance))? {
+    if let Some(line) = super::backup::settle_restore_checked(&server, &backups, super::backup::mods_off_id(instance), &stopped)? {
         progress.report(None, &line);
     }
     check_save_dir(&server, &save, &backups)?;
@@ -69,6 +70,10 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     check_links(&server, &dirs)?;
     std::fs::create_dir_all(&backups).map_err(crate::util::io_at(&backups, "creating"))?;
     let _lock = crate::saves::server_lock(&backups, super::backup::mods_off_id(instance))?;
+    let _world = crate::saves::server_world_write_lock(&backups, super::backup::mods_off_id(instance))?;
+    let _core = crate::saves::new_build_lock(&server)?;
+    running(instance)?;
+    super::backup::check_no_native_restore_active(&server)?;
     clear_leftovers(&backups, progress);
     let files = snapshot(&dirs)?;
     let entries = |label: &str| files.iter().find(|(l, _)| l == label).map(|(_, f)| f.len()).unwrap_or(0);
@@ -223,13 +228,12 @@ pub(crate) fn check_save_dir(server: &Path, save: &Path, backups: &Path) -> Resu
     Ok(())
 }
 
-/// A world folder (or kiln/data) that is a link or junction: refused, the tarball would hold the link, not the world.
-/// (On Windows `is_symlink` is true for junctions and mount points too, the name-surrogate reparse points; a OneDrive
-/// folder is none of those and is reset as any folder.)
+/// A world folder (or kiln/data) that is a link, junction, or non-storage reparse point: refused, the tarball would
+/// hold the link, not the world. Safe storage/cloud reparse points (OneDrive, dedup, WOF) are reset as any folder.
 fn check_links(server: &Path, dirs: &[crate::saves::SaveDir]) -> Result<()> {
     let data = server.join(crate::paths::game::DATA);
     for p in dirs.iter().map(|d| d.path.as_path()).chain([data.as_path()]) {
-        if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| crate::util::is_link_path(p, &m)) {
             return Err(Error::invalid(format!(
                 "{} is a link to another folder, so its world is not reset (the backup would hold the link, not the world): \
                  point saveDirectory in enshrouded_server.json at the folder itself", p.display())));
@@ -261,12 +265,15 @@ fn walk(dir: &Path, out: &mut Files) -> Result<()> {
     for e in std::fs::read_dir(dir).map_err(crate::util::io_at(dir, "reading"))? {
         let e = e.map_err(crate::util::io_at(dir, "reading"))?;
         let p = e.path();
-        let kind = e.file_type().map_err(crate::util::io_at(&p, "reading"))?;
-        let contents = if kind.is_dir() {
+        let meta = std::fs::symlink_metadata(&p).map_err(crate::util::io_at(&p, "reading"))?;
+        let kind = meta.file_type();
+        let contents = if kind.is_symlink() {
+            Contents::Link(std::fs::read_link(&p).map_err(crate::util::io_at(&p, "reading"))?)
+        } else if crate::util::is_link_path(&p, &meta) {
+            return Err(Error::new(ErrorCode::Refused, format!("{} is an unsupported link or reparse point", p.display())));
+        } else if kind.is_dir() {
             walk(&p, out)?;
             continue;
-        } else if kind.is_symlink() {
-            Contents::Link(std::fs::read_link(&p).map_err(crate::util::io_at(&p, "reading"))?)
         } else if kind.is_file() {
             Contents::File(crate::hash::sha256_file_io(&p).map_err(crate::util::io_at(&p, "reading"))?.0)
         } else {

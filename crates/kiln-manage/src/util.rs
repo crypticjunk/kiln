@@ -276,6 +276,78 @@ pub fn io_at(path: &Path, what: &str) -> impl FnOnce(std::io::Error) -> Error {
     }
 }
 
+/// Windows reparse tags that represent storage-layer backing of the file or folder itself (OneDrive/Cloud Files,
+/// NTFS Data Deduplication, Windows Overlay Filter / CompactOS) rather than a link, referral, or special file.
+/// Every other reparse tag (symlinks, junctions, WSL symlinks, DFS/NFS referrals, AppExecLinks, AF_UNIX sockets,
+/// and unknown tags) is refused as a link.
+#[cfg(any(windows, test))]
+pub(crate) fn is_safe_storage_reparse_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_DEDUP: u32 = 0x8000_0013;
+    const IO_REPARSE_TAG_WOF: u32 = 0x8000_0017;
+    const IO_REPARSE_TAG_ONEDRIVE: u32 = 0x8000_0021;
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0x0000_F000;
+    matches!(tag, IO_REPARSE_TAG_DEDUP | IO_REPARSE_TAG_WOF | IO_REPARSE_TAG_ONEDRIVE)
+        || (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
+}
+
+/// True if `path` (whose [`std::fs::symlink_metadata`] is `meta`) is a symlink, junction, mount point, or any
+/// non-storage Windows reparse point (WSL symlink, DFS/NFS referral, AppExecLink, AF_UNIX socket, etc.).
+/// Safe storage/cloud reparse points (OneDrive/Cloud Files, NTFS deduplication, WOF/CompactOS) return `false`.
+pub(crate) fn is_link_path(path: &Path, meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return false;
+        }
+        let cleaned = clean(path);
+        let Ok(mut wide) = win32_path(&cleaned) else {
+            return true;
+        };
+        if wide.last() == Some(&0) {
+            wide.pop();
+        }
+        while wide.last() == Some(&u16::from(b'\\')) {
+            wide.pop();
+        }
+        if wide.is_empty() {
+            return true;
+        }
+        wide.push(0);
+        let mut fd = WIN32_FIND_DATAW::default();
+        // SAFETY: `wide` is NUL-terminated UTF-16 and `fd` is valid writable storage for the call.
+        let h = unsafe { FindFirstFileW(wide.as_ptr(), &mut fd) };
+        if h == INVALID_HANDLE_VALUE {
+            return true;
+        }
+        // SAFETY: `h` is a valid find handle returned by FindFirstFileW.
+        unsafe { FindClose(h) };
+        if fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+            return true;
+        }
+        !is_safe_storage_reparse_tag(fd.dwReserved0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Whether `p` itself is a link ([`is_link_path`]). A trailing slash would be followed, so it is dropped first. Nothing
+/// there: no.
+pub fn is_link(p: &Path) -> bool {
+    let p = clean(p);
+    p.symlink_metadata().is_ok_and(|m| is_link_path(&p, &m))
+}
+
 /// A directory reparse point that needs neither Developer Mode nor the symlink privilege.
 #[cfg(all(test, windows))]
 pub(crate) fn test_junction(link: &Path, target: &Path) {
@@ -892,6 +964,38 @@ mod tests {
         // the rename itself happened; only its durability is not proven
         assert_eq!(std::fs::read(&f).unwrap(), b"after\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reparse_tag_allowlist_accepts_storage_tags_and_refuses_links() {
+        // Safe storage/cloud backing tags: OneDrive/Cloud Files (all 16 variants), legacy OneDrive, Dedup, WOF.
+        for n in 0..=0xFu32 {
+            assert!(is_safe_storage_reparse_tag(0x9000_001A | (n << 12)));
+        }
+        assert!(is_safe_storage_reparse_tag(0x8000_0021)); // IO_REPARSE_TAG_ONEDRIVE
+        assert!(is_safe_storage_reparse_tag(0x8000_0013)); // IO_REPARSE_TAG_DEDUP
+        assert!(is_safe_storage_reparse_tag(0x8000_0017)); // IO_REPARSE_TAG_WOF
+
+        // Links, referrals, container links, special files, and unknown tags must be refused.
+        for tag in [
+            0xA000_0003, // IO_REPARSE_TAG_MOUNT_POINT
+            0xA000_000C, // IO_REPARSE_TAG_SYMLINK
+            0xA000_001D, // IO_REPARSE_TAG_LX_SYMLINK (WSL symlink)
+            0xA000_0018, // IO_REPARSE_TAG_WCI_LINK
+            0xA000_0019, // IO_REPARSE_TAG_GLOBAL_REPARSE
+            0x8000_000A, // IO_REPARSE_TAG_DFS
+            0x8000_0012, // IO_REPARSE_TAG_DFSR
+            0x8000_0014, // IO_REPARSE_TAG_NFS
+            0x8000_001B, // IO_REPARSE_TAG_APPEXECLINK
+            0x8000_0023, // IO_REPARSE_TAG_AF_UNIX
+            0x8000_0024, // IO_REPARSE_TAG_LX_FIFO
+            0x8000_0025, // IO_REPARSE_TAG_LX_CHR
+            0x8000_0026, // IO_REPARSE_TAG_LX_BLK
+            0x9000_001C, // IO_REPARSE_TAG_PROJFS
+            0x0000_0000, // unknown / zero
+        ] {
+            assert!(!is_safe_storage_reparse_tag(tag), "reparse tag {tag:#x} must be refused");
+        }
     }
 
     #[test]

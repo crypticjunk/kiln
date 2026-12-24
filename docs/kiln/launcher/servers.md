@@ -593,12 +593,15 @@ list's right-click menu have Open folder for a server on this PC.
   and checked first; then the current save, Kiln's records of the world and every other file of `kiln/data` the backup
   replaces move to `<backup_dir>/before-restore-<stamp>/`, all of it or nothing. Since 0.2.0-dev.33.31 that folder is on
   the list too ("before restore") and is restored the same way, and a restore that a power cut or a closed Kiln cut short
-  is taken back: the next start through the launcher or `kilnctl`, restore, backup or world reset first puts back what
-  was there and says so, and what is in its place by then goes to a `before-restore` folder of its own. A server that was
-  started without Kiln after the cut and saved its world more than ten minutes later keeps that world: the line then names
-  the `before-restore` folder on the list with what was there before the restore. (`<server folder>/.kiln-restore.json` is
+  is taken back: the next start through the launcher or `kilnctl`, restore, backup, update (0.2.0-dev.33.32) or world
+  reset first puts back what was there and says so, and what is in its place by then goes to a `before-restore` folder of
+  its own. A world whose save files changed after the cut (the server was started without Kiln, or files were changed by
+  hand) stays as it is, and so does one Kiln cannot tell about (0.2.0-dev.33.32, by the files' contents; 33.31 went by
+  their times and kept it only after more than ten minutes of play): the line then names the `before-restore` folder on
+  the list with what was there before the restore. The exception is a new world the game made because it found none, saved
+  for ten minutes at most: that one gives way to the world from before. (`<server folder>/.kiln-restore.json` is
   there while a restore moves files. If what it put aside cannot be found, the start is refused and says which disk or
-  folder is missing.) The records are exchanged with the save,
+  folder is missing, unless the world's files changed since.) The records are exchanged with the save,
   also when the backup lacks them: `kiln/data/worlds`, and with a tarball `worldtables/worlds`, `kiln.build/regions`,
   `kiln.build/transient`, `kiln.terrain` and `spawn` too. While running, a Kiln.Saves backup is staged
   for the next start (`backup_restore`); tarballs need a stopped server. Steam servers keep tarballs in

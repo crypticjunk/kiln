@@ -278,7 +278,7 @@ fn discover_save_dirs(install: &GameInstall, roots: &[SteamRoot], guarded: bool)
             return false;
         }
         match std::fs::symlink_metadata(path) {
-            Ok(md) if md.is_dir() && !crate::quick::import_is_link(&md) => true,
+            Ok(md) if md.is_dir() && !crate::util::is_link_path(path, &md) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             _ => { *incomplete = true; false }
         }
@@ -451,19 +451,22 @@ fn walk(dir: &Path, prefix: &str, recursive: bool, guarded: bool, out: &mut Vec<
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-        let md = std::fs::symlink_metadata(e.path())?;
-        if guarded && (crate::quick::import_is_link(&md) || e.file_name().to_str().is_none()
+        let path = e.path();
+        let md = std::fs::symlink_metadata(&path)?;
+        if guarded && (crate::util::is_link_path(&path, &md) || e.file_name().to_str().is_none()
             || (voxel_envelope::is_world_ksd(&name) && !md.is_file()))
         {
             return Err(Error::new(ErrorCode::Refused, "A save entry could not be copied safely. Check your worlds and try again."));
         }
+        // A link is neither. A file a storage driver Kiln does not know keeps elsewhere is a file here: it is read as the
+        // game reads it, never left out of a backup without a word.
         let ft = md.file_type();
         if ft.is_file() {
             if !name.ends_with(".kiln-tmp") && !name.ends_with(".kiln-editor-lock") {
-                out.push((rel, e.path()));
+                out.push((rel, path));
             }
         } else if ft.is_dir() && recursive {
-            walk(&e.path(), &rel, true, guarded, out)?;
+            walk(&path, &rel, true, guarded, out)?;
         }
     }
     Ok(())
@@ -641,13 +644,20 @@ fn prune(dirs: &DataDirs, install: &GameInstall, protect: Option<&str>) -> Resul
 /// made before the game saved the damage. An earlier run's first copy ages out like any other then, so a server that
 /// went without mods again after a game update keeps the copy from before that update's damage.
 pub(super) fn prune_in(store: &Store<'_>, protect: Option<&str>) -> Result<()> {
+    match protect {
+        Some(id) => prune_in_protect(store, &[id]),
+        None => prune_in_protect(store, &[]),
+    }
+}
+
+fn prune_in_protect(store: &Store<'_>, protect: &[&str]) -> Result<()> {
     let auto: Vec<(PathBuf, BackupManifest)> = backups_in(store).into_iter()
         .filter(|(dir, m)| m.backup.reason != BackupReason::Manual && !store.game_roots.iter().any(|r| dir.parent() == Some(r.as_path())))
         .collect();
     let since = store.pin_since.as_deref().unwrap_or("");
     let recovery = auto.iter().rev().find(|(_, m)| m.backup.without_mods.is_some() && m.backup.created.as_str() >= since)
         .map(|(_, m)| m.backup.id.clone());
-    let protected = |m: &BackupManifest| Some(m.backup.id.as_str()) == protect || recovery.as_deref() == Some(m.backup.id.as_str());
+    let protected = |m: &BackupManifest| protect.contains(&m.backup.id.as_str()) || recovery.as_deref() == Some(m.backup.id.as_str());
     let mut kept = auto.iter().filter(|(_, m)| protected(m)).count();
     for (dir, m) in auto {
         if protected(&m) { continue; }
@@ -834,16 +844,16 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
-/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
-/// drive holds is restored as any other.)
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. Safe Windows
+/// storage/cloud reparse points (OneDrive/Cloud Files, NTFS deduplication, WOF) are allowed; all symlinks, junctions,
+/// and other redirecting or special reparse points are refused.
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
         p.push(c);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
+            Ok(m) if crate::util::is_link_path(&p, &m) => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -919,15 +929,36 @@ pub(super) fn backup_lock(dirs: &DataDirs, install: &GameInstall) -> Result<crat
 /// `restore` from explicit save folders (the running check stays). Only manifest entries are replaced: older backups
 /// without Kiln world records leave those records untouched. Absolute manifest origins never select a destination.
 pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], backup_id: &str) -> Result<()> {
+    restore_to_checked(dirs, install, saves, backup_id, &|| Ok(crate::proc::find_game(install)?.is_some()))
+}
+
+pub(super) fn restore_to_checked(
+    dirs: &DataDirs,
+    install: &GameInstall,
+    saves: &[SaveDir],
+    backup_id: &str,
+    running: &dyn Fn() -> Result<bool>,
+) -> Result<()> {
     let _lock = backup_lock(dirs, install)?;
-    if let Ok(Some(p)) = crate::proc::find_game(install) {
-        return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves").with_detail(serde_json::json!({"pid": p.pid})));
+    if running()? {
+        let err = Error::new(ErrorCode::GameRunning, "quit the game before restoring saves");
+        return Err(match crate::proc::find_game(install) {
+            Ok(Some(p)) => err.with_detail(serde_json::json!({"pid": p.pid})),
+            _ => err,
+        });
     }
     let _core = new_build_lock(&install.path)?;
     // A profile switch that was cut short is settled first: the next start would put its saves over the restored ones.
-    // One that cannot be settled does not keep the player from restoring a backup.
+    // Propagate running-game/busy errors; an unrecoverable switch does not keep the player from restoring a backup.
     if install.kind == GameKind::Client {
-        let _ = profile_saves::recover_pending_locked(dirs, install, saves, &|| Ok(false));
+        if let Err(e) = profile_saves::recover_pending_locked_protect(dirs, install, saves, running, Some(backup_id))
+            && matches!(e.code, ErrorCode::GameRunning | ErrorCode::Busy)
+        {
+            return Err(e);
+        }
+        if running()? {
+            return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves"));
+        }
     }
     restore_in(&client_store(dirs, install, active_profile(dirs, install)), saves, backup_id).map(|_| ())
 }
@@ -936,6 +967,12 @@ pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], bac
 /// every path and file first, backs up what it replaces (reason restore, kept in the same set), then replaces the files
 /// all together or not at all ([`restore_files`]). Returns that pre-restore backup.
 fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<SaveBackup> {
+    restore_in_protect(store, saves, backup_id, None)
+}
+
+/// [`restore_in`], also keeping `also_protect` from the pruning: a backup the caller is about to restore itself.
+pub(super) fn restore_in_protect(store: &Store<'_>, saves: &[SaveDir], backup_id: &str, also_protect: Option<&str>)
+    -> Result<SaveBackup> {
     let (dir, m) = find_in(store, backup_id)?;
     let mut plan = Vec::new();
     let mut targets = std::collections::BTreeSet::new();
@@ -968,7 +1005,10 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<S
     let before = backup_into(store, &before_dirs, BackupReason::Restore, Some(&format!("before restoring {backup_id}")), None, None)?;
     restore_files(&plan).map_err(|e| Error::new(e.code, format!("{}; pre-restore backup: {}", e.message, before.id)))?;
     // The restore has committed. A pruning failure must not report that restoring the files failed.
-    let _ = prune_in(store, Some(&before.id));
+    // The chosen backup is not pruned either: the player may want it again.
+    let mut protect = vec![before.id.as_str(), backup_id];
+    protect.extend(also_protect);
+    let _ = prune_in_protect(store, &protect);
     Ok(before)
 }
 
@@ -1052,7 +1092,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             for d in missing.into_iter().rev() { std::fs::create_dir(&d)?; created_dirs.push(d); }
             // refused before any file is replaced
             match std::fs::symlink_metadata(target) {
-                Ok(m) if m.is_file() => {}
+                Ok(m) if m.is_file() && !crate::util::is_link_path(target, &m) => {}
                 Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
@@ -1080,7 +1120,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             }
             let _ = i;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() => {
+                Ok(m) if m.is_file() && !crate::util::is_link_path(&f.target, &m) => {
                     preserve_original(&f.target, &f.original)?;
                     f.preserved = true;
                     // Windows replaces no read-only file
@@ -1213,8 +1253,40 @@ fn server_store<'a>(backup_dir: &Path, server_id: &'a str) -> Store<'a> {
 }
 
 /// One backup, restore or (0.2.0-dev.32.37) world reset of a server's save at a time (server::reset takes it too).
-pub(crate) fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
-    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".lock"), std::time::Duration::ZERO, &|| false,
+pub fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
+    server_lock_within(backup_dir, server_id, std::time::Duration::ZERO)
+}
+
+/// How long a start waits for [`server_lock`]: a backup has it for a moment ([`server_backup_lock`]), and a start that is
+/// refused is not tried again by systemd.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn server_lock_within(backup_dir: &Path, server_id: &str, wait: std::time::Duration) -> Result<crate::state::HeldLock> {
+    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".lock"), wait, &|| false,
+        "a backup or restore of this server's save is already in progress; wait for it to finish")
+}
+
+/// What a tarball backup holds while it reads a server's save and `kiln/data`, stopped or running: the shared
+/// `.world.lock`, so no restore, world reset or settling of a cut restore moves the world meanwhile. [`server_lock`] only
+/// for a moment before (a restore by an older Kiln holds no other): a start takes it, and a server that crashed is to come
+/// back while its backup is still being written. [`ErrorCode::Busy`]: one of those is at work. None: no lock can be made
+/// there (a share without locks, files of another user), and the backup is made as before there were any.
+pub fn server_backup_lock(backup_dir: &Path, server_id: &str) -> Result<Option<crate::state::HeldLock>> {
+    let unless_busy = |lock: Result<crate::state::HeldLock>| match lock {
+        Ok(l) => Ok(Some(l)),
+        Err(e) if e.code == ErrorCode::Busy => Err(e),
+        Err(_) => Ok(None),
+    };
+    let _moment = unless_busy(server_lock(backup_dir, server_id))?;
+    unless_busy(crate::state::lock_file_shared(&server_store_dir(backup_dir, server_id).join(".world.lock"),
+        std::time::Duration::ZERO, &|| false,
+        "a restore or reset of this server's save is already in progress; wait for it to finish"))
+}
+
+/// Exclusive lock held while a restore, world reset, or cut-restore recovery moves or replaces a server's world files.
+/// Acquired after [`server_lock`] and before [`new_build_lock`].
+pub fn server_world_write_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
+    crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".world.lock"), std::time::Duration::ZERO, &|| false,
         "a backup or restore of this server's save is already in progress; wait for it to finish")
 }
 
@@ -1278,7 +1350,7 @@ pub fn backup_server_before_start(backup_dir: &Path, server_id: &str, saves: &[S
     if !saves.iter().any(|d| files_of(d).map_or(true, |f| !f.is_empty())) {
         return Ok(None);
     }
-    let _lock = server_lock(backup_dir, server_id)?;
+    let _lock = server_lock_within(backup_dir, server_id, START_WAIT)?;
     let store = server_store(backup_dir, server_id);
     if let Some((folder, m)) = unchanged_since_last(&store, saves) {
         return Ok(Some(ServerStartBackup { backup: m.backup, folder, made: false, prune_error: None }));
@@ -1298,7 +1370,7 @@ pub fn note_server_start_with_mods(backup_dir: &Path, server_id: &str) -> Result
     if !dir.is_dir() {
         return Ok(());
     }
-    let _lock = server_lock(backup_dir, server_id)?;
+    let _lock = server_lock_within(backup_dir, server_id, START_WAIT)?;
     write_json(&dir.join(SERVER_STARTS), &ServerStarts { last_with_mods: Some(rfc3339(SystemTime::now())) })
 }
 
@@ -1320,6 +1392,13 @@ pub fn restore_server(backup_dir: &Path, server_id: &str, saves: &[SaveDir], bac
         return Err(Error::not_found(format!("no save backup {backup_id} for {server_id}")));
     }
     let _lock = server_lock(backup_dir, server_id)?;
+    let _world = server_world_write_lock(backup_dir, server_id)?;
+    let server_dir = saves.iter().find(|d| d.label == "kiln-worlds")
+        .and_then(|d| d.path.parent()?.parent()?.parent());
+    let _core = match server_dir {
+        Some(s) => new_build_lock(s)?,
+        None => None,
+    };
     stopped()?;
     restore_in(&server_store(backup_dir, server_id), saves, backup_id)
 }
@@ -1342,7 +1421,7 @@ pub fn new_build_dir(game: &Path) -> PathBuf {
 /// backs up nothing while it is held (a game started meanwhile backs up at its next start), and holds it itself from listing
 /// the saves to the finished copy (native/core/src/save_backup.cpp FolderLock: the whole file, as `File::try_lock`). Busy:
 /// refused. None for a game folder without Kiln, or one where the lock file cannot be made (no core backup there either).
-pub(super) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLock>> {
+pub(crate) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLock>> {
     if !game.join(crate::paths::game::KILN).is_dir() {
         return Ok(None);
     }

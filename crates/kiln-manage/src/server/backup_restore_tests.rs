@@ -19,6 +19,41 @@ thread_local! {
     static AFTER_TAR: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// The power goes at this step (the first is 1) of what a restore, or taking one back, does to the disk.
     static CUT_AT: Cell<u32> = const { Cell::new(0) };
+    /// From the failure of [`FAIL_PLACING`] on another program has this file open.
+    static THEN_IN_USE: RefCell<Option<InUse>> = const { RefCell::new(None) };
+    static IN_USE: RefCell<Option<InUse>> = const { RefCell::new(None) };
+}
+
+/// A file another program has open, as on Windows: it cannot be deleted, and unless it was opened so that it may be,
+/// nor can a folder above it be renamed.
+#[derive(Clone)]
+struct InUse {
+    file: PathBuf,
+    renames: bool,
+}
+
+/// `p` is about to be removed. With a file of it in use everything else in it goes, and then the removal fails.
+pub(super) fn before_removing(p: &Path) -> std::io::Result<()> {
+    fn rest(dir: &Path, held: &Path) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|e| e != held) {
+            if held.starts_with(&e) { rest(&e, held) } else { let _ = std::fs::remove_file(&e).or_else(|_| std::fs::remove_dir_all(&e)); }
+        }
+    }
+    let Some(held) = IN_USE.with_borrow(|u| u.as_ref().map(|u| u.file.clone())).filter(|f| f.starts_with(p) && f.exists()) else {
+        return Ok(());
+    };
+    if held != p {
+        rest(p, &held);
+    }
+    Err(std::io::Error::other("injected: a file is in use"))
+}
+
+/// `p` is about to be renamed.
+pub(super) fn before_any_rename(p: &Path) -> std::io::Result<()> {
+    match IN_USE.with_borrow(|u| u.as_ref().is_some_and(|u| !u.renames && u.file.starts_with(p) && u.file.exists())) {
+        true => Err(std::io::Error::other("injected: a file in it is in use")),
+        false => Ok(()),
+    }
 }
 
 /// One change on the disk is done. A panic is the power cut: nothing that Kiln would still do is done.
@@ -50,6 +85,7 @@ pub(super) fn before_placing(live: &Path) -> Result<()> {
     match FAIL_PLACING.with_borrow(|end| end.as_ref().is_some_and(|end| live.ends_with(end))) {
         true => {
             STUCK.set(THEN_STUCK.get());
+            IN_USE.set(THEN_IN_USE.take());
             Err(Error::new(ErrorCode::Io, "injected failure while moving"))
         }
         false => Ok(()),
@@ -102,6 +138,8 @@ impl Drop for Server {
         STUCK.set(false);
         AFTER_TAR.set(None);
         CUT_AT.set(0);
+        THEN_IN_USE.set(None);
+        IN_USE.set(None);
         let _ = crate::util::make_tree_writable(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -191,6 +229,8 @@ impl Server {
                 } else if t.is_dir() {
                     walk(root, &p, out);
                     b"folder".to_vec()
+                } else if p.strip_prefix(root).unwrap() == Path::new(crate::paths::game::NEW_BUILD_BACKUPS).join(".lock") {
+                    Vec::new() // held by a restore: on Windows no other handle may read it (LockFileEx); taken out below
                 } else {
                     std::fs::read(&p).unwrap()
                 };
@@ -199,6 +239,15 @@ impl Server {
         }
         let mut out = BTreeMap::new();
         walk(&self.dir, &self.dir, &mut out);
+        // the lock file of the core's own backups, which a restore holds (saves.rs `new_build_lock`), is none of the world
+        let lock = Path::new(crate::paths::game::NEW_BUILD_BACKUPS).join(".lock");
+        if out.remove(&lock).is_some() {
+            for dir in lock.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+                if !out.keys().any(|p| p != dir && p.starts_with(dir)) {
+                    out.remove(dir);
+                }
+            }
+        }
         out
     }
 
@@ -913,6 +962,16 @@ impl Server {
         self.kept().iter().for_each(|k| walk(k, &mut out));
         out
     }
+
+    /// The server's exe runs without Kiln until `hours` from now and saves.
+    fn played(&self, hours: u64) {
+        self.put(SAVE, b"played since");
+        self.put(WORLD, b"records of what was played since");
+        for file in [SAVE, WORLD] {
+            std::fs::File::options().write(true).open(self.dir.join(file)).unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
+        }
+    }
 }
 
 /// The world is moved out of its place before the backup's is moved in: a power cut in between, and the next start made a
@@ -976,10 +1035,12 @@ fn a_take_back_cut_short_goes_on_at_the_next_start() {
     }
 }
 
-/// The server's exe started by hand after the power cut finds no world and makes one.
+/// The server's exe started by hand after the power cut finds no world and makes one. The old one comes back, the new one is
+/// on the Backups list. In a linked save folder, which is exchanged file by file, Kiln cannot tell a new world from the old
+/// one played on: there what is live stays, and the old one is on the list.
 #[test]
 fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
-    for linked in [false, true] {
+    for linked in [false, cfg!(unix)] {
         let s = Server::new();
         #[cfg(unix)]
         if linked {
@@ -1002,16 +1063,49 @@ fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
         assert!(gone.is_some());
         s.put(SAVE, b"a new world");
         s.put("savegame/3ad85aea-2", b"a slot of the new world");
-        s.start().unwrap();
-        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save);
-        assert!(!s.dir.join("savegame/3ad85aea-2").exists(), "linked: {linked}");
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("cut short"), "linked: {linked}: {said}");
+        if linked {
+            assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{said}");
+            assert_eq!(s.get(SAVE), b"a new world");
+            let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+            assert!(said.contains(&old), "{said}");
+            s.restore(&old).0.unwrap();
+            assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save);
+            continue;
+        }
+        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save, "{said}");
+        assert!(!s.dir.join("savegame/3ad85aea-2").exists());
         assert_eq!(s.everything(), today);
         let aside = s.put_aside();
-        assert!(aside.contains(&b"a new world".to_vec()) && aside.contains(&b"a slot of the new world".to_vec()), "linked: {linked}");
+        assert!(aside.contains(&b"a new world".to_vec()) && aside.contains(&b"a slot of the new world".to_vec()));
         // and the list offers it
         let new = s.replaced().into_iter().find(|n| s.backups().join(n).join("savegame/3ad85aea-2").exists()).unwrap();
         s.restore(&new).0.unwrap();
         assert_eq!(s.get(SAVE), b"a new world");
+    }
+}
+
+/// The save folder is new after the cut, but not all of it is a world the game made in its first minutes: somebody put a
+/// copy of their own there, or the new world was played for an hour. It stays, and the old one is on the Backups list.
+#[test]
+fn a_new_save_folder_with_an_older_or_a_played_world_stays() {
+    let now = std::time::SystemTime::now();
+    for (case, at) in [("copied in by hand", now - Duration::from_secs(72 * 3600)), ("played for an hour", now + Duration::from_secs(3600))] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        })), "{case}");
+        s.put(SAVE, b"their world");
+        s.put("savegame/3ad85aea-index", b"their index");
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(at).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"their world", "{case}");
+        assert!(s.put_aside().contains(&b"world of today".to_vec()), "{case}");
     }
 }
 
@@ -1024,7 +1118,8 @@ fn a_restore_cut_before_its_first_move_changes_nothing() {
     assert!(cut(1, || s.restore(&name).0.unwrap()));
     s.put(SAVE, b"played on");
     s.put(SPAWNED, b"spawned since");
-    s.start().unwrap();
+    let said = s.start().unwrap().expect("nothing was said");
+    assert!(said.contains("before anything was moved"), "{said}");
     assert_eq!((s.get(SAVE), s.get(SPAWNED)), (b"played on".to_vec(), b"spawned since".to_vec()));
     assert!(s.replaced().is_empty(), "{:?}", s.replaced());
 }
@@ -1120,16 +1215,6 @@ fn a_restore_that_cannot_be_taken_back_refuses_the_start() {
     assert_eq!(s.everything(), today);
 }
 
-impl Server {
-    /// The server's exe runs without Kiln until `hours` from now and saves.
-    fn played(&self, hours: u64) {
-        self.put(SAVE, b"played since");
-        self.put(WORLD, b"records of what was played since");
-        std::fs::File::options().write(true).open(self.dir.join(SAVE)).unwrap()
-            .set_modified(std::time::SystemTime::now() + Duration::from_secs(hours * 3600)).unwrap();
-    }
-}
-
 /// After the cut a host starts the server's exe without Kiln and weeks are played, whatever world was there by then. The
 /// next start through Kiln swaps none of it for the older world: it says where that one is, and one restore brings it back.
 #[test]
@@ -1196,4 +1281,829 @@ fn a_copy_to_another_disk_is_as_old_as_the_file() {
     move_entry(&s.dir.join("savegame"), &s.dir.join("moved")).map_err(|(e, _)| e).unwrap();
     let moved = s.dir.join("moved/3ad85aea").metadata().unwrap().modified().unwrap();
     assert_eq!(crate::util::unix(moved), crate::util::unix(old));
+}
+
+/// The backup's world was in place at the cut and then played on: for less than 10 minutes, with a clock that went back,
+/// with a file from the future in the backup, or with a file from an old archive copied over it. None of them may let
+/// `settle_restore` put the older world over it.
+#[test]
+fn a_world_changed_after_cut_stays_despite_clocks_short_play_or_old_archive_mtimes() {
+    let now = std::time::SystemTime::now();
+    for case in ["short_play", "backward_clock", "future_backup_mtime", "old_archive_mtime"] {
+        let s = Server::new();
+        if case == "future_backup_mtime" {
+            std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap()
+                .set_modified(now + Duration::from_secs(48 * 3600)).unwrap();
+        }
+        let name = s.backup();
+        s.play_on();
+        let placed = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == noise(1)) || {
+            s.start().unwrap();
+            false
+        }));
+        assert!(placed, "{case}");
+        if case == "backward_clock" {
+            let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+            m["began"] = serde_json::json!(crate::util::now_unix() + 7200);
+            crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        }
+        s.put(SAVE, b"played after cut");
+        s.put(WORLD, b"records after cut");
+        let ts = match case {
+            "short_play" => now + Duration::from_secs(5),
+            "backward_clock" => now - Duration::from_secs(3600),
+            "future_backup_mtime" => now,
+            "old_archive_mtime" => now - Duration::from_secs(72 * 3600),
+            _ => unreachable!(),
+        };
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(ts).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played after cut", "{case}");
+        assert_eq!(s.get(WORLD), b"records after cut", "{case}");
+        let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+        s.restore(&old).0.unwrap();
+        assert_eq!(s.get(SAVE), b"world of today", "{case}");
+        assert_eq!(s.get(WORLD), b"records of today", "{case}");
+        assert!(s.put_aside().contains(&b"played after cut".to_vec()), "{case}");
+    }
+}
+
+/// Kiln's records were put aside and the save was not when the power went: the save in its place is the server's own, so
+/// those records are its. Played on without Kiln, with Kiln for a moment, or with Kiln for two hours, which made records
+/// anew: only then the new ones stay, and the older are on the Backups list.
+#[test]
+fn a_cut_between_the_records_and_the_save_gives_the_played_world_its_records_back() {
+    for (case, since) in [("without Kiln", None), ("a moment", Some(0)), ("two hours", Some(2 * 3600))] {
+        let s = Server::new();
+        s.put(REGIONS, b"regions of the backup");
+        let name = s.backup();
+        s.play_on();
+        s.put(REGIONS, b"regions of today");
+        // the first step at which every one of them is aside
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap())
+            && ((!s.dir.join(WORLD).exists() && !s.dir.join(REGIONS).exists() && s.dir.join(SAVE).exists()) || {
+                s.start().unwrap();
+                false
+            })), "{case}: never cut between the records and the save");
+        s.put(SAVE, b"played since");
+        if let Some(secs) = since {
+            s.put(WORLD, b"records made anew");
+            if secs > 0 {
+                std::fs::File::options().write(true).open(s.dir.join(WORLD)).unwrap()
+                    .set_modified(std::time::SystemTime::now() + Duration::from_secs(secs)).unwrap();
+            }
+        }
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("cut short") && said.contains("the world stays as it is now"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played since", "{case}");
+        assert_eq!(s.get(REGIONS), b"regions of today", "{case}");
+        let anew = case == "two hours";
+        assert_eq!(s.get(WORLD), if anew { b"records made anew".to_vec() } else { b"records of today".to_vec() }, "{case}");
+        assert_eq!(said.contains("the older ones are"), anew, "{case}: {said}");
+        assert_eq!(said.contains("Backups page"), since.is_some(), "{case}: {said}");
+        let aside = s.put_aside();
+        assert_eq!(aside.contains(&b"records of today".to_vec()), anew, "{case}");
+        assert_eq!(aside.contains(&b"records made anew".to_vec()), case == "a moment", "{case}");
+        assert_eq!(s.replaced().len(), usize::from(since.is_some()), "{case}: {:?}", s.replaced());
+        assert!(!s.start().unwrap().unwrap_or_default().contains("cut short"), "{case}");
+    }
+}
+
+/// A legacy marker without `known_save_files` (e.g. from 0.2.0-dev.33.31) keeps both worlds when `began` is absent or
+/// the clock jumped backward.
+#[test]
+fn a_legacy_marker_without_known_files_keeps_both_when_unsure() {
+    for drop_began in [true, false] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        }));
+        assert!(gone);
+        let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+        let obj = m.as_object_mut().unwrap();
+        obj.remove("known_save_files");
+        if drop_began {
+            obj.remove("began");
+        } else {
+            obj.insert("began".into(), serde_json::json!(crate::util::now_unix() + 3600));
+        }
+        crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        s.put(SAVE, b"played on legacy marker");
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(old).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now"), "drop_began={drop_began}: {said}");
+        assert_eq!(s.get(SAVE), b"played on legacy marker");
+        assert!(s.put_aside().contains(&b"world of today".to_vec()));
+    }
+}
+
+/// A record as 0.2.0-dev.33.31 wrote it has no file hashes. Cut at every step: a save that had not left its place keeps
+/// its records, a missing one is put back, and the backup's copy that arrived stays with today's world on the Backups
+/// page.
+#[test]
+fn a_restore_record_of_0_2_0_dev_33_31_is_settled_at_every_cut() {
+    let (mut records_had_left, mut backup_stays) = (false, false);
+    for at in 1.. {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        if !cut(at, || s.restore(&name).0.unwrap()) {
+            break;
+        }
+        let path = s.dir.join(MARKER);
+        if !path.exists() {
+            continue;
+        }
+        let mut m: serde_json::Value = crate::util::read_json(&path).unwrap().unwrap();
+        m.as_object_mut().unwrap().remove("known_save_files").unwrap();
+        let fields: Vec<&str> = m.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(fields.len(), 5, "{fields:?}");
+        assert!(m["began"].is_i64());
+        crate::util::write_json_atomic(&path, &m).unwrap();
+        records_had_left |= !s.dir.join(WORLD).exists() && std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == b"world of today");
+
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(!path.exists(), "cut {at}: {said}");
+        let save = s.get(SAVE);
+        if save == b"world of today" {
+            assert_eq!(s.get(WORLD), b"records of today", "cut {at}: {said}");
+            assert_eq!(s.get("kiln/data/worlds/ffff0000/1/world.json"), b"a world the backup lacks", "cut {at}: {said}");
+            assert_eq!(s.get("savegame/3ad85aea-1"), b"a slot the backup lacks", "cut {at}: {said}");
+            assert_eq!(s.get(ADMIN), b"admin settings of today", "cut {at}: {said}");
+            assert!(!said.contains("which changed since"), "cut {at}: {said}");
+        } else {
+            backup_stays = true;
+            assert_eq!(save, noise(1), "cut {at}: {said}");
+            assert!(said.contains("Backups page"), "cut {at}: {said}");
+            assert!(s.put_aside().contains(&b"world of today".to_vec()), "cut {at}: {said}");
+            assert!(s.put_aside().contains(&b"records of today".to_vec()), "cut {at}: {said}");
+        }
+    }
+    assert!(records_had_left && backup_stays);
+}
+
+/// A symlink inside `kiln/data` is never followed out of the server folder during restore merge.
+#[cfg(unix)]
+#[test]
+fn restore_merge_does_not_follow_a_symlink_inside_kiln_data() {
+    let s = Server::new();
+    s.put(REGIONS, b"regions of backup");
+    let name = s.backup();
+    s.play_on();
+    let outside = s.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"untouched").unwrap();
+    // Replace kiln/data/chestmod with a symlink to `outside`: restore must replace the symlink itself, not write into `outside`.
+    let chestmod = s.dir.join("kiln/data/chestmod");
+    std::fs::remove_dir_all(&chestmod).unwrap();
+    std::os::unix::fs::symlink(&outside, &chestmod).unwrap();
+    s.restore(&name).0.unwrap();
+    assert_eq!(std::fs::read(outside.join("secret.txt")).unwrap(), b"untouched");
+    assert!(!outside.join("chests.json").exists(), "restore followed symlink out of kiln/data");
+    assert!(!chestmod.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(s.get(CHESTS), b"chests of the backup");
+
+    // A symlink in the parent of a world-record directory (`kiln/data/kiln.build`) is refused cleanly.
+    let s2 = Server::new();
+    s2.put(REGIONS, b"regions of backup");
+    let name2 = s2.backup();
+    let outside2 = s2.root.join("outside2");
+    std::fs::create_dir_all(&outside2).unwrap();
+    let kb = s2.dir.join("kiln/data/kiln.build");
+    std::fs::remove_dir_all(&kb).unwrap();
+    std::os::unix::fs::symlink(&outside2, &kb).unwrap();
+    let err = s2.restore(&name2).0.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "{}", err.message);
+    assert!(!outside2.join("regions").exists());
+}
+
+/// An unreadable `.kiln-restore.json` still succeeds when `.kiln-restore.json.bad` already exists, and a symlinked
+/// `.kiln-restore.json` is refused without following its target.
+#[test]
+fn settle_restore_handles_existing_bad_marker_and_refuses_symlink_marker() {
+    let s = Server::new();
+    std::fs::write(s.dir.join(".kiln-restore.json.bad"), b"previous bad").unwrap();
+    std::fs::write(s.dir.join(MARKER), b"{broken").unwrap();
+    let e = s.start().unwrap_err();
+    assert!(e.message.contains("cannot be read"), "{}", e.message);
+    assert_eq!(std::fs::read(s.dir.join(".kiln-restore.json.bad")).unwrap(), b"{broken");
+    assert!(!s.dir.join(MARKER).exists());
+
+    #[cfg(unix)]
+    {
+        let target = s.root.join("marker-target.json");
+        std::fs::write(&target, b"{broken").unwrap();
+        std::os::unix::fs::symlink(&target, s.dir.join(MARKER)).unwrap();
+        let e = s.start().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused, "{}", e.message);
+        assert!(target.exists(), "symlink target must not be touched");
+    }
+}
+
+/// `settle_restore_checked` re-checks that the server is stopped after acquiring `server_lock` and `new_build_lock`.
+#[test]
+fn settle_restore_checked_rechecks_stopped_under_lock_and_respects_new_build_lock() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let today = s.everything();
+    let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+        s.start().unwrap();
+        false
+    }));
+    assert!(gone);
+    // Server started between caller's check and taking the lock: must refuse without moving anything.
+    let e = settle_restore_checked(
+        &s.dir, &s.backups(), "local",
+        &|| Err(Error::new(ErrorCode::Conflict, "server started")),
+    ).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(s.dir.join(MARKER).exists());
+
+    // Holding new-build/.lock must block settle_restore too.
+    let core_lock = crate::saves::new_build_lock(&s.dir).unwrap().expect("kiln dir exists");
+    let e = settle_restore(&s.dir, &s.backups(), "local").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    assert!(s.dir.join(MARKER).exists());
+    drop(core_lock);
+
+    s.start().unwrap();
+    assert_eq!(s.everything(), today);
+}
+
+/// Tarball creation asks for `server_lock`, restores hold `new_build_lock`, and both restore and world reset refuse while
+/// Kiln.Saves has an active staged restore marker (`kiln/backups/restore.active.json`).
+#[test]
+fn server_backup_restore_and_reset_respect_locks_and_native_active_marker() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let before = s.everything();
+
+    // create() asks for server_lock
+    let held = crate::saves::server_lock(&s.backups(), "local").unwrap();
+    let e = create(&s.instance, &mut crate::task::NoProgress).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    drop(held);
+
+    // restore() holds new_build_lock
+    let core_lock = crate::saves::new_build_lock(&s.dir).unwrap().expect("kiln dir exists");
+    let e = s.restore(&name).0.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    assert_eq!(s.everything(), before);
+    drop(core_lock);
+
+    // Kiln.Saves restore.active.json blocks both restore() and reset_world()
+    let active = s.dir.join("kiln/backups/restore.active.json");
+    std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+    std::fs::write(&active, b"{}").unwrap();
+    let e = s.restore(&name).0.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(e.message.contains("restore.active.json"), "{}", e.message);
+    let e = crate::server::reset::reset_world(&s.instance, &mut crate::task::NoProgress).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(e.message.contains("restore.active.json"), "{}", e.message);
+    assert_eq!(s.get(SAVE), b"world of today");
+    std::fs::remove_file(&active).unwrap();
+
+    s.restore(&name).0.unwrap();
+    s.assert_restored();
+}
+
+/// Cut after placing the backup's world and records (before removing `.kiln-restore.json`): if the `before-restore-`
+/// folder is missing (unplugged disk) or lost its `savegame`, `settle_restore` must refuse instead of deleting the marker
+/// and claiming the pre-restore world is back (or mixing pre-restore records with the backup's save).
+#[test]
+fn unplugged_aside_after_placing_backup_refuses_instead_of_committing_backup_or_mixing_records() {
+    for only_save_missing in [false, true] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        let today = s.everything();
+        let placed = (1..40).any(|at| cut(at, || s.restore(&name).0.unwrap())
+            && ((std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == noise(1))
+                && std::fs::read(s.dir.join(WORLD)).is_ok_and(|b| b == b"records of the backup"))
+                || { s.start().unwrap(); false }));
+        assert!(placed, "only_save_missing={only_save_missing}");
+        let m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+        let aside = PathBuf::from(m["aside"].as_str().unwrap());
+        let unplugged = s.root.join("unplugged");
+        if only_save_missing {
+            std::fs::rename(aside.join("savegame"), &unplugged).unwrap();
+        } else {
+            std::fs::rename(&aside, &unplugged).unwrap();
+        }
+        let e = s.start().expect_err(&format!("only_save_missing={only_save_missing}: must refuse when pre-restore save is missing"));
+        assert!(e.message.contains("is its disk connected") || e.message.contains("not there"), "only_save_missing={only_save_missing}: {}", e.message);
+        assert!(s.dir.join(MARKER).exists(), "only_save_missing={only_save_missing}: marker must stay");
+        assert_eq!(s.get(SAVE), noise(1), "only_save_missing={only_save_missing}");
+        assert_eq!(s.get(WORLD), b"records of the backup", "only_save_missing={only_save_missing}: must not mix T1 records with T0 save");
+        if only_save_missing {
+            std::fs::rename(&unplugged, aside.join("savegame")).unwrap();
+        } else {
+            std::fs::rename(&unplugged, &aside).unwrap();
+        }
+        s.start().unwrap();
+        assert_eq!(s.everything(), today, "only_save_missing={only_save_missing}");
+    }
+}
+
+/// On a non-linked save folder (moved as a whole), deleting a file from `savegame` after a cut leaves a strict subset
+/// of the recorded hashes; Kiln must treat that as changed and keep both instead of silently overwriting live.
+#[test]
+fn deleted_save_file_on_non_linked_save_counts_as_changed_and_keeps_both() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let placed = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap())
+        && (std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == noise(1)) || { s.start().unwrap(); false }));
+    assert!(placed);
+    std::fs::remove_file(s.dir.join("savegame/3ad85aea-index")).unwrap();
+    let said = s.start().unwrap().expect("nothing was said");
+    assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{said}");
+    assert_eq!(s.get(SAVE), noise(1));
+    assert!(!s.dir.join("savegame/3ad85aea-index").exists());
+    assert!(s.put_aside().contains(&b"world of today".to_vec()));
+}
+
+/// `just_made` must not treat a live save folder as an empty freshly-made world when the clock jumped backward since the
+/// restore began, when a file's mtime is ahead of `now` (e.g. UTC+N ZIP/FAT copy onto a UTC server or backward clock jump),
+/// or when the marker has no file hashes.
+#[test]
+fn just_made_does_not_overwrite_on_backward_clock_future_utc_mtime_or_legacy_marker() {
+    let now = std::time::SystemTime::now();
+    for case in ["backward_clock_began", "utc_ahead_mtime", "legacy_marker_no_hashes"] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        })), "{case}");
+        if case == "backward_clock_began" {
+            let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+            m["began"] = serde_json::json!(crate::util::now_unix() + 3600);
+            crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        } else if case == "legacy_marker_no_hashes" {
+            let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+            m.as_object_mut().unwrap().remove("known_save_files");
+            crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        }
+        s.put(SAVE, b"world to keep");
+        if case == "utc_ahead_mtime" {
+            // e.g. a 58-minute-old save zipped in UTC+1 and unzipped on a UTC server: lands 2 min ahead of now
+            std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap()
+                .set_modified(now + Duration::from_secs(120)).unwrap();
+        }
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"world to keep", "{case}");
+        assert!(s.put_aside().contains(&b"world of today".to_vec()), "{case}");
+    }
+}
+
+/// `played_records` must keep live records when the backup had a future mtime (poisoning `marker.began`), when records
+/// were hand-copied with older mtimes, or when a file's mtime is ahead of `now` (clock jump / UTC skew).
+#[test]
+fn played_records_keeps_new_records_on_future_backup_mtime_or_backward_clock_or_copied_records() {
+    let now = std::time::SystemTime::now();
+    for case in ["future_backup_mtime", "copied_older_records", "future_record_mtime"] {
+        let s = Server::new();
+        if case == "future_backup_mtime" {
+            std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap()
+                .set_modified(now + Duration::from_secs(48 * 3600)).unwrap();
+        }
+        let name = s.backup();
+        s.play_on();
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap())
+            && ((!s.dir.join(WORLD).exists() && s.dir.join(SAVE).exists()) || { s.start().unwrap(); false })), "{case}");
+        s.put(SAVE, b"played since");
+        s.put(WORLD, b"records to keep");
+        let ts = match case {
+            "future_backup_mtime" => now + Duration::from_secs(2 * 3600),
+            "copied_older_records" => now - Duration::from_secs(72 * 3600),
+            "future_record_mtime" => now + Duration::from_secs(120),
+            _ => unreachable!(),
+        };
+        std::fs::File::options().write(true).open(s.dir.join(WORLD)).unwrap().set_modified(ts).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played since", "{case}");
+        assert_eq!(s.get(WORLD), b"records to keep", "{case}");
+        assert!(s.put_aside().contains(&b"records of today".to_vec()), "{case}");
+        // When ONLY `worlds` was aside and stayed new, no record was put back: do not falsely claim records are back.
+        assert!(!said.contains("records of it are back"), "{case}: {said}");
+    }
+}
+
+/// A legacy marker without `known_save_files` never guesses from timestamps even when `began` is in the past and the
+/// save's mtime is older than `began`: it keeps both and says why. Unreadable save files also keep both and say why, and
+/// an unreadable (non-parse-error) `.kiln-restore.json` is not renamed to `.bad`.
+#[test]
+fn legacy_marker_without_hashes_never_guesses_from_timestamps_and_says_why() {
+    let now = std::time::SystemTime::now();
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let placed = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap())
+        && (std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == noise(1)) || { s.start().unwrap(); false }));
+    assert!(placed);
+    let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+    let obj = m.as_object_mut().unwrap();
+    obj.remove("known_save_files");
+    obj.insert("began".into(), serde_json::json!(crate::util::now_unix() - 60));
+    crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+    for rel in [SAVE, "savegame/3ad85aea-index"] {
+        std::fs::File::options().write(true).open(s.dir.join(rel)).unwrap()
+            .set_modified(now - Duration::from_secs(3600)).unwrap();
+    }
+    let said = s.start().unwrap().expect("nothing was said");
+    assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{said}");
+    assert!(said.contains("no file hashes"), "should say why it was unsure: {said}");
+    assert!(!said.contains("was played on since"), "must not falsely claim it was played on: {said}");
+    assert_eq!(s.get(SAVE), noise(1));
+    assert!(s.put_aside().contains(&b"world of today".to_vec()));
+
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        // Unreadable save file -> keep both and say why
+        let s2 = Server::new();
+        let name2 = s2.backup();
+        s2.play_on();
+        let placed2 = (1..30).any(|at| cut(at, || s2.restore(&name2).0.unwrap())
+            && (std::fs::read(s2.dir.join(SAVE)).is_ok_and(|b| b == noise(1)) || { s2.start().unwrap(); false }));
+        assert!(placed2);
+        std::fs::set_permissions(s2.dir.join(SAVE), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let said2 = s2.start().unwrap().expect("nothing was said");
+        std::fs::set_permissions(s2.dir.join(SAVE), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(said2.contains("stays as it is now") && said2.contains("Backups page"), "{said2}");
+        assert!(said2.contains("could not be read"), "{said2}");
+        assert!(s2.put_aside().contains(&b"world of today".to_vec()));
+
+        // Unreadable (I/O permission error) `.kiln-restore.json` must NOT be renamed to `.bad`
+        let s3 = Server::new();
+        let name3 = s3.backup();
+        s3.play_on();
+        assert!((1..30).any(|at| cut(at, || s3.restore(&name3).0.unwrap()) && (!s3.dir.join(SAVE).exists() || { s3.start().unwrap(); false })));
+        std::fs::set_permissions(s3.dir.join(MARKER), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = s3.start().unwrap_err();
+        std::fs::set_permissions(s3.dir.join(MARKER), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(s3.dir.join(MARKER).exists(), "I/O error must not rename marker to .bad: {}", err.message);
+        assert!(!s3.dir.join(".kiln-restore.json.bad").exists());
+    }
+}
+
+/// When `take_back` moves a freshly-made world (or short-lived records) out of the way into a new `before-restore-`
+/// folder, the message must name that folder on the server's Backups page too.
+#[test]
+fn take_back_names_moved_aside_copy_on_backups_page() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || { s.start().unwrap(); false })));
+    s.put(SAVE, b"a freshly made world");
+    let said = s.start().unwrap().expect("nothing was said");
+    let new_aside = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+    assert!(said.contains(&new_aside) && said.contains("Backups page"), "{said}");
+}
+
+/// A tarball backup started while the server runs must block a concurrent restore or world reset if the server stops
+/// mid-backup, without blocking a crashed server from starting again via `before_start`.
+#[cfg(target_os = "linux")]
+#[test]
+fn running_backup_blocks_concurrent_restore_and_reset_without_blocking_server_start() {
+    use std::os::unix::process::CommandExt;
+    use std::sync::{Arc, Mutex};
+    let mut s = Server::new();
+    s.instance.runner = ServerRunner::Kilnctl;
+    let name = s.backup();
+    s.play_on();
+    // Create the mods-off store folder so `note_server_start_with_mods` exercises `server_lock` during `before_start`.
+    std::fs::create_dir_all(crate::saves::server_store_dir(&s.backups(), mods_off_id(&s.instance))).unwrap();
+    let child = std::process::Command::new("sh")
+        .arg0(crate::server::game::EXE)
+        .args(["-c", "read x"])
+        .current_dir(&s.dir)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let child = Arc::new(Mutex::new(Some(child)));
+    assert!(super::super::run::pid(&s.instance).is_some(), "dummy server process must be detected as running");
+
+    let child_in = Arc::clone(&child);
+    let inst_in = s.instance.clone();
+    let dir_in = s.dir.clone();
+    let backups_in = s.backups();
+    let name_in = name.clone();
+    let checked = Arc::new(Mutex::new(None::<(Result<()>, Result<()>, Result<Option<String>>)>));
+    let checked_in = Arc::clone(&checked);
+    AFTER_TAR.set(Some(Box::new(move || {
+        if let Some(mut c) = child_in.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+            assert!(super::super::run::pid(&inst_in).is_none());
+            // Run on a separate thread so nested `tarball()` inside `reset_world` cannot re-enter `AFTER_TAR`
+            // and to exercise OS file locks across threads.
+            let inst_t = inst_in.clone();
+            let dir_t = dir_in.clone();
+            let backups_t = backups_in.clone();
+            let name_t = name_in.clone();
+            let res = std::thread::spawn(move || {
+                let r_restore = restore(&inst_t, &name_t, &mut crate::task::NoProgress);
+                let r_reset = crate::server::reset::reset_world(&inst_t, &mut crate::task::NoProgress).map(|_| ());
+                let r_start = before_start(&dir_t, &dir_t.join("savegame"), &backups_t, mods_off_id(&inst_t));
+                (r_restore, r_reset, r_start)
+            }).join().unwrap();
+            *checked_in.lock().unwrap() = Some(res);
+        }
+    })));
+    let made = create(&s.instance, &mut crate::task::NoProgress);
+    AFTER_TAR.set(None);
+    if let Some(mut c) = child.lock().unwrap().take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    made.unwrap();
+    let (r_restore, r_reset, r_start) = checked.lock().unwrap().take().expect("AFTER_TAR did not run");
+    let e_restore = r_restore.expect_err("restore must be refused while running backup still holds world read lock");
+    assert_eq!(e_restore.code, ErrorCode::Busy, "{}", e_restore.message);
+    let e_reset = r_reset.expect_err("reset_world must be refused while running backup still holds world read lock");
+    assert_eq!(e_reset.code, ErrorCode::Busy, "{}", e_reset.message);
+    r_start.expect("crashed server restart (before_start) must not be blocked by a running-server backup");
+    assert_eq!(s.get(SAVE), b"world of today");
+}
+
+/// Cuts a restore of `name` at the first step after which `at_last` holds, and says which that is; the ones before are
+/// taken back again.
+fn cut_when(s: &Server, name: &str, at_last: impl Fn() -> bool) -> u32 {
+    (1..60).find(|at| cut(*at, || s.restore(name).0.unwrap()) && (at_last() || {
+        s.start().unwrap();
+        false
+    })).expect("no cut leaves the server so")
+}
+
+/// The folder of what the restore that was cut short had put aside.
+fn aside_of(s: &Server) -> PathBuf {
+    let m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+    m["aside"].as_str().unwrap().into()
+}
+
+/// The save folder, and what is in it, moved out of the server folder with a link in its place.
+#[cfg(unix)]
+fn link_save(s: &Server) {
+    std::fs::rename(s.dir.join("savegame"), s.root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(s.root.join("elsewhere"), s.dir.join("savegame")).unwrap();
+}
+
+/// The power went once the backup's files had arrived, and the disk of the backup folder is not there at the next start:
+/// the world from before the restore is on it. Refused, with the record kept, whatever kind of folder the save is in and
+/// whatever was there before; with the disk back the world is.
+#[test]
+fn nothing_is_settled_while_the_disk_with_the_old_world_is_gone() {
+    for case in ["linked", "linked, every name there", "no world before", "a backup without a save", "a record of 33.31"] {
+        if case.starts_with("linked") && !cfg!(unix) {
+            continue;
+        }
+        let s = Server::new();
+        #[cfg(unix)]
+        if case.starts_with("linked") {
+            link_save(&s);
+            s.put("savegame/3ad85aea-z", b"the last file of the backup");
+        }
+        let mut name = s.backup();
+        s.play_on();
+        match case {
+            // then none of today's names is missing once the backup's files are there
+            "linked, every name there" => ["savegame/3ad85aea-1", "savegame/3ad85aea-z"].iter().for_each(|f| std::fs::remove_file(s.dir.join(f)).unwrap()),
+            "no world before" => {
+                std::fs::remove_dir_all(s.dir.join("savegame")).unwrap();
+                std::fs::remove_dir_all(s.dir.join("kiln/data/worlds")).unwrap();
+            }
+            "a backup without a save" => {
+                s.put(ADMIN, b"admin settings of the backup");
+                name = "local-savegame-data-only.tar.gz".into();
+                assert!(std::process::Command::new("tar").arg("-czf").arg(s.backups().join(&name)).arg("-C").arg(&s.dir)
+                    .arg(ADMIN).status().unwrap().success());
+                s.put(ADMIN, b"admin settings of today");
+            }
+            _ => {}
+        }
+        let today = s.everything();
+        let there = |rel: &str, what: &[u8]| std::fs::read(s.dir.join(rel)).is_ok_and(|b| b == what);
+        cut_when(&s, &name, || match case {
+            "a backup without a save" => there(ADMIN, b"admin settings of the backup"),
+            _ => there(SAVE, &noise(1)) && there(ADMIN, b"admin settings of the backup"),
+        });
+        if case == "a record of 33.31" {
+            let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+            m.as_object_mut().unwrap().remove("known_save_files").unwrap();
+            crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        }
+        let half = s.everything();
+        let aside = aside_of(&s);
+        std::fs::rename(&aside, s.root.join("unplugged")).unwrap();
+        let e = s.start().expect_err(&format!("{case}: started although the old world is not there"));
+        for says in ["was not started", "is its disk connected", &aside.display().to_string(), MARKER] {
+            assert!(e.message.contains(says), "{case}: {says:?} not in {:?}", e.message);
+        }
+        assert_eq!(s.everything(), half, "{case}: {}", e.message);
+        std::fs::rename(s.root.join("unplugged"), &aside).unwrap();
+        let said = s.start().unwrap().unwrap();
+        if case == "a record of 33.31" {
+            // it cannot tell the backup's copy from a world played since: both are kept
+            assert_eq!(s.get(SAVE), noise(1), "{said}");
+            assert!(s.put_aside().contains(&b"world of today".to_vec()), "{said}");
+        } else {
+            assert_eq!(s.everything(), today, "{case}: {said}");
+            assert!(case == "no world before" || s.get(SAVE) == b"world of today", "{case}: {said}");
+        }
+        assert_eq!(said.contains("no world before"), case == "no world before", "{case}: {said}");
+    }
+}
+
+/// A server with mod data and no world: the backup's world arrives before anything leaves. Cut anywhere, it is taken back
+/// as a whole; played on by then, it stays, and nobody is told that nothing had been moved.
+#[test]
+fn a_cut_restore_onto_a_server_without_a_world_is_settled() {
+    for played in [false, true] {
+        let mut came = 0;
+        for at in 1.. {
+            let s = Server::new();
+            let name = s.backup();
+            s.play_on();
+            std::fs::remove_dir_all(s.dir.join("savegame")).unwrap();
+            std::fs::remove_dir_all(s.dir.join("kiln/data/worlds")).unwrap();
+            let today = s.everything();
+            if !cut(at, || s.restore(&name).0.unwrap()) {
+                break;
+            }
+            let there = s.dir.join(SAVE).exists();
+            came += u32::from(there);
+            if played && there {
+                s.put(SAVE, b"played since");
+            }
+            let said = s.start().unwrap().unwrap();
+            if played && there {
+                assert_eq!(s.get(SAVE), b"played since", "step {at}: {said}");
+                assert!(said.contains("the world changed since") && !said.contains("is not there now"), "step {at}: {said}");
+            } else {
+                assert_eq!(s.everything(), today, "step {at}: {said}");
+                assert_eq!(said.contains("no world before"), there, "step {at}: {said}");
+            }
+        }
+        assert!(came > 3, "{came}");
+    }
+}
+
+/// The disk with the old world is gone, but the backup's world was played on by then: it starts, and nobody is told that
+/// nothing had been moved.
+#[test]
+fn a_played_world_says_that_the_old_one_is_not_there() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    cut_when(&s, &name, || std::fs::read(s.dir.join(ADMIN)).is_ok_and(|b| b == b"admin settings of the backup"));
+    let aside = aside_of(&s);
+    std::fs::rename(&aside, s.root.join("unplugged")).unwrap();
+    s.played(1);
+    let said = s.start().unwrap().unwrap();
+    assert!(!said.contains("before anything was moved"), "{said}");
+    assert!(said.contains(&format!("{} and is not there now", aside.display())), "{said}");
+    assert_eq!((s.get(SAVE), s.get(WORLD)), (b"played since".to_vec(), b"records of what was played since".to_vec()));
+}
+
+/// Kiln's records were aside and no file of the save was: they are the live world's, also when the save folder is a link,
+/// or holds a link, so that its files cannot all be compared.
+#[cfg(unix)]
+#[test]
+fn a_world_in_or_with_a_link_gets_its_records_back_too() {
+    for case in ["the save folder is a link", "a link in the save folder"] {
+        let s = Server::new();
+        if case == "the save folder is a link" {
+            link_save(&s);
+        } else {
+            std::os::unix::fs::symlink(s.root.join("elsewhere"), s.dir.join("savegame/copies")).unwrap();
+        }
+        let name = s.backup();
+        s.play_on();
+        cut_when(&s, &name, || !s.dir.join(WORLD).exists() && s.get(SAVE) == b"world of today");
+        s.put(SAVE, b"played since");
+        s.put("savegame/3ad85aea-2", b"a slot made since");
+        let said = s.start().unwrap().unwrap();
+        assert!(said.contains("the world stays as it is now, and Kiln's records of it are back"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played since", "{case}: {said}");
+        assert_eq!(s.get("savegame/3ad85aea-2"), b"a slot made since", "{case}: {said}");
+        assert_eq!(s.get("savegame/3ad85aea-1"), b"a slot the backup lacks", "{case}: {said}");
+        assert_eq!(s.get(WORLD), b"records of today", "{case}: {said}");
+        assert!(s.replaced().is_empty(), "{case}: {:?}", s.replaced());
+    }
+}
+
+/// A restore fails while another program has a file of the backup's save open. The copy leaves its place whole or not at
+/// all: a half-deleted one would pass for a world that changed since, and keep the old one away.
+#[test]
+fn a_backup_copy_in_use_is_never_left_half_deleted() {
+    for renames in [true, false] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        let today = s.everything();
+        FAIL_PLACING.set(Some(CHESTS.into()));
+        THEN_IN_USE.set(Some(InUse { file: s.dir.join("savegame/3ad85aea-index"), renames }));
+        let e = s.restore(&name).0.expect_err("the restore reported success");
+        if renames {
+            assert!(e.message.contains("everything was put back"), "{}", e.message);
+        } else {
+            assert!(e.message.contains("NOT everything could be put back"), "{}", e.message);
+            assert_eq!(s.get(SAVE), noise(1), "half of the backup's copy is left: {}", e.message);
+            assert!(!s.dir.join(WORLD).exists(), "today's records are beside the backup's save: {}", e.message);
+        }
+        IN_USE.set(None);
+        FAIL_PLACING.set(None);
+        s.start().unwrap();
+        assert_eq!(s.everything(), today, "it may be renamed: {renames}");
+    }
+}
+
+/// The power goes while a cut restore is taken back, and the server's exe runs without Kiln before the next start. At no
+/// step is one world's save beside the other's records, and the old world is whole: in its place, or on the Backups list.
+#[test]
+fn a_second_cut_never_mixes_two_worlds() {
+    let arrived = |s: &Server| std::fs::read(s.dir.join(ADMIN)).is_ok_and(|b| b == b"admin settings of the backup");
+    let first = {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        cut_when(&s, &name, || arrived(&s))
+    };
+    for cross_disk in [false, true] {
+        for at in 1.. {
+            let s = Server::new();
+            let name = s.backup();
+            s.play_on();
+            assert!(cut(first, || s.restore(&name).0.unwrap()) && arrived(&s));
+            CROSS_DISK.set(cross_disk);
+            if !cut(at, || { s.start().unwrap(); }) {
+                assert!(at > 6, "{at}");
+                break;
+            }
+            let step = format!("step {at}, across disks: {cross_disk}");
+            let (save, world) = (std::fs::read(s.dir.join(SAVE)).ok(), std::fs::read(s.dir.join(WORLD)).ok());
+            if let (Some(save), Some(world)) = (&save, &world) {
+                assert_eq!(save == b"world of today", world == b"records of today", "{step}");
+            }
+            s.put(SAVE, b"played since");
+            let said = s.start().unwrap().unwrap_or_default();
+            let whole = |save: &Path, world: &Path| std::fs::read(world).is_ok_and(|b| b == b"records of today")
+                && std::fs::read(save).is_ok_and(|b| b == b"world of today" || b == b"played since");
+            assert!(whole(&s.dir.join(SAVE), &s.dir.join(WORLD))
+                || s.kept().iter().any(|k| whole(&k.join(SAVE), &k.join("kiln-data/worlds/3ad85aea/7/world.json"))), "{step}: {said}");
+        }
+    }
+}
+
+/// A backup of a stopped server runs while the server comes back (a crash, and systemd starts it again 15 seconds later):
+/// the start is not refused, for nobody would try it again. A restore and a reset are.
+#[test]
+fn a_backup_of_a_stopped_server_keeps_nobody_from_starting_it() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let said = std::rc::Rc::new(RefCell::new(None));
+    let (told, instance, dir, backups) = (said.clone(), s.instance.clone(), s.dir.clone(), s.backups());
+    AFTER_TAR.set(Some(Box::new(move || {
+        let (instance, name, dir, backups) = (instance.clone(), name.clone(), dir.clone(), backups.clone());
+        // (on a thread of its own the backup of the reset does not end up here)
+        *told.borrow_mut() = Some(std::thread::spawn(move || (
+            restore(&instance, &name, &mut crate::task::NoProgress),
+            crate::server::reset::reset_world(&instance, &mut crate::task::NoProgress).map(|_| ()),
+            before_start(&dir, &dir.join("savegame"), &backups, mods_off_id(&instance)),
+        )).join().unwrap());
+    })));
+    create(&s.instance, &mut crate::task::NoProgress).unwrap();
+    AFTER_TAR.set(None);
+    let (restored, reset, started) = said.borrow_mut().take().unwrap();
+    assert_eq!(restored.unwrap_err().code, ErrorCode::Busy);
+    assert_eq!(reset.unwrap_err().code, ErrorCode::Busy);
+    started.unwrap();
+    assert_eq!(s.get(SAVE), b"world of today");
+}
+
+/// A backup folder where no lock file can be made (a share without locks, files of another user) gets its backup, as
+/// before there were locks.
+#[test]
+fn a_backup_folder_without_locks_still_gets_the_backup() {
+    let s = Server::new();
+    std::fs::create_dir_all(s.backups()).unwrap();
+    std::fs::write(crate::saves::server_store_dir(&s.backups(), "local"), b"a file where the locks go").unwrap();
+    let name = s.backup();
+    let made = std::fs::File::open(s.backups().join(name)).unwrap();
+    // (the world is noise, which gzip does not make smaller)
+    assert!(made.metadata().unwrap().len() > noise(1).len() as u64);
 }
