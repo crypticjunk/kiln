@@ -55,7 +55,8 @@ Vfx.Preload(Boom);                                                              
   second of travel (35 m at 50 m/s), and with no `radius` given it also goes to the clients within 120 m plus four
   seconds of travel (320 m at 50 m/s). An effect that lasts (no lifetime, or one) is then attached to the body or not
   played at all, instead of being left where the body was. A client that only comes within reach later still gets
-  nothing. Slower and standing bodies are as before. An older client reads the message as before and allows 10 m.
+  nothing. Slower and standing bodies are as before. An older client allows 10 m, and gets an effect that lasts only
+  within 120 m: it would leave that one where the body was.
 
 ## Attachment slot mapping (since 0.2.0-dev.32.15)
 

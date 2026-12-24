@@ -17,9 +17,8 @@ internal static class FastBody
     /// <summary>The most speed counted: a wider check would no longer tell one body from another.</summary>
     public const float Cap = 100f;
 
-    /// <summary>Seconds of the body's travel: added to the 10 m of the client's check, to the default send radius, and to the radius
-    /// a loop is joined at (which is looked at twice a second).</summary>
-    public const float CheckLead = 0.5f, ReachLead = 4f, LoopLead = 1f;
+    /// <summary>Seconds of the body's travel: added to the 10 m of the client's check, and to the default send radius.</summary>
+    public const float CheckLead = 0.5f, ReachLead = 4f;
 
     /// <summary>The speed counted for a velocity: 0 below <see cref="From"/> or when it says nothing.</summary>
     public static float Speed(Vector3 velocity)

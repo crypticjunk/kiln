@@ -902,20 +902,47 @@ public sealed unsafe class SoundVolumeReadTests : ManagedReflectionTest
     }
 
     [Fact]
-    public void A_loop_on_a_fast_body_is_joined_a_second_of_its_flight_earlier()
+    public void A_loop_on_a_fast_body_is_looked_at_ten_times_a_second()
     {
         ClientIn(null);
         NoAudio();
         Herd();
+        Swap(typeof(AudioRelay), "_fastLoopsAt", double.MaxValue);
         Flies(50);
-        var watcher = new string("watcher".ToCharArray());
-        Player(watcher, 85);  // a 40 m loop on a body at 50 m/s: joined from 90 m
+        Player("watcher", 45);  // a 40 m loop: not near enough, also for a body that comes at 50 m/s
         var h = Sound.PlayLoopOn(Cue, Beast, 1f, 40);
-        var play = Assert.IsType<AudioRelay.PlayMsg>(Assert.Single(_told).Message);
-        Assert.Equal((h.Value, 35f), (play.Token, play.Check));
-        _velocity = default;  // it stands: 40 m again, and 85 m is past one and a half times that
         NextCheck();
+        Assert.Empty(_told);
+        void After(double seconds)
+        {
+            _told.Clear();
+            AudioRelay.NowOverride += seconds;
+            AudioRelay.Loops();
+        }
+        _places[Beast] = new WorldPosition(6, 0, 0);
+        After(0.05);
+        Assert.Empty(_told);
+        After(0.06);  // a tenth of a second, not half a one
+        var play = Assert.IsType<AudioRelay.PlayMsg>(Assert.Single(_told).Message);
+        Assert.Equal((h.Value, 35f, 6.0), (play.Token, play.Check, play.At.X));
+        // slow and fast in turn, a little way out: nothing starts and stops with the speed
+        _places[Beast] = new WorldPosition(-25, 0, 0);
+        After(0.5);
         Assert.IsType<AudioRelay.StopMsg>(Assert.Single(_told).Message);
+        for (var i = 0; i < 10; i++)
+        {
+            _velocity = new Vector3(i % 2 * 100, 0, 0);
+            After(0.5);
+            Assert.Empty(_told);
+        }
+        // it walks back: looked at twice a second again
+        _velocity = default;
+        After(0.5);
+        _places[Beast] = new WorldPosition(6, 0, 0);
+        After(0.4);
+        Assert.Empty(_told);
+        After(0.11);
+        Assert.IsType<AudioRelay.PlayMsg>(Assert.Single(_told).Message);
         Sound.Stop(h);
     }
 

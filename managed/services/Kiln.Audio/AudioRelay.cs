@@ -14,8 +14,8 @@
 // Kiln.Network drops a message id its channel did not register (NetEngine's receive path), so it plays on as before.
 // The pitch (6, since 0.2.0-dev.33.28) is the same. A PlayLoopOn sound is no new message: the server sends the ordinary
 // play to each client that comes near and the ordinary stop to one that goes far.
-// A body in fast flight (FastBody, since 0.2.0-dev.33.31): the check and the radius grow with its speed, and a play ends
-// with the metres to allow (an older client doesn't read them).
+// A body in fast flight (FastBody, since 0.2.0-dev.33.31): the check grows with its speed, and so does the radius of a sound
+// that ends by itself; a play ends with the metres to allow (an older client doesn't read them).
 using System.Numerics;
 
 namespace Kiln;
@@ -63,6 +63,7 @@ internal static class AudioRelay
         public float Radius { get; } = radius;
         public HashSet<object> Hearing { get; } = [];     // the listeners told to play it (Listener.Key)
         public long Session { get; } = Lifecycle.ServerSession;  // the server world it plays in
+        public bool Fast;                                 // on a body in fast flight at the last look (FastBody; under Lock)
     }
 
     /// <summary>A client a loop can be sent to, and where its player is.</summary>
@@ -70,7 +71,10 @@ internal static class AudioRelay
 
     private const long LoopGapNs = 100_000_000;  // the stop of a loop left behind, or whose entity went
     private const double LoopCheckSeconds = 0.5, LoopLeave = 1.5;  // leaves past 1.5 x the radius, so the edge doesn't flicker
-    private static double _loopsAt;
+    // On a fast body: in half a second it is through a loop's radius. The radius stays the same: a client told to play before
+    // its game shows the body would leave the loop hanging where the body was.
+    private const double FastLoopCheckSeconds = 0.1;
+    private static double _loopsAt, _fastLoopsAt = double.MaxValue;
 
     /// <summary>Tests: the Kiln clients and their players' places, an entity's place, and a send to one of them, in place
     /// of kiln.net's and kiln.world's (null: the real ones).</summary>
@@ -426,16 +430,19 @@ internal static class AudioRelay
         }
     }
 
-    /// <summary>The service tick: twice a second, every PlayLoopOn sound is matched against who is near it now.</summary>
+    /// <summary>The service tick: twice a second, every PlayLoopOn sound is matched against who is near it now; one on a body in
+    /// fast flight ten times a second.</summary>
     internal static void Loops()
     {
         var now = Now;
         uint[] due;
         lock (Lock)
         {
-            if (now < _loopsAt) return;
-            _loopsAt = now + LoopCheckSeconds;
-            due = Tokens.Where(kv => kv.Value.Loop is not null).Select(kv => kv.Key).ToArray();
+            var all = now >= _loopsAt;
+            if (!all && now < _fastLoopsAt) return;
+            if (all) _loopsAt = now + LoopCheckSeconds;
+            _fastLoopsAt = double.MaxValue;  // Hear sets it for a loop that is still on a fast body
+            due = Tokens.Where(kv => kv.Value.Loop is { } l && (all || l.Fast)).Select(kv => kv.Key).ToArray();
         }
         if (due.Length == 0) return;
         var listeners = Listeners();
@@ -471,7 +478,6 @@ internal static class AudioRelay
             Forget(token);
             return;
         }
-        var speed = 0f;
         if (!play.Entity.IsNone)
         {
             if (Place(play.Entity) is not { } at)  // the creature went
@@ -481,22 +487,24 @@ internal static class AudioRelay
                 foreach (var key in loop.Hearing) Tell(key, new StopMsg(token, LoopGapNs));
                 return;
             }
-            speed = Speed(play.Entity);
+            var speed = Speed(play.Entity);
             play = play with { At = at, Check = FastBody.Check(speed, VerifyRadius) };
             lock (Lock)
+            {
                 if (loop.Play.Entity == play.Entity) loop.Play = loop.Play with { At = at };  // else a SetPosition came meanwhile
+                loop.Fast = speed > 0;
+                if (loop.Fast) _fastLoopsAt = Math.Min(_fastLoopsAt, Now + FastLoopCheckSeconds);
+            }
         }
-        // a fast body is a long way on by the next check: it is joined that much earlier
-        var join = loop.Radius + speed * FastBody.LoopLead;
         foreach (var listener in listeners)
         {
             var d = listener.At.DistanceTo(play.At);
-            if (d <= join && loop.Hearing.Add(listener.Key))
+            if (d <= loop.Radius && loop.Hearing.Add(listener.Key))
             {
                 Tell(listener.Key, play);
                 if (pitch > 0) Tell(listener.Key, new PitchMsg(token, pitch, 0));
             }
-            else if (d > join * LoopLeave && loop.Hearing.Remove(listener.Key))
+            else if (d > loop.Radius * LoopLeave && loop.Hearing.Remove(listener.Key))
                 Tell(listener.Key, new StopMsg(token, LoopGapNs));
         }
         // Left the game, or has no place for now (a respawn): told to stop, since a client that has a place again is told to
@@ -506,11 +514,11 @@ internal static class AudioRelay
             loop.Hearing.Remove(key);
             Tell(key, new StopMsg(token, LoopGapNs));
         }
-        HearAsHost(token, loop, play, pitch, join);
+        HearAsHost(token, loop, play, pitch);
     }
 
     // A hosting client's own copy, by the same rule (its client may also have dropped the entity and with it the sound).
-    private static void HearAsHost(uint token, Loop_ loop, PlayMsg play, float pitch, float join)
+    private static void HearAsHost(uint token, Loop_ loop, PlayMsg play, float pitch)
     {
         if (!Client.IsHosting || !AudioCore.LocalAvailable || Place(Client.LocalPlayer) is not { } me) return;
         SoundHandle local;
@@ -523,7 +531,7 @@ internal static class AudioRelay
         }
         var playing = !local.IsNone && Sound.State(local) is SoundState.Pending or SoundState.Playing;
         var d = me.DistanceTo(play.At);
-        if (d <= join && !playing)
+        if (d <= loop.Radius && !playing)
         {
             var outer = ModContext.CurrentMod;
             ModContext.CurrentMod = owner;
@@ -547,7 +555,7 @@ internal static class AudioRelay
             }
             if (ended) Sound.Stop(local);
         }
-        else if (d > join * LoopLeave && playing)
+        else if (d > loop.Radius * LoopLeave && playing)
         {
             Sound.Stop(local, TimeSpan.FromTicks(LoopGapNs / 100));
             lock (Lock) HostLocal.Remove(token);

@@ -116,8 +116,8 @@ Two ways to have every nearby player hear a creature's loop:
   follows the entity, ends when the entity is gone and stops with the mod. Change it with `SetVolume` and `SetPitch`.
 - **The server plays it**: `Sound.PlayLoopOn`. Unlike a server's `PlayOn`, which reaches who is near at that moment, it
   is told to every Kiln client that comes near later as well (twice a second), with the volume and pitch as last set; a
-  client that goes past one and a half times the radius is told to stop. Since 0.2.0-dev.33.31 a creature in fast
-  flight (from 20 m/s, counted up to 100) is heard from a second of its travel further out.
+  client that goes past one and a half times the radius is told to stop. Since 0.2.0-dev.33.31 Kiln looks ten times a
+  second who is near a creature in fast flight (from 20 m/s).
   **Keep one and a half times the radius inside the distance at which the game shows the creature.** A client whose game
   drops the creature while its player is still that near loses the loop until the player has been farther away once.
 

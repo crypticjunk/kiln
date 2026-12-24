@@ -12,7 +12,7 @@ public sealed unsafe class VfxFastBodyTests : FakeTableTest
     private static readonly EntityId Beast = new(0x500);
     private static readonly Guid Trail = new("6b1f0c55-0a4e-4d38-9d55-2f7f1d0a0c01");
     private static readonly List<(uint Flags, float Verify)> Plays = [];
-    private readonly List<(float Near, VfxRelay.PlayMsg Play)> _near = [];
+    private readonly List<(float Near, float Far, VfxRelay.PlayMsg Play)> _near = [];
 
     private static byte* _type;
     private static NativeStr _typeName, _root;
@@ -84,11 +84,11 @@ public sealed unsafe class VfxFastBodyTests : FakeTableTest
     private void Flies(float speed)
     {
         Swap(typeof(VfxRelay), nameof(VfxRelay.VelocityOverride), (Func<EntityId, Vector3?>)(e => e == Beast ? new Vector3(0, 0, speed) : null));
-        Swap(typeof(VfxRelay), nameof(VfxRelay.NearOverride), (Action<float, VfxRelay.PlayMsg>)((near, m) => _near.Add((near, m))));
+        Swap(typeof(VfxRelay), nameof(VfxRelay.NearOverride), (Action<float, float, VfxRelay.PlayMsg>)((near, far, m) => _near.Add((near, far, m))));
     }
 
-    private void Send(byte kind, EntityId entity, float radius) =>
-        VfxRelay.Play(kind, Trail, new WorldPosition(1, 2, 3), null, 1f, entity, Slot.Root, default, -1, null, radius, EntityId.None);
+    private void Send(byte kind, EntityId entity, float radius, long lifetimeNs = 0) =>
+        VfxRelay.Play(kind, Trail, new WorldPosition(1, 2, 3), null, 1f, entity, Slot.Root, default, lifetimeNs, null, radius, EntityId.None);
 
     [Theory]
     [InlineData(0f, 0f, 120f, 0f)]
@@ -101,16 +101,30 @@ public sealed unsafe class VfxFastBodyTests : FakeTableTest
         Flies(speed);
         Send(VfxRelay.KindOn, Beast, radius);
         var sent = Assert.Single(_near);
-        Assert.Equal((near, check), (sent.Near, sent.Play.Check));
+        Assert.Equal((near, near, check), (sent.Near, sent.Far, sent.Play.Check));
+    }
+
+    // An older client leaves what lasts at the place in the message: past the usual 120 m it goes out under an id such a client drops
+    [Theory]
+    [InlineData(0f, 0f, 120f, 120f)]
+    [InlineData(50f, 0f, 120f, 320f)]
+    [InlineData(50f, 200f, 200f, 200f)]  // a radius the mod gives stays the mod's, for every client
+    public void An_effect_that_lasts_goes_farther_only_to_clients_that_know_a_fast_body(float speed, float radius, float near, float far)
+    {
+        Flies(speed);
+        Send(VfxRelay.KindOn, Beast, radius, -1);
+        Send(VfxRelay.KindOn, Beast, radius, 30_000_000_000L);
+        Assert.Equal(2, _near.Count);
+        Assert.All(_near, sent => Assert.Equal((near, far), (sent.Near, sent.Far)));
     }
 
     [Fact]
     public void An_effect_at_a_place_is_as_before()
     {
         Flies(50);
-        Send(VfxRelay.KindAt, EntityId.None, 0);
+        Send(VfxRelay.KindAt, EntityId.None, 0, -1);
         var sent = Assert.Single(_near);
-        Assert.Equal((120f, 0f), (sent.Near, sent.Play.Check));
+        Assert.Equal((120f, 120f, 0f), (sent.Near, sent.Far, sent.Play.Check));
     }
 
     private static VfxRelay.PlayMsg Message(float check) =>

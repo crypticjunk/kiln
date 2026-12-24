@@ -7,7 +7,8 @@
 // its position: the client attaches to its entity of that id only when it stands within 10 m of the position (KILN_VFX_VERIFY), else plays at
 // the position. Not for joiners: data routes (entities, sequences, buffs) are what reach them (docs/kiln/services/vfx.md).
 // A body in fast flight (FastBody, since 0.2.0-dev.33.31): the check and the default send radius grow with its speed, the message ends
-// with the metres to allow (an older client doesn't read them), and an effect that lasts is tied to the body or not played at all.
+// with the metres to allow (an older client doesn't read them), and an effect that lasts is tied to the body or not played at all. An older
+// client would leave that one hanging at the place in the message, so past the usual radius it goes out as MsgFar, which such a client drops.
 using System.Numerics;
 
 namespace Kiln;
@@ -21,12 +22,13 @@ internal static class VfxRelay
     public const byte KindAt = 1, KindOn = 2, KindFor = 3;
 
     // MsgMove since 0.2.0-dev.32.12: a message id an older client does not know is dropped by kiln.net (the effect stays where it is)
-    private const ushort MsgPlay = 1, MsgStop = 2, MsgParam = 3, MsgMove = 4;
+    private const ushort MsgPlay = 1, MsgStop = 2, MsgParam = 3, MsgMove = 4, MsgFar = 5;
     private const float VerifyRadius = 10f;
     private const float DefaultRadius = 120f;  // most VFX cull at 75 m (docs/re/vfx.md section 2)
 
     internal sealed record PlayMsg(byte Kind, Guid Vfx, WorldPosition At, Quaternion Rotation, float Scale, EntityId Entity, byte Slot,
         Vector3 Local, Vector3 World, Quaternion OffsetRotation, long LifetimeNs, uint Token, IReadOnlyList<VfxParam> Params, float Check = 0);
+    internal sealed record FarMsg(PlayMsg Play);  // since 0.2.0-dev.33.31
     internal sealed record StopMsg(uint Token, bool Immediate);
     internal sealed record ParamMsg(uint Token, VfxParam Param);
     internal sealed record MoveMsg(uint Token, WorldPosition At, Quaternion? Rotation);
@@ -72,8 +74,9 @@ internal static class VfxRelay
     /// <summary>Tests: a body's velocity in place of the world's (null: the real one).</summary>
     internal static Func<EntityId, Vector3?>? VelocityOverride;
 
-    /// <summary>Tests: what <see cref="Play"/> would send to those near, in place of the send (null: the channel).</summary>
-    internal static Action<float, PlayMsg>? NearOverride;
+    /// <summary>Tests: what <see cref="Play"/> would send to those near (within the first metres as <see cref="PlayMsg"/>, from there
+    /// to the second as <see cref="FarMsg"/>), in place of the send (null: the channel).</summary>
+    internal static Action<float, float, PlayMsg>? NearOverride;
 
     // Tick thread. The speed a body is counted at (FastBody): 0 when it stands, walks, runs, or says nothing.
     private static float Speed(EntityId e)
@@ -130,7 +133,9 @@ internal static class VfxRelay
                         static (ref NetReader r) => new ParamMsg(r.UInt32(), ReadParam(ref r)), static (m, ctx) => { if (!FromOwnServer()) OnParam(m, ctx); },
                         NetDirection.ToClient)
                     .Register<MoveMsg>(MsgMove, EncodeMove, DecodeMove, static (m, ctx) => { if (!FromOwnServer()) OnMove(m, ctx); },
-                        NetDirection.ToClient);
+                        NetDirection.ToClient)
+                    .Register<FarMsg>(MsgFar, static (m, w) => EncodePlay(m.Play, w), static (ref NetReader r) => new FarMsg(DecodePlay(ref r)),
+                        static (m, ctx) => { if (!FromOwnServer()) OnPlay(m.Play, ctx); }, NetDirection.ToClient);
             }
             catch (Exception e)
             {
@@ -222,15 +227,16 @@ internal static class VfxRelay
         var m = new PlayMsg(kind, vfx, at, rotation ?? Quaternion.Identity, scale, entity, (byte)slot, offset.Local, offset.World,
             offset.Rotation ?? Quaternion.Identity, lifetimeNs, token, ps, check);
         // Who is near: with no radius given, a fast body's effect also goes to those it reaches within seconds. A given radius is the mod's.
-        var near = radius > 0 ? radius : DefaultRadius + speed * FastBody.ReachLead;
+        var far = radius > 0 ? radius : DefaultRadius + speed * FastBody.ReachLead;
+        var near = radius > 0 || lifetimeNs == 0 ? far : DefaultRadius;  // from there on, what lasts is a FarMsg
         var n = 0;
-        if (NearOverride is { } fake && kind != KindFor && radius >= 0) fake(near, m);
+        if (NearOverride is { } fake && kind != KindFor && radius >= 0) fake(near, far, m);
         else if (_channel is { } ch)
         {
             Services.RequireTickThread("Vfx (server relay)");
             n = kind == KindFor ? (ch.SendTo(player, m) ? 1 : 0)
                 : radius < 0 ? ch.SendToAll(m)
-                : ch.SendNear(at, near, m);
+                : ch.SendNear(at, near, m) + (far > near ? SendFar(ch, m, near, far) : 0);
             Interlocked.Add(ref _sent, n);
         }
         if (lifetimeNs < 0)
@@ -245,6 +251,26 @@ internal static class VfxRelay
         }
         VfxLog.Debug($"relay {KindName(kind)} {vfx} -> {n} Kiln client(s){(Client.IsHosting ? " + the host" : "")} (token {token & ~VfxCore.RemoteBit})");
         return new VfxHandle(token);
+    }
+
+    private static int SendFar(NetChannel ch, PlayMsg m, float near, float far)
+    {
+        var n = 0;
+        foreach (var p in Network.Peers)
+        {
+            if (p.State != NetPeerState.Ready || p.Player.IsNone) continue;
+            double d;
+            try
+            {
+                d = World.Transform(p.Player)?.Position.DistanceTo(m.At) ?? 0;
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+            if (d > near && d <= far && ch.SendTo(p, new FarMsg(m))) n++;
+        }
+        return n;
     }
 
     private static VfxHandle PlayHere(byte kind, Guid vfx, WorldPosition at, Quaternion? rotation, float scale, EntityId entity, Slot slot, Offset offset,
