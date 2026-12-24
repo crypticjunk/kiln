@@ -72,8 +72,9 @@ public override void OnBoot(BootContext boot)
 - Outside the mod's own open `OnBoot` (another mod's, after it returned, in `OnLoad` or a tick, or with `mods.boot`
   off) it answers `Refused` and nothing reaches the service. After the merge the service refuses it: the game reads the
   player's graph once per process.
-- There is no count limit when staging; the graph's room (34 ways in per machine, nested machines for full-body
-  machines) is the merge's, state by state, with the reason.
+- There is no count limit when staging; the graph's room is the merge's, state by state, with the reason: 34 ways in per
+  machine, nested machines for full-body machines (on two levels since 0.2.0-dev.33.31), and 255 state machines and saved
+  poses in the whole graph ([animations.md](../modding/animations.md#player-states-states-of-your-own-in-the-players-graph)).
 
 ## kiln.log
 ```
@@ -81,7 +82,12 @@ playeranim: 3 state(s) of 1 mod(s) merged into the player's graph: 3 machine(s),
 playeranim: no player state could be merged (1 refused): the game's graph is untouched
 playeranim: mod <id> was reloaded: its player states stay as they were at this start; a change to them applies from the next start
 ```
-One warning line per refused state.
+Refused states get warning lines: one for all those refused for one and the same thing (no room in a machine, clips that
+are not served), with how many, of which mods and the first few names; any other state has its own line with its reason.
+Each state's own reason is in `status.json` and in what a mod reads about its states.
+```
+playeranim: 269 player states refused (mod alpha: 200, mod beta: 69; first alpha/a0, ...): machine SM_Main is full: .... Each has its own reason in kiln/data/playeranim/status.json
+```
 
 ## The villager graph (since 0.2.0-dev.31.33)
 In a start with villager combat bodies (`villagers.combat.body`) the service also merges the player's combat machines (and, since 0.2.0-dev.33.3, the tools' harvest swing) into the

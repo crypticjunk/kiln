@@ -2,6 +2,7 @@
 """Player states (anicook/playerstates.py) and their merge into the player's graph (anicook/playergraph.py), without game files: a small
 player-like graph written with kfc.animgraph.Nodes and the bundled reflection, the merge run on its bytes, the result decoded and checked
 rule by rule. `python3 -m unittest discover -s tools/animcook/tests`. Nothing is written outside a temp folder."""
+import copy
 import json
 import random
 import subprocess
@@ -259,6 +260,20 @@ class Synth:
 
 def decode(raw):
     return Decoder(TYPES, max_array=1 << 26).decode(TYPES.get(GRAPH), raw)
+
+
+def padded(raw, counted=None, total=None):
+    """The graph `raw` with copies of one of its nodes added: saved poses until it has `counted` of the nodes the game counts in 8 bits,
+    or conditions until it has `total` nodes."""
+    v = decode(raw)
+    nodes = v["nodeDefinitions"]
+    kind, more = ("SaveCachedPose", counted - PG.counted_nodes(nodes)) if counted is not None else ("IdParameterEqualsConstant", total - len(nodes))
+    at = next(i for i, x in enumerate(nodes) if x["value"]["type"] == kind)
+    copies = [copy.deepcopy(nodes[at]) for _ in range(more)]
+    for i, x in enumerate(copies):
+        x["value"]["id"] = {"value": PG.node_id("test", "pad", i)}
+    nodes[at + 1:at + 1] = copies
+    return Encoder(TYPES).encode(TYPES.get(GRAPH), v)
 
 
 def mod(states, name="m", side="both", clients="mod"):
@@ -681,16 +696,16 @@ class Rules(Base):
         (gf,) = self.gt_to(inner, PG.node_id("m", "first", "state"))
         self.assertEqual(gf["duration"], PS.f32(0.05), "blendIn inside the nested machine")
         self.assertIn(A.fnv_guid(G.derive("m", "state", "first")), self.values(v, s.n.nid("l.w.ha")), "rule 6 still applies")
-        # full: one free global transition, so one group of 34; the 35th state in mod and name order is refused
+        # one free global transition and more than 34 states: the second level, one machine of nested machines behind that way in
         s, raw = self.synth_raw(31)
         self.assertEqual(s.value_of(s.n.nid("sm.ha"))["numGlobalTransitions"], 33)
         states = self.fill(35, hammer=31)
         out, rep = self.merge(mod(states), raw=raw)
         self.assertEqual(rep["graph"], "merged", rep)
-        last = sorted(states, key=str.encode)[-1]
-        self.refused(rep, last, "is full")
-        self.assertEqual(sum(1 for e in rep["states"] if e["status"] == "live"), 34)
-        self.assertEqual(self.machine(decode(out), "SM_Attack_Hammer_FullBody")["numGlobalTransitions"], 34)
+        self.assertEqual(sum(1 for e in rep["states"] if e["status"] == "live"), 35)
+        v = decode(out)
+        self.assertEqual(self.machine(v, "SM_Attack_Hammer_FullBody")["numGlobalTransitions"], 34)
+        self.assertEqual(self.machine(v, "kiln.nest.SM_Attack_Hammer_FullBody.outer.0")["numGlobalTransitions"], 2)
 
     def test_rule8_nested_states_have_no_local_transitions(self):
         s, raw = self.synth_raw(4)
@@ -798,6 +813,146 @@ class Rules(Base):
         self.assertEqual(called, [], "the game's graph is not read when no state is left")
         out, rep = self.merge(mod({"a": {"clip": "x", "like": "Nope"}}))
         self.assertEqual((out, rep["graph"], rep["bytes"]["before"], rep["bytes"]["after"]), (None, "untouched", len(self.raw), None))
+
+
+class Room(Base):
+    """Rule 8 past what one level of nested machines holds: a second level, and what the game can hold in one graph. The hammer
+    machine of Synth(26) has 28 global transitions of its own, as the game's SM_Main has: 6 free."""
+
+    HA = "SM_Attack_Hammer_FullBody"
+
+    def setUp(self):
+        super().setUp()
+        self.s = Synth(26)
+        self.raw26 = self.s.raw()
+        self.facts.update(self.s.facts)
+        self.assertEqual(self.s.value_of(self.s.n.nid("sm.ha"))["numGlobalTransitions"], 28)
+
+    def fill(self, n, prefix="s"):
+        return {f"{prefix}{i:04d}": {"clip": "x", "like": f"Attack_Hammer_{i % 26:02d}"} for i in range(n)}
+
+    def run_mods(self, *mods, raw=None):
+        out, rep = self.merge(*mods, raw=self.raw26 if raw is None else raw)
+        self.assertEqual(rep["graph"], "merged", rep["reason"])
+        return out, rep
+
+    def live(self, rep):
+        return [(e["mod"], e["name"]) for e in rep["states"] if e["status"] == "live"]
+
+    def under(self, v, debug):
+        """The machines of the states a machine holds, through their wrapper states: its nested machines' debug names."""
+        by = self.by_id(v)
+        out = []
+        for s in self.machine(v, debug)["states"]:
+            pose = by.get(by[s["value"]]["poseResult"]["value"])
+            below = by.get(pose["input"]["value"]) if pose and pose["type"] == "PoseResult" else None
+            if below is not None and below["type"] == "StateMachine":
+                out.append(below["debugName"])
+        return out
+
+    def path(self, v, value):
+        """Which states the machines from the hammer machine down take for the state input `value`, as the game picks them:
+        the first global transition whose condition holds (0x945100), then the same in the machine of that state."""
+        by = self.by_id(v)
+        m, out = self.machine(v, self.HA), []
+        while True:
+            for e in m["globalTransitions"][:m["numGlobalTransitions"]]:
+                c = by[e["conditionNode"]["value"]]
+                got = [x["value"] for x in c.get("values", [])] or [c.get("value", {}).get("value")]
+                if value in got:
+                    break
+            else:
+                return out
+            state = by[e["toState"]["value"]]
+            out.append(state["id"]["value"])
+            below = by.get(by[state["poseResult"]["value"]]["input"]["value"])
+            if below is None or below["type"] != "StateMachine":
+                return out
+            m = below
+
+    def test_204_states_fit_one_level_and_205_take_two(self):
+        out, rep = self.run_mods(mod(self.fill(204)))
+        self.assertEqual((len(self.live(rep)), rep["machines"][0]["nested"]), (204, 6))
+        self.assertNotIn("outer", rep["machines"][0])
+        self.assertEqual(self.under(decode(out), self.HA), [f"kiln.nest.{self.HA}.{i}" for i in range(6)])
+        out, rep = self.run_mods(mod(self.fill(205)))
+        self.assertEqual(len(self.live(rep)), 205)
+        self.assertEqual((rep["machines"][0]["nested"], rep["machines"][0]["outer"]), (7, 1))
+        self.assertEqual(rep["machines"][0]["globalTransitions"], [28, 29])
+        v = decode(out)
+        by = self.by_id(v)
+        outer = f"kiln.nest.{self.HA}.outer.0"
+        self.assertEqual(self.under(v, self.HA), [outer])
+        self.assertEqual(self.under(v, outer), [f"kiln.nest.{self.HA}.{i}" for i in range(7)])
+        self.assertEqual(self.machine(v, f"kiln.nest.{self.HA}.6")["numGlobalTransitions"], 1)
+        nid = lambda *p: PG.node_id("nest", self.HA, *p)  # noqa: E731
+        m = self.machine(v, outer)
+        self.assertEqual(m["id"]["value"], nid("outer", 0, "machine"))
+        self.assertEqual(m["parentStateMachineStateId"]["value"], nid("outer", 0, "wrapper"))
+        self.assertEqual(by[nid("outer", 0, "wrapper")]["parentStateMachineId"]["value"], self.machine(v, self.HA)["id"]["value"])
+        self.assertEqual(m["entryState"]["value"], nid(0, "wrapper"))
+        self.assertEqual(by[nid(6, "wrapper")]["parentStateMachineId"]["value"], m["id"]["value"])
+        self.assertEqual(self.machine(v, f"kiln.nest.{self.HA}.6")["parentStateMachineStateId"]["value"], nid(6, "wrapper"))
+        ids = [A.fnv_guid(G.derive("m", "state", x)) for x in sorted(self.fill(205), key=str.encode)]
+        self.assertEqual(self.values(v, nid("outer", 0, "list")), ids, "the outer way in holds every state below it")
+        for i, name in enumerate(sorted(self.fill(205), key=str.encode)):
+            self.assertEqual(self.path(v, ids[i]), [nid("outer", 0, "wrapper"), nid(i // 34, "wrapper"), PG.node_id("m", name, "state")])
+
+    def values(self, v, nid):
+        return [x["value"] for x in self.by_id(v)[nid]["values"]]
+
+    def test_two_mods_share_480_places_in_any_order(self):
+        a, b = self.fill(269, "a"), self.fill(211, "b")
+        out, rep = self.run_mods(mod(a, "alpha"), mod(b, "beta"))
+        self.assertEqual(len(self.live(rep)), 480)
+        self.assertEqual((rep["machines"][0]["nested"], rep["machines"][0]["outer"]), (15, 1))
+        rng = random.Random(3)
+        ka, kb = list(a), list(b)
+        rng.shuffle(ka)
+        rng.shuffle(kb)
+        again, rep2 = self.run_mods(mod({k: b[k] for k in kb}, "beta"), mod({k: a[k] for k in ka}, "alpha"))
+        self.assertEqual((again, rep2), (out, rep))
+
+    def test_past_6_by_34_by_34_is_refused_with_the_numbers(self):
+        n = 6 * 34 * 34
+        out, rep = self.run_mods(mod(self.fill(n + 2)))
+        self.assertEqual(len(self.live(rep)), n)
+        self.assertEqual((rep["machines"][0]["nested"], rep["machines"][0]["outer"]), (204, 6))
+        for name in (f"s{n:04d}", f"s{n + 1:04d}"):
+            self.refused(rep, name, f"machine {self.HA} is full: 28 global transitions of its own, 6 left, each for up to 34 nested machines of "
+                                    f"34 states ({n} states)")
+
+    def test_the_games_8_bit_count_of_machines_and_saved_poses(self):
+        """0x94c5f6 (client) and 0x785e76 (server) count the places for kept poses in 8 bits: 256 would wrap to none."""
+        # 8 left: seven nested machines and their outer one (238 states) beat six (204)
+        out, rep = self.run_mods(mod(self.fill(480)), raw=padded(self.raw26, counted=247))
+        self.assertEqual(len(self.live(rep)), 238)
+        self.assertEqual(PG.counted_nodes(decode(out)["nodeDefinitions"]), 255)
+        self.refused(rep, "s0238", "the player's graph is full: the game counts its state machines and saved poses in 8 bits")
+        # 6 left: two levels would hold 5 x 34, one level holds 6 x 34
+        out, rep = self.run_mods(mod(self.fill(480)), raw=padded(self.raw26, counted=249))
+        self.assertEqual((len(self.live(rep)), rep["machines"][0]["nested"]), (204, 6))
+        self.assertNotIn("outer", rep["machines"][0])
+        self.refused(rep, "s0204", "the player's graph is full")
+        # none left: states that need no machine of their own still go in, nested ones do not
+        out, rep = self.run_mods(mod(self.fill(5)), raw=padded(self.raw26, counted=255))
+        self.assertEqual(len(self.live(rep)), 5)
+        out, rep = self.run_mods(mod(self.fill(7)), raw=padded(self.raw26, counted=255))
+        self.assertEqual((len(self.live(rep)), rep["machines"][0]["nested"]), (6, 0), "the free ways in, straight")
+
+    def test_the_games_16_bit_node_numbers(self):
+        """0x922170 keeps a node's index in 16 bits: 65536 nodes."""
+        out, rep = self.run_mods(mod(self.fill(40)), raw=padded(self.raw26, total=PG.MAX_NODES - 30))
+        self.assertEqual(len(self.live(rep)), 6)  # 4 nodes each, and 4 for their nested machine
+        self.assertLessEqual(len(decode(out)["nodeDefinitions"]), PG.MAX_NODES)
+        self.refused(rep, "s0006", "the game numbers its nodes in 16 bits")
+        self.refused(rep, "s0039", "the game numbers its nodes in 16 bits")
+
+    def test_validate_refuses_a_graph_the_game_cannot_count(self):
+        v = decode(padded(self.raw26, counted=256))
+        with self.assertRaisesRegex(PG.MergeOff, "state machines and saved poses"):
+            PG.validate(TYPES, decode(self.raw26), v, set(), set(), set(), {x["value"]["id"]["value"] for x in v["nodeDefinitions"]}
+                        - {x["value"]["id"]["value"] for x in decode(self.raw26)["nodeDefinitions"]})
 
 
 class BlendedPoses(Base):

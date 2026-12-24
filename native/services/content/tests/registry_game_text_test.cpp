@@ -448,6 +448,7 @@ bool rd(uintptr_t p, void* out, size_t n) {
     return true;
 }
 void* near_alloc(uintptr_t, size_t n) { return std::calloc(1, n ? n : 1); }
+void* near_alloc_between(uintptr_t target, uintptr_t, uintptr_t, size_t n) { return near_alloc(target, n); }
 void StoreMutex::lock() { m_.lock(); }
 void StoreMutex::unlock() { m_.unlock(); }
 bool StoreMutex::try_lock() { return m_.try_lock(); }

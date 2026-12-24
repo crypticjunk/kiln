@@ -14,7 +14,10 @@
 //  - the content sync's "match the server" ({"mul": 1} on an added config): the game's list with the sync's own adds, in either order;
 //  - code resetting a config it set on another owner's add: its add comes off, the other owner's stays;
 //  - Conflicts on a list: only where an owner's added config is not the one the game binds (another layer's copy of its id after
-//    it, or a list put back above it); two owners' adds of different configs, the registry's among them, are none (R2).
+//    it, or a list put back above it); two owners' adds of different configs, the registry's among them, are none (R2);
+//  - on the real near allocator (near_real.h), with Kiln's pieces 3.5 GB apart: a new config list lands where it reaches its
+//    header and every element, and rows written whole where the record's header and the one in Kiln's copy of the record both
+//    reach them.
 // gdundo_test.sh builds and runs it (with store.cpp as its own unit).
 #include "../gamedata_walk.cpp"
 #include "../gamedata_packs.cpp"
@@ -22,8 +25,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <stdexcept>
+#include "near_real.h"
 
 namespace kc {
+fake::RealNear* g_near_real = nullptr;  // set where a test is about where memory lands: the real allocator
 Engine E{};
 bool rd(uintptr_t p, void* out, size_t n) { if (!p) return false; std::memcpy(out, reinterpret_cast<void*>(p), n); return true; }
 size_t write_batch(std::vector<Write>& writes, uintptr_t*) {
@@ -65,12 +70,16 @@ double as_double(const KilnContentValue& v) { return v.f; }
 // Kiln's near memory: the arena past the resource
 uint8_t* near_next = nullptr;
 uint8_t* near_end = nullptr;
-void* near_alloc(uintptr_t, size_t n) {
+void* near_alloc(uintptr_t target, size_t n) {
+    if (g_near_real) return g_near_real->alloc(target, n);
     n = (n + 15) & ~size_t(15);
     if (!near_next || n > static_cast<size_t>(near_end - near_next)) return nullptr;
     void* p = near_next;
     near_next += n;
     return std::memset(p, 0, n);
+}
+void* near_alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    return g_near_real ? g_near_real->between(target, lo, hi, n) : near_alloc(target, n);
 }
 const KilnApi* g_api = nullptr;
 Registry no_items;
@@ -749,7 +758,6 @@ void transaction_rollback() {
     expect({{MANA, 100}, {SPECIAL, 7}, {FOURTH, 3}}, "after the rollback: code's add after b's");
     drop_owner(K);
 }
-
 // Batch 2A. The documented limit (gamedata.md, "Limit (1.0): content transactions"): a rollback puts the owner's list and values back,
 // not Kiln's note of its adds. A config taken off inside the transaction is in the list again after the rollback; a reset of it then
 // takes the owner's value off but leaves the config, with its default value, until the owner's next add to the list takes it off.
@@ -906,6 +914,150 @@ void join_sync_flushes() {
     for (int i = 0; i < kItems; ++i)
         check(item_list(items[i]) == List{{MANA, 100 + i}}, items[i].name + ": every owner gone: the item's own list: " + text(item_list(items[i])));
 }
+
+// Kiln's pieces can lie 3.5 GB apart: a new list goes where it reaches its header (for a buff record the header in Kiln's
+// copy too) and every config it lists, not where it is merely near the header.
+uintptr_t g_copy_header = 0;
+void a_list_reaches_what_it_points_at() {
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow;
+    if (!(real.map(g, 1 << 16) && real.map(above, 1 << 17) && real.map_piece(below, 1 << 16))) return;
+    real.piece(above + 0x10000, 1 << 16);  // Kiln's own data lies in the first 64 KB
+    const uint8_t empty[8] = {};
+    uint8_t out[8] = {};
+    std::string why, why2;
+    g_near_real = &real;
+    const bool far_element = list_with(g + 8, {SharedConfig{above + 64, 11, 8}}, empty, out, &why);
+    g_copy_header = above + 128;
+    kc::g_buff_copy_of = [](uintptr_t) { return g_copy_header; };
+    const bool copied = list_with(g + 24, {SharedConfig{g + 64, 11, 8}}, empty, out, &why2);
+    kc::g_buff_copy_of = nullptr;
+    g_near_real = nullptr;
+    check(far_element, "a list with a config far from the header: " + why);
+    int32_t rel = 0;
+    std::memcpy(&rel, out, 4);
+    check(copied && fake::rel32_holds(g_copy_header, g + 24 + static_cast<intptr_t>(rel)),
+          "a buff's list reaches the header in Kiln's copy of the record too: " + why2);
+}
+
+uint32_t get32(uintptr_t at) { uint32_t v = 0; std::memcpy(&v, reinterpret_cast<const void*>(at), 4); return v; }
+uintptr_t follow(uintptr_t field) { return field + static_cast<intptr_t>(static_cast<int32_t>(get32(field))); }
+
+// A list of rows written whole ("uiValues"): the header points at the rows, and for a buff record so does the header in
+// Kiln's copy of the record.
+void written_rows_reach_both_headers() {
+    static TType row_t, rows_t;
+    row_t = {.name = "keen::ImpactUiValue", .size = 4, .kind = K_STRUCT};
+    row_t.fields = {{"value", rec(s32), 0}};
+    rows_t = {.name = "rows", .size = 8, .kind = K_BLOBARRAY, .inner_rec = rec(row_t)};
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow, at = g + 64;
+    if (!(real.map(g, 1 << 16) && real.map(above, 1 << 17) && real.map_piece(below, 1 << 16))) return;
+    real.piece(above + 0x10000, 1 << 16);
+    Resolved r;
+    r.node = Node{&rows_t, at};
+    r.path = "uiValues";
+    std::string err, flush_err;
+    g_copy_header = above + 128;
+    kc::g_buff_copy_of = [](uintptr_t) { return g_copy_header; };
+    g_near_real = &real;
+    bool wrote = false;
+    {
+        std::lock_guard lock(store_mutex());
+        wrote = rewrite_ui_values(21, pack_seq(0, 1), KILN_GD_SEQUENCES, ge, r, gjson::parse(R"([{"value":7}])"), "a/rows.json", &err);
+        store_flush(&flush_err);
+    }
+    g_near_real = nullptr;
+    kc::g_buff_copy_of = nullptr;
+    const uintptr_t rows = wrote && get32(at + 4) == 1 ? follow(at) : 0;
+    const uint32_t value = rows ? get32(rows) : 0;
+    {
+        std::lock_guard lock(store_mutex());
+        store_reset(true, &flush_err);  // the header goes back while its memory is still mapped
+    }
+    g_ui_lists.clear();
+    check(value == 7 && fake::rel32_holds(g_copy_header, rows), "the rows reach the header and the one in Kiln's copy of the record: " + err);
+}
+
+// Reordering a sequence's events (reorder): the header points at the new variant array and each entry points at its event,
+// wherever that event sits.
+void reordered_events_reach_every_event() {
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow;
+    if (!(real.map(g, 1 << 16) && real.map(above, 1 << 17) && real.map_piece(below, 1 << 16))) return;
+    real.piece(above + 0x10000, 1 << 16);
+    const uintptr_t hdr = g + 64, orig = g + 128, ev0 = g + 256, ev1 = above + 64;
+    const int64_t t0 = 200, t1 = 100;
+    std::memcpy(reinterpret_cast<void*>(ev0), &t0, 8);
+    std::memcpy(reinterpret_cast<void*>(ev1), &t1, 8);
+    const auto put_var = [](uintptr_t at, uint32_t hash, uintptr_t target, uint32_t sz) {
+        const int32_t rel = static_cast<int32_t>(static_cast<int64_t>(target) - static_cast<int64_t>(at + 4));
+        std::memcpy(reinterpret_cast<void*>(at), &hash, 4);
+        std::memcpy(reinterpret_cast<void*>(at + 4), &rel, 4);
+        std::memcpy(reinterpret_cast<void*>(at + 8), &sz, 4);
+    };
+    put_var(orig, 1, ev0, 24);
+    put_var(orig + 12, 1, ev1, 24);
+    const int32_t hrel = static_cast<int32_t>(orig - hdr);
+    const uint32_t cnt = 2;
+    std::memcpy(reinterpret_cast<void*>(hdr), &hrel, 4);
+    std::memcpy(reinterpret_cast<void*>(hdr + 4), &cnt, 4);
+    const auto saved_entries = fixture_registry.entries;
+    const KilnOwner saved_internal = g_internal;
+    fixture_registry.entries = {ge};
+    if (!g_internal) g_internal = 99;
+    std::string flush_err;
+    g_near_real = &real;
+    {
+        std::lock_guard lock(store_mutex());
+        reorder(hdr, ge.id);
+        store_flush(&flush_err);
+    }
+    g_near_real = nullptr;
+    const uintptr_t moved = get32(hdr + 4) == 2 ? follow(hdr) : 0;
+    const uintptr_t first = moved ? follow(moved + 4) : 0;
+    const uintptr_t second = moved ? follow(moved + 16) : 0;
+    {
+        std::lock_guard lock(store_mutex());
+        store_reset(true, &flush_err);
+    }
+    fixture_registry.entries = saved_entries;
+    g_internal = saved_internal;
+    check(moved != 0 && moved != orig && first == ev1 && second == ev0, "reordered event list reaches every event");
+}
+
+// Cloning an item's lists (gd_own_lists): shared strings stay in the base item's blob, so the copied list has to reach both
+// its header in the clone and every shared string inside its elements.
+void owned_lists_reach_shared_strings() {
+    static TType str_t, row_t, list_t, item_t;
+    str_t = {.name = "keen::BlobString", .size = 4, .kind = K_BLOBSTRING};
+    row_t = {.name = "RowWithName", .size = 4, .kind = K_STRUCT};
+    row_t.fields = {{"name", rec(str_t), 0}};
+    list_t = {.name = "RowList", .size = 8, .kind = K_BLOBARRAY, .inner_rec = rec(row_t)};
+    item_t = {.name = "keen::ItemInfo", .hash = 999, .size = 8, .kind = K_STRUCT};
+    item_t.fields = {{"rows", rec(list_t), 0}};
+    fake::RealNear real;
+    const uintptr_t g = fake::kGameData, above = g + fake::kAbove, below = g - fake::kBelow;
+    if (!(real.map(g, 1 << 16) && real.map(above, 1 << 17) && real.map_piece(below, 1 << 16))) return;
+    real.piece(above + 0x10000, 1 << 16);
+    const uintptr_t item = g + 64, base_arr = above + 64, str = above + 128;
+    std::memcpy(reinterpret_cast<void*>(str), "hi", 3);
+    const int32_t srel = static_cast<int32_t>(str - base_arr);
+    std::memcpy(reinterpret_cast<void*>(base_arr), &srel, 4);
+    const int32_t arel = static_cast<int32_t>(static_cast<int64_t>(base_arr) - static_cast<int64_t>(item));
+    const uint32_t cnt = 1;
+    std::memcpy(reinterpret_cast<void*>(item), &arel, 4);
+    std::memcpy(reinterpret_cast<void*>(item + 4), &cnt, 4);
+    types[item_t.hash] = &item_t;
+    std::string err;
+    g_near_real = &real;
+    const bool ok = gd_own_lists(item, false, &err);
+    g_near_real = nullptr;
+    types.erase(item_t.hash);
+    const uintptr_t moved = ok ? follow(item) : 0;
+    const uintptr_t target = moved ? follow(moved) : 0;
+    check(ok && moved != base_arr && target == str, "owned list reaches both its header and its shared strings: " + err);
+}
 }  // namespace
 
 int main() {
@@ -918,7 +1070,11 @@ int main() {
              {"values of added configs are leaves", values_of_added_configs_are_leaves}, {"registry copy of a config", registry_copy_of_a_config},
              {"reset before a flush", reset_before_a_flush}, {"transaction rollback", transaction_rollback},
              {"conflicts only where an add is lost", conflicts_only_where_an_add_is_lost}, {"reset of a field", reset_of_a_field},
-             {"join sync flushes", join_sync_flushes}, {"transaction rollback limit", transaction_rollback_limit}}) {
+             {"join sync flushes", join_sync_flushes}, {"transaction rollback limit", transaction_rollback_limit},
+             {"a list reaches what it points at", a_list_reaches_what_it_points_at},
+             {"written rows reach both headers", written_rows_reach_both_headers},
+             {"reordered events reach every event", reordered_events_reach_every_event},
+             {"owned lists reach shared strings", owned_lists_reach_shared_strings}}) {
         try {
             run();
         } catch (const std::exception& e) {

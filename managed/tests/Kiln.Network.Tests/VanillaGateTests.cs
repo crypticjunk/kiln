@@ -155,6 +155,17 @@ public sealed class VanillaGateTests
     }
 
     [Fact]
+    public void A_deferred_answer_replaces_the_short_wait_with_the_long_one_counted_from_it()
+    {
+        var c = new NetworkConfig { DefinitionsWaitSeconds = 30 };  // the longest a server can set
+        var deferred = T0.AddSeconds(3);
+        Assert.False(VanillaGate.DefinitionsWaitOver(T0, T0.AddSeconds(31), c, deferred));
+        Assert.False(VanillaGate.DefinitionsWaitOver(T0, T0.AddSeconds(122.9), c, deferred));
+        Assert.True(VanillaGate.DefinitionsWaitOver(T0, T0.AddSeconds(123), c, deferred));
+        Assert.False(VanillaGate.DefinitionsWaitOver(null, T0.AddSeconds(500), c, deferred));
+    }
+
+    [Fact]
     public void The_knock_is_a_kiln_frame_header()
     {
         Assert.True(Wire.TryHeader(new byte[] { (byte)'K', (byte)'N', 1, 10 }, out var type));

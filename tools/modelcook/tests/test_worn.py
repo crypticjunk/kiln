@@ -337,6 +337,8 @@ class Recipe(MC.Base):
         p, r = self.run_worn("own", [], {"wornLooks": {"hat": {"model": "models/hat.gltf", "attach": "Head"}}}, gltf_material="felt")
         self.assertTrue(r["ok"], json.dumps(r["steps"], indent=1)[:1500])
         self.assertTrue((p.parent.parent / "blocks" / "models_hat.materials.json").exists())
+        self.assertNotIn("../blocks/models_hat.materials.json", r["sources"])
+        self.assertFalse(recipe.needs_cook(p), "the blocks the look's own cook made are no new source: it would be cooked at every start")
 
     def test_cook_again_when_the_look_changes(self):
         p, r = self.run_worn("again", [], {"wornLooks": {"hat": {"model": "models/hat.gltf", "attach": "Head", "materials": {"*": "steel"}}}})

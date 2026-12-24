@@ -110,8 +110,10 @@ does not stop a lock.
   4. It logs the result, posts `ContentSyncedEvent` and acknowledges to the server. The server logs the ack:
      `<player>: content state … applied: N change(s), … in X ms`. That ack also releases the Kiln-only entities the server was
      holding back from this client, so an entity never arrives before its template (docs/kiln/network.md, "A Kiln client that
-     lacks a template"; `definitionsWaitSeconds` limits the wait). Only an ack of the state the server serves now counts. A
-     Kiln-only template added during play (a hot load) makes a new state due at once; its entities wait for that state's ack.
+     lacks a template"). The wait is limited: `definitionsWaitSeconds` (default 5) for a client that answers nothing, or that
+     failed or refused the state and stays connected; 120 s after a "deferred" answer (sent by a game whose world doesn't run
+     yet, which applies the state once it does). Only an answer to the state the server serves now counts. A Kiln-only
+     template added during play (a hot load) makes a new state due at once; its entities wait for that state's ack.
 
   When local packs are re-applied while connected (a local mod reloads), the layer goes on top again.
 

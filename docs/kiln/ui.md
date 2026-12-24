@@ -4041,7 +4041,15 @@ hiding the box affects all its lines. The box uses the active look's units (`Uni
 can be unknown until measured. During arrangement, Kiln measures line groups before editor screens. For
 a group with only covered `PlayHudOnly` lines or empty content, it reserves a rectangle the size of the
 anchor label so the editor can still select it. Kiln draws no label and skips covered lines' providers.
-Toasts try to clear visible panels and line boxes where space permits.
+Toasts and HUD line boxes step aside for visible panels registered with `Hud.Panel` (since 1.0 for line boxes):
+a line box treats its default anchor or the player's own placement in `Kiln menu > HUD` as its home position, does not
+move when nothing overlaps it, tracks an overlapping panel's top edge with a constant gap (11 UI units in the game
+look, 8 scaled pixels in other looks) as the panel opens or closes, stacks clear of other line boxes, and returns home
+when the panel is gone. During arrangement (`Hud.IsArranging`) line boxes stay at their home positions. A collapsible
+or animating panel can set `panel.OccupiedRect` during `RenderFrameEvent` or `Ui.Frame` to report its current drawn
+bounds (or a zero-area rect when collapsed) so line boxes and toasts track its animated edge in the same frame without
+changing its saved editor layout. Line-box avoidance and `OccupiedRect` animation are verified by native and managed
+tests and have not yet been checked visually in a live game client.
 
 Kiln saves applied layouts per mod id and panel id in `_hud-layout.json` in the active profile's config
 folder. It keeps [screen and window placements](#placing-screens-and-windows-since-020-dev3111-mod-api-0220)

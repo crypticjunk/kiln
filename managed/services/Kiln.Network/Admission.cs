@@ -147,7 +147,7 @@ internal static class NetAdmission
                 lines.Add($"blocked: {p.Name} (0x{p.Id:x}) is refused and this server cannot end its connection: no world data until it leaves " +
                           (now - blocked < BlockedCountsFor ? $"(keeps \"hold all\" on {Math.Max(0, (BlockedCountsFor - (now - blocked)).TotalSeconds):0} s more)" : "(no longer holds the gate)"));
             if (p.DefinitionsSince is { } wait)
-                lines.Add($"content: {p.Name} (0x{p.Id:x}) waits {(now - wait).TotalSeconds:0} s for its definitions (withholding)");
+                lines.Add($"content: {p.Name} (0x{p.Id:x}) waits {(NetEngine.DefinitionsClock() - wait).TotalSeconds:0} s for its definitions (withholding)");
         }
         return lines;
     }

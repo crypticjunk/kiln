@@ -175,6 +175,20 @@ class ServerCook(unittest.TestCase):
         self.assertEqual(mp.stat().st_mtime_ns, stamp)
         self.assertEqual(blocks.stat().st_mtime_ns, stamp_blocks, "a blocks file with the same bytes is not written again")
 
+    def test_a_server_needs_no_buffer_of_a_model_it_skips(self):
+        """A .gltf that says "Sword.bin" beside a sword.bin: found on Windows, not on Linux. A server opens neither."""
+        r = F.write_mod(self.root / "mod-no-buffer", dict(self.recipe, steps=self.recipe["steps"][:-1]))
+        f = r.parent / "src/sword.gltf"
+        gl = json.loads(f.read_text())
+        gl["buffers"][0]["uri"] = "Sword.bin"
+        f.write_text(json.dumps(gl))
+        rep = R.run(r, self.server, self.t, update_manifest=True)
+        self.assertTrue(rep["ok"], json.dumps(rep["steps"], indent=1)[:2000])
+        self.assertNotIn("src/Sword.bin", rep["sources"])
+        self.assertFalse(R.needs_cook(r))
+        (r.parent / "src/Sword.bin").write_bytes(b"there now")
+        self.assertTrue(R.needs_cook(r), "a buffer that is there now is a new source")
+
     def test_a_cook_changes_nothing_outside_cooked_in_a_mod_that_ships_what_the_cook_makes(self):
         """The author cooked once and ships assets.json and the blocks made from the glTF: neither side's cook changes the mod."""
         for name, game in (("mod-shipped-server", self.server), ("mod-shipped-client", self.client)):

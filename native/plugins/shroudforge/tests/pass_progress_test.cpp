@@ -43,6 +43,26 @@ int main() {
         s = c.read();
         check(s.mod_name == "Line1 Line2 [31mRedSpoof Next End", "control, line-sep and bidi chars sanitized", s.mod_name);
 
+        // Bidi formatting dropped, C1 controls and line separators become spaces; other scripts stay as they are.
+        c.update("mod", "bidi", "Red\xe2\x80\xaeSpoof\xe2\x80\xa8Next\xe2\x80\xa9" "End\xc2\x85Last\xd8\x9c\xe2\x81\xa6!\xe2\x80\x8f", 2, 3);
+        s = c.read();
+        check(s.mod_name == "RedSpoof Next End Last!", "bidi, C1 and separators sanitized", s.mod_name);
+        check(format_line(s) == "Preparing the game's files: RedSpoof Next End Last!, 2 of 3", "line of a left-to-right name", format_line(s));
+        c.update("mod", "jp", "\xe7\x82\x8e \xc3\x9c \xd0\xa4 \xe2\x84\xa2", 2, 3);
+        s = c.read();
+        check(format_line(s) == "Preparing the game's files: \xe7\x82\x8e \xc3\x9c \xd0\xa4 \xe2\x84\xa2, 2 of 3", "other scripts untouched",
+              format_line(s));
+
+        // Right-to-left names (Arabic, Hebrew, presentation forms) get a left-to-right mark before the count in the Win32 window.
+        for (const char* name : {"\xd8\xaa\xd8\xb9\xd8\xaf\xd9\x8a\xd9\x84", "\xd7\x90\xd7\xa9", "\xef\xac\x9d", "\xef\xbb\x9f", "Mod \xd8\xa7"}) {
+            c.update("mod", "rtl", name, 3, 14);
+            s = c.read();
+            const std::string want_canon = std::string("Preparing the game's files: ") + name + ", 3 of 14";
+            const std::string want_win = std::string("Preparing the game's files: ") + name + "\xe2\x80\x8e, 3 of 14";
+            check(s.mod_name == name && format_line(s) == want_canon && format_window_line(0x0409, s) == want_win,
+                  "right-to-left name is isolated in window line", format_window_line(0x0409, s));
+        }
+
         // Long UTF-8 string truncated cleanly on character boundary (multi-byte UTF-8: "é" is 2 bytes).
         std::string utf8_long;
         for (int i = 0; i < 100; ++i) utf8_long += "\xc3\xa9";  // 200 bytes

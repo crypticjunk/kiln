@@ -1314,16 +1314,19 @@ public sealed class CarriedDeliveryTests : IDisposable
         }
 
         // timing: the window is StorageOfferWindow's (15 s); before 1.0's follow-up the visit waited one step more
-        Assert.Equal(StorageOfferWindow.TimeoutSteps, (ulong)CarriedSync.OfferSteps * CarriedSync.WindowPerStep);
+        Assert.Equal(StorageOfferWindow.Timeout, TimeSpan.FromSeconds(CarriedSync.OfferSteps));
         var silent = new TestLink(a) { HoldOffers = true };
         Step((a, silent));  // the visit begins (step 0 of its window)
         var v = CarriedSync.VisitOf(a)!;
-        for (var i = 1; i < CarriedSync.OfferSteps; i++) Step((a, silent));
+        var storage = new StorageOfferWindow(TimeSpan.Zero);
+        for (var i = 1; i < CarriedSync.OfferSteps; i++)
+        {
+            Step((a, silent));
+            Assert.False(storage.Poll(TimeSpan.FromSeconds(i), vanilla: false));
+        }
         Assert.False(v.Decided);  // 14 steps in: still waiting
-        var storage = new StorageOfferWindow(0);
-        Assert.False(storage.Poll(StorageOfferWindow.TimeoutSteps - 1, vanilla: false));
         Step((a, silent));  // 15 steps: decided, the same step player storage's window ends (the old rule took a 16th)
-        Assert.True(storage.Poll(StorageOfferWindow.TimeoutSteps, vanilla: false));
+        Assert.True(storage.Poll(StorageOfferWindow.Timeout, vanilla: false));
         Assert.Equal((true, true), (v.Decided, v.TimedOut));
         Assert.Equal(5, silent.Of<CarriedHello>().Count());  // at 0, 3, 6, 9 and 12: none in the step the window ends
         Assert.Contains("asked 5 times", v.Reason);

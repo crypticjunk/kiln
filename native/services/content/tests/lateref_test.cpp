@@ -280,6 +280,7 @@ uint32_t map_count(uintptr_t map) {
     return map_view(map, &m) ? m.count : 0;
 }
 void* near_alloc(uintptr_t, size_t n) { return fake::alloc(n ? n : 1); }
+void* near_alloc_between(uintptr_t target, uintptr_t, uintptr_t, size_t n) { return near_alloc(target, n); }
 void StoreMutex::lock() { m_.lock(); }
 void StoreMutex::unlock() { m_.unlock(); }
 bool StoreMutex::try_lock() { return m_.try_lock(); }

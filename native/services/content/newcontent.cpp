@@ -64,6 +64,7 @@
 #include "pre_parts.h"
 #include "recipe_knowledge.h"  // the recipes a mod registered, for kiln.knowledge's boot build
 #include "recipe_water.h"
+#include "../recipe_list.h"  // a workshop's recipe list: its numbers from the running code, and the checked writes
 #include "registry_entries.h"
 #include "drop_walk.h"  // G6b: the lists this back-end extends, for the walk
 #include "services/kiln_gamedata.h"  // KILN_GD_TEMPLATES: an added station's placed form is a template clone
@@ -116,6 +117,7 @@ const KilnAssetsApi* assets_api() {  // also used by refs.cpp
 
 namespace {
 namespace gf = kiln::gate::functions;
+namespace rl = kiln::recipe_list;
 struct NcSubs {
     gf::Subscription loot_items;
     gf::Subscription menu;
@@ -140,7 +142,7 @@ thread_local bool t_itemfind_bypass = false;
 thread_local bool t_loca_bypass = false;
 
 std::atomic<std::shared_ptr<const registry::Visibility>> g_visibility{std::make_shared<const registry::Visibility>()};
-registry::FilterIo filter_io() { return {&rd, &near_alloc}; }
+registry::FilterIo filter_io() { return {&rd, &near_alloc_between}; }
 // New item id -> its root base (the game item at the end of its BaseOn chain), recorded when a clone is built and read by the
 // client hooks on the game's shown-item swap (shown_self.h, "shown items" below).
 shown::Roots g_shown_roots;
@@ -148,6 +150,7 @@ shown::Roots g_shown_roots;
 // ============================================================================================= engine ==========
 struct NcEngine {
     bool on = false;  // content.new
+    // ws_*: the build record's numbers; a world reads the running code's (list_sizes)
     int64_t ws_map = 0, ws_stride = 0, ws_count = 0, ws_max = 0;
     bool loca = false, uitex = false, recipe_ui = false;
     int64_t loca_special = 0x18, uitex_type = 0x10, all_array = 8;
@@ -331,10 +334,10 @@ KC_NOINLINE bool set_u16(uintptr_t p, uint16_t v) {
     }
 }
 
-KC_NOINLINE bool ws_write(uintptr_t map, const MapView& m, int64_t slot, uintptr_t arr, uint32_t workshop) {
+KC_NOINLINE bool ws_write(uintptr_t map, const MapView& m, int64_t slot, uintptr_t count_at, uint32_t workshop) {
     __try {
         // the count, the key, then the bit and the map's count: a reader on another thread sees the slot only when it is complete
-        *reinterpret_cast<volatile uint16_t*>(arr + N.ws_count) = 0;
+        *reinterpret_cast<volatile uint16_t*>(count_at) = 0;
         m.keys[slot] = workshop;
         _InterlockedOr64(reinterpret_cast<volatile long long*>(&m.bits[slot >> 6]), static_cast<long long>(1ull << (slot & 63)));
         *reinterpret_cast<volatile uint32_t*>(map + E.hm_count) = m.count + 1;
@@ -405,21 +408,37 @@ BlobRef blob_at(uintptr_t field) {
     return b;
 }
 
-// The workshop map (+N.ws_map): values are SmallDynamicArray<RecipeInfo*, ws_max> of ws_stride bytes, u16 count at
-// +ws_count. Returns the array of `workshop`, 0 when the workshop has no list.
-uintptr_t ws_array(uintptr_t rreg, uint32_t workshop) {
+// The workshop map (+N.ws_map): values are SmallDynamicArray<RecipeInfo*, max> of `sizes.stride` bytes, u16 count at
+// +sizes.count (recipe_list.h: the running code's numbers). Returns the array of `workshop`, 0 when the workshop has no list.
+uintptr_t ws_array(uintptr_t rreg, uint32_t workshop, const rl::Sizes& sizes) {
     MapView m;
     bool found = false;
     if (!map_view(rreg + N.ws_map, &m)) return 0;
     const int64_t s = map_slot(m, workshop, &found);
     if (s < 0 || !found) return 0;
-    return reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(s) * static_cast<uintptr_t>(N.ws_stride);
+    return reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(s) * static_cast<uintptr_t>(sizes.stride);
+}
+
+struct GameListIo {
+    bool read(uintptr_t at, void* out, size_t n) const { return rd(at, out, n); }
+    bool put64(uintptr_t at, uint64_t v) const { return set_u64(reinterpret_cast<uint64_t*>(at), v); }
+    bool put16(uintptr_t at, uint16_t v) const { return set_u16(at, v); }
+};
+
+// `workshop`'s list at `arr`, with what its check needs (nothing where the game is untouched: it is not checked there).
+rl::List ws_list(uintptr_t rreg, uint32_t workshop, uintptr_t arr, const rl::Sizes& sizes) {
+    rl::List list{arr, workshop, L.r_wid, sizes, {}};
+    MapView m;
+    if (!sizes.untouched && map_view(rreg + N.ws_map, &m))
+        list.map = {reinterpret_cast<uintptr_t>(m.bits), reinterpret_cast<uintptr_t>(m.keys),
+                    reinterpret_cast<uintptr_t>(m.values), m.cap};
+    return list;
 }
 
 // The list of a workshop the game's data doesn't know: a new entry of the workshop map. The game reserves it once at load
 // (0x923700: 0x40 asked, so 0x80 slots of keys and values, 46 taken) and never inserts after that, so its threshold of half
 // the slots doesn't apply here. A quarter stays free so that a lookup, which stops at the first clear bit, stays short.
-uintptr_t ws_create(uintptr_t rreg, uint32_t workshop, std::string* why) {
+uintptr_t ws_create(uintptr_t rreg, uint32_t workshop, const rl::Sizes& sizes, std::string* why) {
     const uintptr_t map = rreg + N.ws_map;
     MapView m;
     if (!map_view(map, &m)) {
@@ -432,57 +451,35 @@ uintptr_t ws_create(uintptr_t rreg, uint32_t workshop, std::string* why) {
         *why = "the workshop map is full";
         return 0;
     }
-    const uintptr_t arr = reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(s) * static_cast<uintptr_t>(N.ws_stride);
+    const uintptr_t arr = reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(s) * static_cast<uintptr_t>(sizes.stride);
     if (found) return arr;
     if (static_cast<uint64_t>(m.count) + 1 > m.cap * 3 / 4) {
         *why = "the game has room for " + std::to_string(m.cap * 3 / 4) + " workshops, and all " + std::to_string(m.count) + " are taken";
         return 0;
     }
-    if (!ws_write(map, m, s, arr, workshop)) {
+    GameListIo io;
+    if (!rl::layout_holds(io, ws_list(rreg, workshop, arr, sizes))) {  // the new list's count would land in another's
+        *why = rl::kUnreadable;
+        return 0;
+    }
+    if (!ws_write(map, m, s, arr + sizes.count, workshop)) {
         *why = "the workshop map write faulted";
         return 0;
     }
     return arr;
 }
 
-// 1 appended, 2 already there, 0 failure
-int ws_add(uintptr_t arr, uint64_t ptr, std::string* why) {
-    uint16_t n = 0;
-    if (!rdv(arr + N.ws_count, n)) {
-        *why = "the workshop list is not readable";
-        return 0;
-    }
-    for (uint16_t i = 0; i < n; ++i) {
-        uint64_t p = 0;
-        if (rdv(arr + i * 8ull, p) && p == ptr) return 2;
-    }
-    if (n >= N.ws_max) {
-        *why = "the workshop list is full (" + std::to_string(n) + ")";
-        return 0;
-    }
-    if (!set_u64(reinterpret_cast<uint64_t*>(arr) + n, ptr)) return 0;
-    if (!set_u16(arr + N.ws_count, static_cast<uint16_t>(n + 1))) return 0;
-    return 1;
+// 1 appended, 2 already there, 0 failure; nothing is written to a list that does not check out
+int ws_add(const rl::List& list, uint64_t ptr, std::string* why) {
+    GameListIo io;
+    return rl::add(io, list, ptr, why);
 }
 
-// Replaces `old_ptr` by `new_ptr` (new_ptr 0: removes it, shifting the rest down). true when it was there.
-bool ws_swap(uintptr_t arr, uint64_t old_ptr, uint64_t new_ptr) {
-    uint16_t n = 0;
-    if (!rdv(arr + N.ws_count, n)) return false;
-    for (uint16_t i = 0; i < n; ++i) {
-        uint64_t p = 0;
-        if (!rdv(arr + i * 8ull, p) || p != old_ptr) continue;
-        if (new_ptr) return set_u64(reinterpret_cast<uint64_t*>(arr) + i, new_ptr);
-        for (uint16_t j = i; j + 1 < n; ++j) {
-            uint64_t q = 0;
-            rdv(arr + (j + 1) * 8ull, q);
-            set_u64(reinterpret_cast<uint64_t*>(arr) + j, q);
-        }
-        if (!set_u16(arr + N.ws_count, static_cast<uint16_t>(n - 1))) return false;
-        set_u64(reinterpret_cast<uint64_t*>(arr) + (n - 1), 0);
-        return true;
-    }
-    return false;
+// Replaces `old_ptr` by `new_ptr` (new_ptr 0: removes it, shifting the rest down). true when it was there; *why when the
+// list does not check out.
+bool ws_swap(const rl::List& list, uint64_t old_ptr, uint64_t new_ptr, std::string* why) {
+    GameListIo io;
+    return rl::swap(io, list, old_ptr, new_ptr, why);
 }
 
 // ============================================================================================= texts ===========
@@ -1067,6 +1064,8 @@ struct Def {
     std::string guid_s, name, base, station;
     uint32_t menu_workshop = 0;  // recipes: "menu": the workshop whose crafting menu lists it, when that is not its own
     std::string station_item;    // recipes at a workshop of a mod's own: "stationItem", the item that places its station (its name titles the workshop)
+    bool npc_workshop = false;   // recipes at a workshop of a mod's own: "npcWorkshop", marks WorkshopResource.isNpc = 1
+    uint32_t workshop_name_tag = 0;  // recipes at a workshop of a mod's own: "workshopNameTag", LocaTagId for WorkshopResource.name
     // recipes: "menuGroup" (since 0.2.0-dev.30.5), a tab of a crafting menu the game has and a list in it: "0x<workshop>/<tab GUID>[/<list GUID>]"
     bool has_group = false;
     uint32_t group_workshop = 0;
@@ -1266,7 +1265,13 @@ struct WorldState {
     std::unordered_map<uint32_t, uint32_t> recipe_ws; // id -> workshop of the listed RecipeInfo
     std::unordered_map<uint32_t, std::vector<uint8_t>> categories;  // input category id -> GUID
     std::set<std::string> logged;                     // failures logged for this world
-    std::set<uint32_t> wr_done;                       // workshops of mods' own put into this world's workshop registry
+    struct WrSlot {
+        int64_t slot = -1;
+        bool npc = false;
+        uint32_t name_tag = 0;
+        uint32_t item_id = 0;
+    };
+    std::unordered_map<uint32_t, WrSlot> wr_slots;    // workshops of mods' own put into this world's workshop registry
     uint64_t steps = 0;
     bool early = false;          // bound while the game set the world up; session = the one its first step will start
     uint64_t bound_ms = 0;       // when (GetTickCount64)
@@ -1274,6 +1279,7 @@ struct WorldState {
     bool find_decided = false;   // the client world's line on the item lookup hook is out (itemfind_hooked)
     bool find_late_said = false; // ... and the one for an item defined while this world runs
     size_t find_items = 0;       // items mods defined when that line went out
+    rl::Sizes list;              // the workshop lists' numbers in this world (list_sizes; {} until first asked)
 };
 bool registry_dependencies_ready(const Def& definition, const WorldState& world, std::string* why) {
     std::lock_guard lock(store_mutex());
@@ -1469,12 +1475,30 @@ uintptr_t resolve_recipe(WorldState& ws, const std::string& sel) {
     return 0;
 }
 
-// A recipe of workshop `wid` (the first one listed), for a template.
-uintptr_t first_recipe_of(WorldState& ws, uint32_t wid) {
-    const uintptr_t arr = ws_array(ws.rreg, wid);
+// A workshop list's numbers in `ws`'s world: the running code's (recipe_list.h), taken once its recipe registry is there
+// (a mod that rewrites them does so before the game builds it) and anew for every world. Only that world's thread asks, so
+// no reader sees half of a new set.
+const rl::Sizes& list_sizes(WorldState& ws) {
+    if (ws.list.max) return ws.list;
+    const rl::Sizes record{N.ws_stride, N.ws_count, N.ws_max};
+    ws.list = rl::live(rl::loader(g_api), record, &rd);
+    if (!(ws.list == record)) LOGW("new content: %s", rl::changed_line(ws.list, record).c_str());
+    return ws.list;
+}
+
+// A recipe of workshop `wid` (the first one listed), for a template. *unreadable: its list does not check out.
+uintptr_t first_recipe_of(WorldState& ws, uint32_t wid, bool* unreadable) {
+    const rl::Sizes& sizes = list_sizes(ws);
+    const uintptr_t arr = ws_array(ws.rreg, wid, sizes);
     uint16_t n = 0;
     uint64_t p = 0;
-    if (!arr || !rdv(arr + N.ws_count, n) || n == 0 || !rdv(arr, p)) return 0;
+    if (!arr) return 0;
+    GameListIo io;
+    if (!rl::checks_out(io, ws_list(ws.rreg, wid, arr, sizes))) {
+        *unreadable = true;
+        return 0;
+    }
+    if (!rdv(arr + sizes.count, n) || n == 0 || !rdv(arr, p)) return 0;
     return static_cast<uintptr_t>(p);
 }
 
@@ -1583,6 +1607,19 @@ bool rebase(uint8_t* dst, uintptr_t src, uint32_t o) {
     const int32_t v = static_cast<int32_t>(n);
     std::memcpy(dst + o, &v, 4);
     return true;
+}
+
+// Memory for a copy of the record at `from` whose offsets (at `relocs`) are rebased: it has to reach what each of them
+// points at. A record of Kiln's own (a clone, a definition's template) can point far from where it lies.
+void* near_alloc_copy(uintptr_t from, const std::vector<uint32_t>& relocs, size_t n) {
+    uintptr_t lo = from, hi = from;
+    for (const uint32_t o : relocs) {
+        int32_t off = 0;
+        if (!rdv(from + o, off) || !off) continue;
+        const uintptr_t target = from + o + static_cast<intptr_t>(off);
+        lo = std::min(lo, target), hi = std::max(hi, target);
+    }
+    return near_alloc_between(from, lo, hi, n);
 }
 
 void set_blob(uint8_t* base, uint32_t field, const void* data, uint32_t count) {
@@ -1736,7 +1773,7 @@ uintptr_t build_clone(Def& d, uintptr_t base, WorldState& ws, bool* retry, uint3
     *retry = false;
     const uint32_t size = L.item.size;
     const size_t total = size + d.name.size() + 1;
-    auto* p = static_cast<uint8_t*>(near_alloc(base, total));
+    auto* p = static_cast<uint8_t*>(near_alloc_copy(base, L.item_relocs, total));
     if (!p) {
         *why = "no memory near the base item";
         return 0;
@@ -1902,7 +1939,7 @@ uintptr_t build_recipe(Def& d, WorldState& ws, std::string* why) {
     }
     uint8_t wguid[16] = {};
     uint32_t wid = 0;
-    bool own_workshop = false;
+    bool own_workshop = false, unreadable = false;
     if (!d.station.empty()) {
         // a recipe selector (its station), a workshop id, or "workshop:<guid>": a workshop of its own, new if nothing has it yet
         uintptr_t s = 0;
@@ -1913,22 +1950,23 @@ uintptr_t build_recipe(Def& d, WorldState& ws, std::string* why) {
             }
             own_workshop = true;
             wid = fnv1a(wguid, 16);
-            s = first_recipe_of(ws, wid);
-            if (!s) s = first_recipe_of(ws, 0);  // no recipes there yet: only the shape of a recipe, what it asks is cleared below
+            s = first_recipe_of(ws, wid, &unreadable);
+            if (!s) s = first_recipe_of(ws, 0, &unreadable);  // no recipes there yet: only the shape of a recipe, what it asks is cleared below
             if (!s) {
-                *why = "no recipe to take the shape of a recipe from";
+                *why = unreadable ? rl::kUnreadable : "no recipe to take the shape of a recipe from";
                 return 0;
             }
         } else if (d.station.size() > 2 && d.station[0] == '0' && (d.station[1] == 'x' || d.station[1] == 'X')) {
             wid = static_cast<uint32_t>(std::strtoul(d.station.c_str() + 2, nullptr, 16));
-            s = first_recipe_of(ws, wid);
+            s = first_recipe_of(ws, wid, &unreadable);
             if (!s && wid != 0) {
-                *why = "workshop " + d.station + " has no recipes (a workshop of its own is \"workshop:<guid>\")";
+                *why = unreadable ? std::string(rl::kUnreadable)
+                                  : "workshop " + d.station + " has no recipes (a workshop of its own is \"workshop:<guid>\")";
                 return 0;
             }
         } else if (lower(d.station) == "hand" || lower(d.station) == "player") {
             wid = 0;
-            s = first_recipe_of(ws, 0);
+            s = first_recipe_of(ws, 0, &unreadable);
         } else {
             s = resolve_recipe(ws, d.station);
             if (!s) {
@@ -1944,7 +1982,7 @@ uintptr_t build_recipe(Def& d, WorldState& ws, std::string* why) {
         }
     }
     if (!tmpl) {
-        *why = "a recipe needs \"base\" (a recipe to copy) or \"station\"";
+        *why = unreadable ? rl::kUnreadable : "a recipe needs \"base\" (a recipe to copy) or \"station\"";
         return 0;
     }
     // inputs / outputs
@@ -2323,19 +2361,71 @@ bool wr_write(uintptr_t map, const MapView& m, int64_t slot, uint32_t key, const
     }
 }
 
-// Puts workshop `wid` of recipe `d` ("workshop:<guid>", with "menu") into `world`'s workshop registry. Once per workshop and world session.
+bool wr_update(const MapView& m, int64_t slot, const uint8_t* rec, uint32_t size) {
+    __try {
+        std::memcpy(m.values + slot * size, rec, size);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Puts workshop `wid` of recipe `d` ("workshop:<guid>", with "menu") into `world`'s workshop registry, or refreshes a
+// Kiln-owned slot (e.g. on reload or when stationItem / npcWorkshop / workshopNameTag arrives later).
 void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const Def& d) {
     static const bool on_server = path_exists(data_dir() + "\\content\\workshops-on-server");
     if (kind != KILN_WORLD_CLIENT && !(kind == KILN_WORLD_SERVER && on_server)) return;
-    if (!wid || !d.menu_workshop || !ws.wr_done.insert(wid).second) return;
+    if (!wid || !d.menu_workshop) return;
+    const auto prev = ws.wr_slots.find(wid);
+    if (prev != ws.wr_slots.end()) {
+        const bool want_npc = prev->second.npc || d.npc_workshop;
+        const bool want_tag = d.workshop_name_tag != 0 && d.workshop_name_tag != prev->second.name_tag;
+        NameRec item{};
+        const bool has_item = !d.station_item.empty() && resolve_item(ws, d.station_item, &item) && item.info;
+        const bool want_item = has_item && item.id != prev->second.item_id;
+        if (want_npc == prev->second.npc && !want_tag && !want_item) return;
+        wr_layout();
+        if (!WR.ok) return;
+        const uintptr_t reg = g_api->singleton(world, KilnStr{"workshop::WorkshopRegistry", 26});
+        MapView m;
+        if (!reg || !map_count(reg + kWrMap) || !wr_view(reg, &m)) return;
+        bool found = false;
+        const int64_t slot = map_slot(m, wid, &found);
+        if (slot < 0 || !found) return;
+        std::vector<uint8_t> rec(WR.size, 0);
+        if (!rd(reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(slot) * WR.size, rec.data(), WR.size)) return;
+        rec[WR.npc] = want_npc ? 1 : 0;
+        uint32_t new_tag = prev->second.name_tag;
+        uint32_t new_item = prev->second.item_id;
+        if (want_item) {
+            if (new_tag == 0 && d.workshop_name_tag == 0) {
+                uint8_t tag[16] = {}, zero[16] = {};
+                if (rd(item.info + L.i_name, tag, 16) && std::memcmp(tag, zero, 16) != 0) {
+                    const uint32_t name = fnv1a(tag, 16);
+                    std::memcpy(rec.data() + WR.name, &name, 4);
+                }
+            }
+            std::memcpy(rec.data() + WR.item, &item.id, 4);
+            std::memcpy(rec.data() + WR.item_ref, item.guid, 16);
+            new_item = item.id;
+        }
+        if (d.workshop_name_tag != 0) {
+            std::memcpy(rec.data() + WR.name, &d.workshop_name_tag, 4);
+            new_tag = d.workshop_name_tag;
+        }
+        if (wr_update(m, slot, rec.data(), WR.size)) {
+            prev->second.slot = slot;
+            prev->second.npc = want_npc;
+            prev->second.name_tag = new_tag;
+            prev->second.item_id = new_item;
+        }
+        return;
+    }
     wr_layout();
     if (!WR.ok) return;
     const uintptr_t reg = g_api->singleton(world, KilnStr{"workshop::WorkshopRegistry", 26});
     MapView m;
-    if (!reg || !map_count(reg + kWrMap)) {
-        ws.wr_done.erase(wid);  // not loaded yet: the next listing tries again
-        return;
-    }
+    if (!reg || !map_count(reg + kWrMap)) return;  // not loaded yet: the next listing tries again
     if (!wr_view(reg, &m)) {
         if (ws.logged.insert("workshop registry").second)
             LOGW("new content: the %s world's workshop registry (%p) is not as expected: workshops of mods' own get no title", wname(kind),
@@ -2364,9 +2454,10 @@ void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const 
         return;
     std::memcpy(rec + WR.guid, g, 16);
     std::memcpy(rec + WR.id, &wid, 4);
-    rec[WR.npc] = 0;
+    rec[WR.npc] = d.npc_workshop ? 1 : 0;
     rec[WR.journal] = 1;  // the journal's pages are the game's workshops
     std::string named = "its menu's workshop";
+    uint32_t item_id = 0;
     NameRec item{};
     if (!d.station_item.empty() && resolve_item(ws, d.station_item, &item) && item.info) {
         uint8_t tag[16] = {}, zero[16] = {};
@@ -2377,13 +2468,22 @@ void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const 
         }
         std::memcpy(rec + WR.item, &item.id, 4);
         std::memcpy(rec + WR.item_ref, item.guid, 16);
+        item_id = item.id;
+    }
+    if (d.workshop_name_tag != 0) {
+        std::memcpy(rec + WR.name, &d.workshop_name_tag, 4);
+        char tb[24];
+        std::snprintf(tb, sizeof tb, "tag 0x%08x", d.workshop_name_tag);
+        named = tb;
     }
     if (!wr_write(reg + kWrMap, m, s, wid, rec, WR.size)) {
         LOGW("new content: workshop 0x%08x: the %s world's workshop registry write faulted", wid, wname(kind));
         return;
     }
-    LOGI("new content: workshop 0x%08x (%s) is new in the %s world's workshop registry (%u of %llu), named after %s", wid,
-         d.station.c_str() + 9, wname(kind), m.count + 1, static_cast<unsigned long long>(m.cap), named.c_str());
+    ws.wr_slots[wid] = WorldState::WrSlot{s, d.npc_workshop, d.workshop_name_tag, item_id};
+    LOGI("new content: %sworkshop 0x%08x (%s) is new in the %s world's workshop registry (%u of %llu), named after %s",
+         d.npc_workshop ? "NPC " : "", wid, d.station.c_str() + 9, wname(kind), m.count + 1, static_cast<unsigned long long>(m.cap),
+         named.c_str());
 }
 
 std::atomic<bool> g_any_kitbash_retry{false};  // lock-free hint so retry_kitbash skips store_mutex when idle
@@ -2653,16 +2753,22 @@ bool sync_world_pass(uint32_t kind, uintptr_t world, bool* did_work, bool try_on
             auto lit = ws.listed.find(d.id);
             const bool want = !d.orphan; // registry visibility owns list layers; never mutate its compacted view here
             if (lit != ws.listed.end() && (!want || lit->second != info || ws.recipe_ws[d.id] != wid)) {
-                if (const uintptr_t arr = ws_array(ws.rreg, ws.recipe_ws[d.id])) ws_swap(arr, lit->second, 0);
+                const uint32_t at = ws.recipe_ws[d.id];
+                const rl::Sizes& sizes = list_sizes(ws);
+                std::string why;
+                if (const uintptr_t arr = ws_array(ws.rreg, at, sizes)) ws_swap(ws_list(ws.rreg, at, arr, sizes), lit->second, 0, &why);
+                if (!why.empty() && ws.logged.insert("workshop list " + std::to_string(at)).second)
+                    LOGW("new content: recipe %s stays in workshop 0x%08x's list: %s", d.name.c_str(), at, why.c_str());
                 std::lock_guard lock(g_ui_mu);
                 ws.listed.erase(lit);
                 ++unlisted;
             }
             if (want && !ws.listed.count(d.id)) {
                 std::string why;
-                uintptr_t arr = ws_array(ws.rreg, wid);
+                const rl::Sizes& sizes = list_sizes(ws);
+                uintptr_t arr = ws_array(ws.rreg, wid, sizes);
                 if (!arr && d.station.rfind("workshop:", 0) == 0) {
-                    arr = ws_create(ws.rreg, wid, &why);
+                    arr = ws_create(ws.rreg, wid, sizes, &why);
                     if (!arr) {
                         fail_once(ws, kind, d, why);
                         continue;
@@ -2679,7 +2785,7 @@ bool sync_world_pass(uint32_t kind, uintptr_t world, bool* did_work, bool try_on
                 bool added = false;
                 {
                     PhaseTimer wt(PH_WS_ADD);
-                    added = ws_add(arr, info, &why);
+                    added = ws_add(ws_list(ws.rreg, wid, arr, sizes), info, &why);
                 }
                 if (!added) {
                     fail_once(ws, kind, d, why);
@@ -2689,6 +2795,8 @@ bool sync_world_pass(uint32_t kind, uintptr_t world, bool* did_work, bool try_on
                 ws.listed[d.id] = info;
                 ws.recipe_ws[d.id] = wid;
                 ++listed;
+            } else if (want && d.station.rfind("workshop:", 0) == 0 && !ws.wr_slots.count(wid)) {
+                wr_add(ws, kind, world, wid, d);
             }
         }
     }
@@ -2818,7 +2926,7 @@ uint32_t loot_sync(WorldState& ws, uintptr_t world) {
                 fail_once(ws, KILN_WORLD_SERVER, d, "loot: " + like + " has no random-loot entry (choose \"like\": an item that drops)");
                 continue;
             }
-            auto* p = static_cast<uint8_t*>(near_alloc(src, LL.size));
+            auto* p = static_cast<uint8_t*>(near_alloc_copy(src, LL.relocs, LL.size));
             if (!p || !rd(src, p, LL.size)) continue;
             bool ok = true;
             for (uint32_t o : LL.relocs) ok = ok && rebase(p, src, o);
@@ -4159,6 +4267,20 @@ void cm_reset_placements() {
     g_menu_done = 0;
 }
 
+// Kiln's copy of a menu tree is many pieces: rows that point at rows, id lists and the game's own data, all with 32-bit
+// offsets. Each piece is placed by its anchor, all that `reach` was told of and every piece before it, so all reach each other
+// where such a place is left; the offsets are checked as they are written (cm_point, menulayout.cpp point).
+struct NearTogether {
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    void reach(uintptr_t at) { lo = std::min(lo, at), hi = std::max(hi, at); }
+    void* alloc(uintptr_t anchor, size_t n) {
+        reach(anchor);
+        void* p = near_alloc_between(anchor, lo, hi, n);
+        if (p) reach(reinterpret_cast<uintptr_t>(p)), reach(reinterpret_cast<uintptr_t>(p) + n);
+        return p;
+    }
+};
+
 // (Re)builds Kiln's tabs and subcategories from the original configuration. UI thread, UI pointer valid.
 void cm_build(uintptr_t cfg) {
     cm_layout();
@@ -4212,7 +4334,15 @@ void cm_build(uintptr_t cfg) {
         const CmPlan plan = cm_plan(wid, ocount, o.sets, max_groups, max_sets, list);
         for (const CmRefusal& r : plan.refused) cm_refusal(r.add, r.why);
         const uint32_t ng = ocount + static_cast<uint32_t>(plan.tabs.size());
-        auto* groups = static_cast<uint8_t*>(near_alloc(tree, size_t(ng) * gs));
+        NearTogether place;  // what the copies go on pointing at, then each piece (the tree's header is every piece's anchor)
+        place.reach(ogroups);
+        for (uint32_t i = 0; i < ocount; ++i) {
+            const BlobRef os = blob_at(ogroups + i * uintptr_t(gs) + N.cat_subs);
+            if (os.data) place.reach(os.data);
+            for (uint32_t k = 0; k < os.count; ++k)
+                if (const BlobRef ids = blob_at(os.data + k * uintptr_t(ss) + N.sub_recipes); ids.data) place.reach(ids.data);
+        }
+        auto* groups = static_cast<uint8_t*>(place.alloc(tree, size_t(ng) * gs));
         if (!groups) {
             LOGW("kiln.craftmenu: no memory near the menu configuration");
             continue;
@@ -4230,7 +4360,7 @@ void cm_build(uintptr_t cfg) {
                 std::memcpy(s + CL.s_label, a->label, 16);
                 std::memcpy(s + CL.s_id, a->id, 16);
             }
-            auto* ids = static_cast<uint32_t*>(near_alloc(tree, std::max<size_t>(4, a->recipes.size() * 4)));
+            auto* ids = static_cast<uint32_t*>(place.alloc(tree, std::max<size_t>(4, a->recipes.size() * 4)));
             if (!ids) return false;
             gd::note_moved_list(reinterpret_cast<uintptr_t>(ids), std::max<size_t>(4, a->recipes.size() * 4), coll);
             if (!a->recipes.empty()) std::memcpy(ids, a->recipes.data(), a->recipes.size() * 4);
@@ -4251,7 +4381,7 @@ void cm_build(uintptr_t cfg) {
             }
             const BlobRef os = blob_at(src + N.cat_subs);
             const uint32_t ns = os.count + static_cast<uint32_t>(mine.size());
-            auto* sets = static_cast<uint8_t*>(near_alloc(tree, size_t(ns) * ss));
+            auto* sets = static_cast<uint8_t*>(place.alloc(tree, size_t(ns) * ss));
             if (!sets) {
                 ok = false;
                 break;
@@ -4282,7 +4412,7 @@ void cm_build(uintptr_t cfg) {
             const std::vector<const CmAdd*>& mine = plan.sets[i];
             const uint32_t own = plan.own[j] ? 1u : 0u;
             const uint32_t ns = own + static_cast<uint32_t>(mine.size());
-            auto* sets = static_cast<uint8_t*>(near_alloc(tree, size_t(ns) * ss));
+            auto* sets = static_cast<uint8_t*>(place.alloc(tree, size_t(ns) * ss));
             if (!sets) {
                 ok = false;
                 break;
@@ -4332,6 +4462,7 @@ uintptr_t g_own_cfg = 0;
 ml::OwnState g_own;                 // the collection's original headers and trees, the pair Kiln shows, the layouts' trees
 std::string g_own_sig;              // what the copies list
 bool g_own_ok = true;
+NearTogether g_own_near;  // every piece of the trees built for this config: the lists point at kept trees of earlier builds
 
 struct OwnIo final : ml::MenuIo {
     // write_batch, set by own_build: named only there, so that the host tests compiling this file without game.cpp still link (a
@@ -4341,8 +4472,8 @@ struct OwnIo final : ml::MenuIo {
     // own_publish anchors every block at the collection (its workshops header, then its trees; in the UI configuration), and each
     // block hangs off those two headers: noted with it, so a view of the configuration reads the stations' own menus as the game does
     void* alloc(uintptr_t anchor, size_t n) override {
-        void* p = near_alloc(anchor, n);
-        gd::note_moved_list(reinterpret_cast<uintptr_t>(p), n, anchor);
+        void* p = g_own_near.alloc(anchor, n);
+        if (p) gd::note_moved_list(reinterpret_cast<uintptr_t>(p), n, anchor);
         return p;
     }
     size_t write(std::vector<Write>& writes, uintptr_t* failed) override { return batch ? batch(writes, failed) : 0; }
@@ -4357,6 +4488,7 @@ bool own_build(uintptr_t cfg, const std::map<uint32_t, OwnMenu>& menus) {
         g_own_cfg = cfg, g_own_ok = true;
         g_own_sig.clear();
         g_own.new_config();
+        g_own_near = {};
         const BlobRef wss = blob_at(coll), trs = blob_at(coll + 8);
         if (!rdv(coll, g_own.orig[0]) || !rdv(coll + 8, g_own.orig[1]) || !wss.count || trs.count < wss.count) {
             g_own_cfg = 0;
@@ -4681,7 +4813,7 @@ int32_t shown_workshop(int32_t workshop, bool say) {
     const codefront::Look look;  // gate-writes-loops (F5): the menu hook reads definitions only; Post lands what waits
     std::lock_guard lock(store_mutex());
     for (const DefPtr& d : g_defs) {
-        if (d->kind != KILN_CONTENT_RECIPES || !d->menu_workshop || d->station.rfind("workshop:", 0) != 0) continue;
+        if (d->kind != KILN_CONTENT_RECIPES || d->orphan || !d->menu_workshop || d->station.rfind("workshop:", 0) != 0) continue;
         uint8_t g[16];
         if (guid_parse(lower(d->station.substr(9)), g) && fnv1a(g, 16) == static_cast<uint32_t>(workshop)) {
             static std::set<int32_t> said;
@@ -4969,7 +5101,7 @@ uint8_t* make_copy(uint32_t id, uintptr_t source, const uint8_t* desc_tag) {
     if (!tmpl || !source) return nullptr;
     std::vector<uint8_t> t(L.item.size);
     if (!rd(tmpl, t.data(), t.size())) return nullptr;
-    auto* p = static_cast<uint8_t*>(near_alloc(source, L.item.size));
+    auto* p = static_cast<uint8_t*>(near_alloc_copy(source, L.item_relocs, L.item.size));
     if (!p || !rd(source, p, L.item.size)) return nullptr;
     for (uint32_t o : L.item_relocs)
         if (!rebase(p, source, o)) return nullptr;
@@ -7869,17 +8001,21 @@ bool nc_registry_apply_visibility(std::string* why) {
     if (visibility->recipes.empty()) return true;
     const uint32_t kind = active_kind();
     if (kind >= KILN_WORLD_KINDS || !active_world()) return *why = "recipe visibility waits for a world", false;
-    const auto& ws = g_ws[kind];
+    auto& ws = g_ws[kind];
     if (g_visibility_world != ws.world || g_visibility_session != ws.session) {
         g_visibility_slots.clear(); g_visibility_world = ws.world; g_visibility_session = ws.session;
     }
     if (!ws.rreg || !recipes_loaded(ws.rreg)) return *why = "recipe visibility waits for the world's recipe lists", false;
     std::set<uintptr_t> lists;
+    const rl::Sizes& sizes = list_sizes(ws);
     for (const auto id : visibility->recipes) {
         const auto recipe = map_get(ws.rreg + E.recipes_map, id);
         uint32_t workshop = 0;
         if (!recipe || !rdv(recipe + L.r_wid, workshop)) return *why = "a hidden recipe is not registered in this world", false;
-        if (const auto list = ws_array(ws.rreg, workshop)) lists.insert(list);
+        const auto list = ws_array(ws.rreg, workshop, sizes);
+        if (!list || !lists.insert(list).second) continue;
+        GameListIo io;  // every list checks out before the first is written
+        if (!rl::checks_out(io, ws_list(ws.rreg, workshop, list, sizes))) return *why = rl::kUnreadable, false;
     }
     if (!g_visibility_owner) {
         static constexpr char label[] = "registry:visibility";
@@ -7890,7 +8026,7 @@ bool nc_registry_apply_visibility(std::string* why) {
     uint32_t ordinal = 0;
     for (const auto list : lists) {
         uint16_t count = 0;
-        if (!store_effective(list + N.ws_count, 2, reinterpret_cast<uint8_t*>(&count)) || count > N.ws_max) return *why = "recipe visibility list is unreadable", false;
+        if (!store_effective(list + sizes.count, 2, reinterpret_cast<uint8_t*>(&count)) || count > sizes.max) return *why = "recipe visibility list is unreadable", false;
         std::vector<uint64_t> before(count);
         for (size_t i = 0; i < count; ++i)
             if (!store_effective(list + i * 8, 8, reinterpret_cast<uint8_t*>(&before[i]))) return *why = "recipe visibility list is unreadable", false;
@@ -7912,9 +8048,9 @@ bool nc_registry_apply_visibility(std::string* why) {
                            list + i * 8, 8, bytes, "registry hidden recipes")) return *why = "recipe visibility list could not be layered", false;
         }
         uint8_t bytes[2]; std::memcpy(bytes, &remaining, 2);
-        g_visibility_slots.insert(list + N.ws_count);
+        g_visibility_slots.insert(list + sizes.count);
         if (!store_put(g_visibility_owner, registry_seq(0xFFF00000u + ++ordinal), KILN_CONTENT_RECIPES, 0, -1, -1,
-                       list + N.ws_count, 2, bytes, "registry hidden recipes")) return *why = "recipe visibility count could not be layered", false;
+                       list + sizes.count, 2, bytes, "registry hidden recipes")) return *why = "recipe visibility count could not be layered", false;
     }
     return true;
 }
@@ -8210,6 +8346,22 @@ KilnResult nc_define(KilnOwner owner, uint32_t kind, const std::string& text, bo
         d->station_item = str_of(j, "stationItem");
         if (!d->station_item.empty() && d->station.rfind("workshop:", 0) != 0)
             return fail("\"stationItem\" names the item that places a workshop of a mod's own: the recipe's \"station\" is \"workshop:<guid>\"");
+        if (j.contains("npcWorkshop")) {
+            if (!j["npcWorkshop"].is_boolean()) return fail("\"npcWorkshop\" must be true or false");
+            d->npc_workshop = j["npcWorkshop"].get<bool>();
+            if (d->npc_workshop && d->station.rfind("workshop:", 0) != 0)
+                return fail("\"npcWorkshop\" marks a workshop of a mod's own: the recipe's \"station\" is \"workshop:<guid>\"");
+        }
+        if (j.contains("workshopNameTag")) {
+            const std::string tag = str_of(j, "workshopNameTag");
+            if (tag.size() < 3 || tag.size() > 10 || tag[0] != '0' || (tag[1] != 'x' && tag[1] != 'X') ||
+                tag.find_first_not_of("0123456789abcdefABCDEF", 2) != std::string::npos)
+                return fail("\"workshopNameTag\" must be a LocaTagId (\"0x...\")");
+            d->workshop_name_tag = static_cast<uint32_t>(std::strtoul(tag.c_str() + 2, nullptr, 16));
+            if (!d->workshop_name_tag) return fail("\"workshopNameTag\" must not be 0");
+            if (d->station.rfind("workshop:", 0) != 0)
+                return fail("\"workshopNameTag\" names a workshop of a mod's own: the recipe's \"station\" is \"workshop:<guid>\"");
+        }
         if (j.contains("trackCrafted")) {
             if (!j["trackCrafted"].is_boolean()) return fail("\"trackCrafted\" must be true or false");
             d->track_crafted = j["trackCrafted"].get<bool>();
@@ -9042,7 +9194,7 @@ void nc_boot() {
     N.on = E.items && E.reflection && feat("content.new") && cst("content/items.map2", &map2) && map2 == E.items_map &&
            cst("content/recipes.workshops", &N.ws_map) && cst("content/recipes.ws_stride", &N.ws_stride) &&
            cst("content/recipes.ws_count", &N.ws_count) && cst("content/recipes.ws_max", &N.ws_max) &&
-           N.ws_stride >= N.ws_count + 2 && N.ws_count >= N.ws_max * 8 && N.ws_max > 0 && N.ws_max <= 4096;
+           rl::fits({N.ws_stride, N.ws_count, N.ws_max});  // any length the u16 count can say
     if (!N.on) {
         LOGW("new content off on this build (content.new %s)", feat("content.new") ? "inconsistent" : "missing");
         g_text_reason = KILN_CAP_REASON_SYMBOL_MISSING;
