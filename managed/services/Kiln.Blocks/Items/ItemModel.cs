@@ -93,6 +93,11 @@ public sealed record OnHitBlock : IBlock
     /// <summary>A VFX where a hit lands, as an effect with only a <see cref="EffectBlock.Vfx"/> would show it.</summary>
     [ClientsModWhen(VfxRef.OwnName)]
     public VfxRef? Vfx { get; init; }
+    /// <summary>Which targets count: everything (<see cref="TriggerTargets.All"/>, the default), creatures and players only
+    /// (<see cref="TriggerTargets.Creatures"/>), or objects only (<see cref="TriggerTargets.Objects"/>). Creatures and
+    /// players are identified by the game's <c>Movement</c> component. Since 1.0.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TriggerTargets Targets { get; init; } = TriggerTargets.All;
 }
 
 /// <summary>Effects on a hit: <c>[burst]</c>, an <see cref="OnHitBlock"/> inline or from <see cref="Blocks.Define{T}"/>, or a block's name.</summary>

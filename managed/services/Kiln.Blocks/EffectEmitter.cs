@@ -650,8 +650,27 @@ internal sealed partial class EffectEmitter
     /// Hits an effect dealt are skipped, so an effect cannot trigger itself. Pass it to <see cref="BlockRuntime.AddWeapon"/>.</summary>
     public static (Guid Guid, byte[] Blob, EffectEmitter E, string Listing) WielderProgram(BlockContext ctx, string key,
         IReadOnlyList<EffectRef>? onHit, string? onHitPath, IReadOnlyList<EffectRef>? onKill, string? onKillPath, IReadOnlyList<EffectRef>? onHitTaken, string? onHitTakenPath,
-        Action<ProgramBuilder, EffectEmitter>? before = null, Action<ProgramBuilder, EffectEmitter>? after = null, Action<ProgramBuilder, EffectEmitter>? every = null)
+        Action<ProgramBuilder, EffectEmitter>? before = null, Action<ProgramBuilder, EffectEmitter>? after = null, Action<ProgramBuilder, EffectEmitter>? every = null,
+        TriggerTargets onHitTargets = TriggerTargets.All, TriggerTargets onKillTargets = TriggerTargets.All, TriggerTargets onHitTakenTargets = TriggerTargets.All)
     {
+        var hasHit = onHit is { Count: > 0 };
+        var hasKill = onKill is { Count: > 0 };
+        var hasTaken = onHitTaken is { Count: > 0 };
+        static TriggerTargets Effective(BlockContext ctx, TriggerTargets targets, bool active)
+        {
+            if (!active || targets == TriggerTargets.All) return TriggerTargets.All;
+            if (HitTargetFilter.NativesOff())
+            {
+                HitTargetFilter.Without(ctx.Block);
+                return TriggerTargets.All;
+            }
+            HitTargetFilter.Want();
+            return targets;
+        }
+        onHitTargets = Effective(ctx, onHitTargets, hasHit);
+        onKillTargets = Effective(ctx, onKillTargets, hasKill);
+        onHitTakenTargets = Effective(ctx, onHitTakenTargets, hasTaken);
+
         var b = new ProgramBuilder(key) { Streams = 1 << 1 };
         var e = new EffectEmitter(b, ctx);
         var stream = b.V("stream", ImpactType.EventStream);
@@ -678,7 +697,7 @@ internal sealed partial class EffectEmitter
         b.Mark(next);
         // a leech reads the hit's healthChange (args[21]); bound only then, so the programs of blocks without one keep their bytes
         int? health = UsesLeech(ctx, onHit, onHitPath ?? "onHit") || UsesLeech(ctx, onKill, onKillPath ?? "onKill") ? b.V("hitHealthChange", ImpactType.Sint32) : null;
-        b.Call("forEachHitEventInStream", null, null, null, null, null, null, null, onKill is { Count: > 0 } ? killed : null, null, null, null, null, category, null, null, by, null, target, null, null, null, null, health, null, i, stream);
+        b.Call("forEachHitEventInStream", null, null, null, null, null, null, null, hasKill ? killed : null, null, null, null, null, category, null, null, by, null, target, null, null, null, null, health, null, i, stream);
         b.IfTrue(hit);
         b.Yield();
         b.Goto(step);
@@ -688,26 +707,42 @@ internal sealed partial class EffectEmitter
         b.IfTrue(next);
         b.Call("isSameEntity", null, by, e.Caster);
         b.IfTrue(dealt);
-        if (onHitTaken is { Count: > 0 })
+        if (hasTaken)
         {
             b.Call("isSameEntity", null, target, e.Caster);
             b.IfFalse(next);
             b.Call("isValidEntity", null, by);
             b.IfFalse(next);
+            EmitTargetFilter(b, by, onHitTakenTargets, "hitTakenTarget", next);
             e._hitHealth = null;  // the hit was taken, not dealt: nothing to leech
-            e.OnTarget(onHitTaken, by, onHitTakenPath ?? "onHitTaken");
+            e.OnTarget(onHitTaken!, by, onHitTakenPath ?? "onHitTaken");
         }
         b.Goto(next);
         b.Mark(dealt);
         b.Call("isEnemy", null, e.Caster, target);
         b.IfFalse(next);
         e._hitHealth = health;
-        if (onHit is { Count: > 0 }) e.OnTarget(onHit, target, onHitPath ?? "onHit");
-        if (onKill is { Count: > 0 })
+        // When both onHit and onKill share the same non-All target filter, evaluate kiln.HasMovement once for both.
+        var sharedDealtFilter = hasHit && hasKill && onHitTargets != TriggerTargets.All && onHitTargets == onKillTargets;
+        if (sharedDealtFilter) EmitTargetFilter(b, target, onHitTargets, "dealtTarget", next);
+        if (hasHit)
+        {
+            ProgramBuilder.Label? afterHit = null;
+            if (!sharedDealtFilter && onHitTargets != TriggerTargets.All)
+            {
+                if (hasKill) afterHit = b.NewLabel();
+                EmitTargetFilter(b, target, onHitTargets, "hitTarget", afterHit ?? next);
+            }
+            e.OnTarget(onHit!, target, onHitPath ?? "onHit");
+            if (afterHit is { } killLabel) b.Mark(killLabel);
+        }
+        if (hasKill)
         {
             b.Load(killed);
             b.IfFalse(next);
-            e.OnTarget(onKill, target, onKillPath ?? "onKill");
+            if (!sharedDealtFilter && onKillTargets != TriggerTargets.All)
+                EmitTargetFilter(b, target, onKillTargets, "killTarget", next);
+            e.OnTarget(onKill!, target, onKillPath ?? "onKill");
         }
         e._hitHealth = null;
         b.Goto(next);
@@ -718,6 +753,14 @@ internal sealed partial class EffectEmitter
         b.Halt();
         var (guid, blob) = ctx.Build(b);
         return (guid, blob, e, b.Listing.ToString());
+    }
+
+    private static void EmitTargetFilter(ProgramBuilder b, int entityVar, TriggerTargets targets, string site, ProgramBuilder.Label skip)
+    {
+        if (targets == TriggerTargets.All) return;
+        b.CallNative(HitTargetFilter.NativeName, HitTargetFilter.NativeHash, site, [entityVar]);
+        if (targets == TriggerTargets.Creatures) b.IfFalse(skip);
+        else b.IfTrue(skip);
     }
 
     /// <summary>Whether any of the effects, or what they run after or around them, leeches (<see cref="EffectBlock.Leech"/>).</summary>

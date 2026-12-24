@@ -314,12 +314,14 @@ internal static partial class Compiler
         var key = p.Was ?? name;
         var mod = ctx.Mod.Id;
         var game = $"{mod}.{name}";
-        var onHit = ctx.Hits(p.OnHit, "onHit");
-        var onKill = ctx.Hits(p.OnKill, "onKill");
-        var onHitTaken = ctx.Hits(p.OnHitTaken, "onHitTaken");
+        var onHit = ctx.HitsSpec(p.OnHit, "onHit");
+        var onKill = ctx.HitsSpec(p.OnKill, "onKill");
+        var onHitTaken = ctx.HitsSpec(p.OnHitTaken, "onHitTaken");
         if (p.Modifies.Count == 0 && onHit.Count == 0 && onKill.Count == 0 && onHitTaken.Count == 0)
             throw new BlockError(ctx.Block, "", "a perk that does nothing: give it modifies, onHit, onKill or onHitTaken");
-        var (program, blob, _, listing) = EffectEmitter.FollowerProgram(ctx, $"{key}.perk", p.Modifies, 1, null, "", null, "", onHit, onKill, onHitTaken);
+        var (program, blob, _, listing) = EffectEmitter.FollowerProgram(ctx, $"{key}.perk", p.Modifies, 1, null, "", null, "",
+            onHit.Effects, onKill.Effects, onHitTaken.Effects,
+            onHitTargets: onHit.Targets, onKillTargets: onKill.Targets, onHitTakenTargets: onHitTaken.Targets);
         low.Program(program, $"{key}.perk", blob, listing);
         if (ResistOverflow.Adds(p.Modifies)) low.AfterCommit(ResistOverflow.Need);  // resistances add up with a status's and a talent's
         var guid = BlockIds.Derive(mod, "perk", key);
@@ -518,8 +520,12 @@ internal static partial class Compiler
     /// names its program by a GUID from the talent alone: a dedicated server reads the node it kept from its last start before mods load, and has to find the program there.</summary>
     private static Guid TalentProgram(BlockContext ctx, Lowered low, string key, TalentBlock t, string path, bool gameTree = false)
     {
+        var onHit = ctx.HitsSpec(t.OnHit, $"{path}onHit");
+        var onKill = ctx.HitsSpec(t.OnKill, $"{path}onKill");
+        var onHitTaken = ctx.HitsSpec(t.OnHitTaken, $"{path}onHitTaken");
         var (program, blob, _, listing) = EffectEmitter.FollowerProgram(ctx, $"{key}.talent", t.Modifies, t.MaxLevel, t.Keeps, $"{path}keeps", t.OnStart, $"{path}onStart",
-            ctx.Hits(t.OnHit, $"{path}onHit"), ctx.Hits(t.OnKill, $"{path}onKill"), ctx.Hits(t.OnHitTaken, $"{path}onHitTaken"), stable: gameTree);
+            onHit.Effects, onKill.Effects, onHitTaken.Effects, stable: gameTree,
+            onHitTargets: onHit.Targets, onKillTargets: onKill.Targets, onHitTakenTargets: onHitTaken.Targets);
         low.Program(program, $"{key}.talent", blob, listing);
         if (ResistOverflow.Adds(t.Modifies)) low.AfterCommit(ResistOverflow.Need);  // per level: a few levels of a resistance pass 100% alone
         return program;

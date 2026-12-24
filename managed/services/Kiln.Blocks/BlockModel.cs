@@ -595,6 +595,11 @@ public sealed record HitsDealtBlock
     /// statuses and abilities, these included): <c>HitDealtOptions.CountKilnHits</c>. Then the trigger's own damage counts as a hit dealt, so bound it with
     /// <see cref="Hits"/> or <see cref="Consume"/>. JSON <c>"countKilnHits": true</c>.</summary>
     public bool CountKilnHits { get; init; }
+    /// <summary>Which targets count: everything (<see cref="TriggerTargets.All"/>, the default), creatures and players only
+    /// (<see cref="TriggerTargets.Creatures"/>), or objects only (<see cref="TriggerTargets.Objects"/>). Checked via the
+    /// game's <c>Movement</c> component. JSON <c>"targets": "creatures"</c>. Since 1.0.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TriggerTargets Targets { get; init; } = TriggerTargets.All;
 }
 
 /// <summary>Whether a status is a buff or a debuff.</summary>

@@ -639,6 +639,14 @@ void kiln_owned_test() {  // owner 12: owner_retire_test revoked 9 and 11
     assert(refusal == KILN_NATIVE_REFUSED_TAKEN && hash == 0x5abbb6ecu && !g_slot_of.count(hash));
     assert(t_native_register_sync(0, KilnStr{"kiln.MaxHealthShare", 19}, 5, fn, nullptr, &hash, &refusal) == KILN_OK && hash == 0x5abbb6ecu);
     assert(g_slots[g_slot_of.at(hash)].owner == 0 && t_native_unregister(hash) == KILN_ERR_INVALID_ARGUMENT);
+    // since 1.0: kiln.HasMovement (Kiln.Blocks' hit/kill trigger target filter) is Kiln's too
+    constexpr uint32_t has_movement = fnv1a("kiln.HasMovement");
+    static_assert(kiln_owned_hash(has_movement));
+    refusal = 0;
+    assert(t_native_register_sync(12, KilnStr{"kiln.HasMovement", 16}, 1, fn, nullptr, &hash, &refusal) == KILN_ERR_INVALID_ARGUMENT);
+    assert(refusal == KILN_NATIVE_REFUSED_TAKEN && hash == has_movement && !g_slot_of.count(hash));
+    assert(t_native_register_sync(0, KilnStr{"kiln.HasMovement", 16}, 1, fn, nullptr, &hash, &refusal) == KILN_OK && hash == has_movement);
+    assert(g_slots[g_slot_of.at(hash)].owner == 0 && t_native_unregister(hash) == KILN_ERR_INVALID_ARGUMENT);
 }
 int main() {
 #ifdef ROUTE_BENCH

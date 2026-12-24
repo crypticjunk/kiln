@@ -1055,7 +1055,8 @@ internal sealed partial class EffectEmitter
     /// float config <see cref="CfgLevel"/>, which the game scales for its own nodes. The game writes a new level into the running instance, as for its own levelled nodes, so the stats follow it
     /// each step.</summary>
     public static (Guid Guid, byte[] Blob, EffectEmitter E, string Listing) FollowerProgram(BlockContext ctx, string key, IDictionary<Stat, double> modifies, int maxLevel, StatusRef? keeps, string keepsPath,
-        IReadOnlyList<EffectRef>? onStart, string onStartPath, IReadOnlyList<EffectRef> onHit, IReadOnlyList<EffectRef> onKill, IReadOnlyList<EffectRef> onHitTaken, bool stable = false)
+        IReadOnlyList<EffectRef>? onStart, string onStartPath, IReadOnlyList<EffectRef> onHit, IReadOnlyList<EffectRef> onKill, IReadOnlyList<EffectRef> onHitTaken, bool stable = false,
+        TriggerTargets onHitTargets = TriggerTargets.All, TriggerTargets onKillTargets = TriggerTargets.All, TriggerTargets onHitTakenTargets = TriggerTargets.All)
     {
         List<StatVar>? stats = null;
         int? status = null, level = null, applied = null;
@@ -1106,7 +1107,8 @@ internal sealed partial class EffectEmitter
                 ApplyStats(b, e, stats!, revert: false);
                 b.Set(a, l);
                 b.Mark(same);
-            });
+            },
+            onHitTargets: onHitTargets, onKillTargets: onKillTargets, onHitTakenTargets: onHitTakenTargets);
     }
 
     private sealed record StatVar(Stat Stat, double Value, string Site, int Attr, int Op, int Storage, int Sign, int Amount);

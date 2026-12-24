@@ -979,7 +979,8 @@
             "hits": { "type": "integer", "minimum": 1, "description": "How many hits each application gives. None: every hit while it lasts (with consume, the first)." },
             "attacks": { "type": "string", "pattern": "^(none|melee|ranged|magic|tool|other|area|skillShot)(, *(melee|ranged|magic|tool|other|area|skillShot))*$", "description": "Only hits of these kinds count: \"melee\", \"melee, magic\". None: every kind." },
             "consume": { "type": "boolean", "description": "The status ends with its last hit." },
-            "countKilnHits": { "type": "boolean", "description": "Kiln's own hits count too: Combat.Damage hits and building-block effects' hits, these included (then bound it with hits or consume). Default false: only the game's hits." }
+            "countKilnHits": { "type": "boolean", "description": "Kiln's own hits count too: Combat.Damage hits and building-block effects' hits, these included (then bound it with hits or consume). Default false: only the game's hits." },
+            "targets": { "enum": ["all", "creatures", "objects"], "description": "Which targets count: all (default: creatures, players and objects), creatures (creatures and players only, via Movement), or objects (objects without Movement). Since 1.0." }
           }
         },
         "tags": { "type": "array", "items": { "$ref": "#/$defs/buffTag" }, "description": "What kind of status it is (since 0.2.0-dev.32.37): what cleanses and Abilities.RemoveBuffsTagged take off." },
@@ -1354,7 +1355,8 @@
       "description": "What an item does to what its wearer hits.",
       "properties": {
         "effects": { "$ref": "#/$defs/effects" },
-        "vfx": { "$ref": "#/$defs/vfx", "description": "A VFX where each hit lands." }
+        "vfx": { "$ref": "#/$defs/vfx", "description": "A VFX where each hit lands." },
+        "targets": { "enum": ["all", "creatures", "objects"], "description": "Which targets count: all (default: creatures, players and objects), creatures (creatures and players only, via Movement), or objects (objects without Movement). Since 1.0." }
       },
       "additionalProperties": false
     },

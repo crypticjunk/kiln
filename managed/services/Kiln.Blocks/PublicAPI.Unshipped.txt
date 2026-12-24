@@ -9,6 +9,8 @@ Kiln.GoToTask.Place.get -> string!
 Kiln.GoToTask.Place.init -> void
 Kiln.GoToTask.Radius.get -> double
 Kiln.GoToTask.Radius.init -> void
+Kiln.HitsDealtBlock.Targets.get -> Kiln.TriggerTargets
+Kiln.HitsDealtBlock.Targets.init -> void
 Kiln.JobTask
 Kiln.JobTask.DisplayName.get -> string!
 Kiln.JobTask.Equals(Kiln.JobTask? other) -> bool
@@ -28,6 +30,8 @@ Kiln.KeyBindingBlock.ContextLabel.init -> void
 Kiln.MaterialBlock.ShaderConstants.get -> System.Collections.Generic.IReadOnlyList<float>?
 Kiln.MaterialBlock.ShaderConstants.init -> void
 Kiln.MaterialKind.Transparent = 7 -> Kiln.MaterialKind
+Kiln.OnHitBlock.Targets.get -> Kiln.TriggerTargets
+Kiln.OnHitBlock.Targets.init -> void
 Kiln.RoutineJob
 Kiln.RoutineJob.<Clone>$() -> Kiln.RoutineJob!
 Kiln.RoutineJob.DisplayName.get -> string!
