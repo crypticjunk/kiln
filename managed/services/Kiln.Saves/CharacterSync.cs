@@ -91,7 +91,11 @@ internal static class CharacterSync
     /// <summary>How long a restore waits before its cause is said.</summary>
     internal static readonly TimeSpan StorageWaitReport = TimeSpan.FromSeconds(30);
 
-    /// <summary>The monotonic clock of the time limits here (the offer window, <see cref="LeavingTime"/>,
+    /// <summary>How often a hello is sent again while the client's offer is awaited. Longer than the 2 s after which
+    /// kiln.net drops a queued message, so one waits at a time.</summary>
+    internal static readonly TimeSpan HelloRepeat = TimeSpan.FromSeconds(3);
+
+    /// <summary>The monotonic clock of the time limits here (the offer window, <see cref="HelloRepeat"/>, <see cref="LeavingTime"/>,
     /// <see cref="StorageWaitReport"/>): a count of steps is not one, a server runs more than a hosted game's 25 a second.
     /// Tests set their own, so no test waits.</summary>
     internal static Func<TimeSpan> Clock { get; set; } = InstanceStore.SystemClock;
@@ -111,6 +115,7 @@ internal static class CharacterSync
         public PartRule? ImportRule;
         public bool ProgressAllowed = true, StorageTrusted = true, StorageJoined;
         public readonly StorageOfferWindow StorageWindow = new(Clock());
+        public TimeSpan? HelloAgain;  // when a hello that went out is sent again; null: it asks for no answer
         public string? StorageOffer;
         public TimeSpan? StorageWaitSince;
         public HashSet<string>? StorageWaitSaid;
@@ -261,11 +266,14 @@ internal static class CharacterSync
         SavesRuntime.Log(LogLevel.Info, $"characters: {s}: its sidecar (revision {file.Revision}): {r.Reason}");
     }
 
-    /// <summary>Says hello to a ready Kiln peer, once: without it the client offers nothing. A hello that did not go out
-    /// is tried again at the next check while the offer window is open.</summary>
+    /// <summary>Says hello to a ready Kiln peer: without it the client offers nothing. While the offer window is open, a
+    /// hello that did not go out is tried again at the next check, and one that asks for the offer is sent again every
+    /// <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and still drop it. Once the
+    /// window is decided nothing is repeated; a peer that is ready only then gets one try.</summary>
     private static void Greet(Session s, NetPeer peer)
     {
-        if (s.HelloSent || (s.HelloTried && s.StorageWindow.Decided)) return;
+        if (s.HelloTried && (s.Offered || s.StorageWindow.Decided)) return;
+        if (s.HelloSent && (s.HelloAgain is not { } again || Clock() < again)) return;
         s.Peer = peer;
         SendHello(s);
     }
@@ -279,6 +287,7 @@ internal static class CharacterSync
         {
             ImportMods = s.ServerOwned && imports ? ServerModData.OfferMods(s.ImportRule) : null,
         });
+        s.HelloAgain = imports ? Clock() + HelloRepeat : null;
     }
 
     private static void Close(Session s)

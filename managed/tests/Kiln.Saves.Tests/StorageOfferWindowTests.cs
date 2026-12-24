@@ -21,10 +21,23 @@ public sealed class StorageOfferWindowTests
     public void Timeout_decides_server_only_and_late_offer_cannot_swap_live_storage()
     {
         var window = new StorageOfferWindow(Joined);
+        for (var second = 1; second <= 14; second++) Assert.False(window.Poll(Joined + TimeSpan.FromSeconds(second), false));
         Assert.False(window.Poll(Joined + TimeSpan.FromSeconds(14.9), false));
         Assert.True(window.Poll(Joined + TimeSpan.FromSeconds(15), false));
         Assert.True(window.TimedOut);
         Assert.False(window.Offer());
+    }
+
+    // A server that stood still for a minute has not read the offer yet: that check counts two seconds, not sixty.
+    [Fact]
+    public void A_frozen_server_does_not_eat_the_window()
+    {
+        var window = new StorageOfferWindow(Joined);
+        var thawed = Joined + TimeSpan.FromSeconds(60);
+        Assert.False(window.Poll(thawed, false));
+        for (var second = 1; second <= 12; second++) Assert.False(window.Poll(thawed + TimeSpan.FromSeconds(second), false));
+        Assert.True(window.Poll(thawed + TimeSpan.FromSeconds(13), false));
+        Assert.True(window.TimedOut);
     }
 
     // kiln#436: the window was a count of steps at 25 a second, so a server that steps 60 times closed it after 6.25 s.
@@ -54,8 +67,7 @@ public sealed class StorageOfferWindowTests
     {
         var joined = TimeSpan.FromMilliseconds(startMilliseconds);
         var window = new StorageOfferWindow(joined);
-        Assert.False(window.Poll(joined, false));
-        Assert.False(window.Poll(joined + TimeSpan.FromSeconds(14.9), false));
+        for (var second = 0; second <= 14; second++) Assert.False(window.Poll(joined + TimeSpan.FromSeconds(second), false));
         Assert.True(window.Poll(joined + TimeSpan.FromSeconds(15), false));
     }
 
