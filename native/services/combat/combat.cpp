@@ -273,6 +273,8 @@ struct Held {
     uint32_t program_id = 0;
     bool has_damage_parts = false;
     float damage_parts[KILN_DAMAGE_TYPES] = {};
+    CountedEntities counted;  // the entities the game will count as hit by it (since 0.2.0-dev.33.31)
+    bool outdone = false;     // a stronger hit of the same blow is put back with it: the game applies that one only
 };
 struct Request {
     uint64_t id;
@@ -296,6 +298,8 @@ struct ReqState {
 std::mutex g_mu;  // everything below
 std::vector<Held> g_held_new;  // taken from the pending list during this step's conclusion
 std::vector<Held> g_release;   // decided in Pre; put back in the next conclusion
+PendingImpacts g_waiting;      // what those two count for: the "already hit?" answer (since 0.2.0-dev.33.31)
+std::atomic<bool> g_any_waiting{false};  // read without g_mu: no held hit, no lock
 std::vector<Request> g_requests;
 std::unordered_map<uint64_t, ReqState> g_req_state;
 std::unordered_map<uint32_t, uint64_t> g_req_by_impact;
@@ -401,10 +405,14 @@ bool add_health_noted(uint32_t entity, uint8_t* comp, int32_t delta) {
 }
 bool is_player_id(uint32_t e) { return e >= 1 && e <= 1023; }
 
+bool god_listed(uint32_t e) {  // g_mu held
+    return g_god.count(e) != 0 && (g_god_off_count.load(std::memory_order_relaxed) == 0 || !g_god_off.count(e));
+}
+
 bool god_has(uint32_t e) {
     if (g_god_count.load(std::memory_order_relaxed) == 0) return false;
     std::lock_guard lock(g_mu);
-    return g_god.count(e) != 0 && (g_god_off_count.load(std::memory_order_relaxed) == 0 || !g_god_off.count(e));
+    return god_listed(e);
 }
 
 // A villager with a combat body: the game's villager component and Health (no vanilla villager has Health). Any thread
@@ -467,12 +475,64 @@ bool inject(void* sys, const HitBuf& r) {
     return copy_bytes(slot, r.b, static_cast<size_t>(H.size));
 }
 
+// Whether a hit on this part of a creature goes on to its parent, and which that is, as the conclusion reads them. Both are
+// asked in the conclusion's thread, only for a hit whose root target is another entity. Without the build's layout a hit
+// counts for its target and its root target.
+constexpr uint32_t kCombatFlagsHash = fnv1a("keen::ecs::CombatFlags"), kImpactHierarchyHash = fnv1a("keen::ecs::ImpactHierarchy");
+PartLayout PL;  // reflected_hit.h, read at on_ready
+bool passes_hits_on(uint32_t e) {
+    if (!PL.ok) return true;
+    uint64_t size = 0;
+    uint8_t v = 0;
+    const auto* c = static_cast<const uint8_t*>(component(world(), kCombatFlagsHash, e, &size));
+    return c && size > static_cast<uint64_t>(PL.passes) && read_u8(c + PL.passes, &v) && v;
+}
+uint32_t parent_of(uint32_t e) {
+    if (!PL.ok) return 0;
+    uint64_t size = 0;
+    uint32_t v = 0;
+    const auto* c = static_cast<const uint8_t*>(component(world(), kImpactHierarchyHash, e, &size));
+    return c && size >= static_cast<uint64_t>(PL.parent) + sizeof v && read_u32(c + PL.parent, &v) ? v : 0;
+}
+
+// What a held hit counts for (g_mu held): fn(entity) for each entity the game will record as hit by it, once it is applied.
+// Not one in god mode: damage is dropped there and the game records nothing; what it landed on in god mode passes nothing on
+// either (on_apply_hit_before).
+template <class Fn>
+void each_counted(const Held& h, Fn&& fn) {
+    if (h.outdone) return;
+    const bool damage = get<int32_t>(h.rec.b, H.health_change) < 0;
+    for (uint32_t i = 0; i < h.counted.count; ++i) {
+        const bool dropped = damage && god_listed(h.counted.id[i]);
+        if (dropped && i == 0) return;
+        if (!dropped) fn(h.counted.id[i]);
+    }
+}
 // The repeatable hits this kiln.combat holds or puts back in this conclusion (g_mu held): their impacts count as having hit.
-PendingImpacts pending_impacts() {
+PendingImpacts pending_impacts(bool repeatable_only = true) {
     PendingImpacts p;
-    for (const auto& h : g_held_new) p.add(h.rec.b, H, HitOffsets::ignore_consecutive);
-    for (const auto& h : g_release) p.add(h.rec.b, H, HitOffsets::ignore_consecutive);
+    for (const auto* list : {&g_held_new, &g_release})
+        for (const Held& h : *list)
+            if (!repeatable_only || h.rec.b[HitOffsets::ignore_consecutive])
+                each_counted(h, [&](uint32_t e) { p.add(get<uint32_t>(h.rec.b, H.impact), e); });
     return p;
+}
+void note_waiting() {  // g_mu held; whenever the two lists changed for the programs of the next step
+    g_waiting = pending_impacts(false);
+    g_any_waiting.store(!g_waiting.empty(), std::memory_order_release);
+}
+// Pre has decided (g_mu held). Of the hits of one blow (hit_group) the conclusion applies the strongest, the first at a tie.
+void settle_release() {
+    std::unordered_map<uint64_t, Held*> applied;
+    for (Held& h : g_release) {
+        auto [it, first] = applied.try_emplace(hit_group(h.rec.b, H), &h);
+        if (first) continue;
+        const auto strength = [](const Held& x) { return std::abs(static_cast<int64_t>(get<int32_t>(x.rec.b, H.health_change))); };
+        const bool stronger = strength(h) > strength(*it->second);
+        (stronger ? *it->second : h).outdone = true;
+        if (stronger) it->second = &h;
+    }
+    note_waiting();
 }
 
 void before_conclusion(void* sys, const kc::damage::Landings& parts) {
@@ -523,6 +583,7 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
                                 std::memcpy(h.damage_parts, p.final_value, sizeof h.damage_parts);
                                 break;
                             }
+                        h.counted = counted_entities(h.rec.b, H, passes_hits_on, parent_of);
                         held_groups.insert(key);
                         g_held_new.push_back(h);
                         c_held.fetch_add(1, std::memory_order_relaxed);
@@ -609,6 +670,7 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
         }
     }
     g_requests.swap(later);
+    note_waiting();
 }
 
 void after_conclusion() {
@@ -687,6 +749,20 @@ void on_conclusion_after(gf::combat::hitConclusion::AfterEvent&) {
     void* sys = d < 8 ? t_conclusion_sys[d] : nullptr;
     if (d < 8) t_conclusion_sys[d] = nullptr;
     if (sys) after_conclusion();
+}
+
+// A held hit and the game's "already hit?" (since 0.2.0-dev.33.31). An attack that hits each target once asks, in each
+// step it touches the target, whether its impact already hit it (filterConsecutiveHits, isConsecutiveHit;
+// docs/re/combat.md "A held hit and the programs' own filter"). The game records a hit when it applies it, and a hit held
+// for its handlers is applied a step late: without this answer the attack makes the same hit again in that step, and
+// both land. A canceled hit is in neither list, so it is offered again as before. The answer is the one the game would give
+// had it applied the hit in its own step: yes for the entities each_counted names, and only until the hit is put back.
+void on_already_hit_after(gf::combat::alreadyHit::AfterEvent& ev) {
+    if (!g_any_waiting.load(std::memory_order_acquire)) return;  // nothing held (no mod listens): no lock
+    // Inside the conclusion the game and kiln.combat (g_mu held) ask about the very records being put back: unchanged.
+    if (t_conclusion_depth || ev.unwinding() || ev.result() || ev.impactSystem != g_system.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(g_mu);
+    if (g_waiting.contains(ev.impactId, ev.target)) ev.set_result(true);
 }
 
 // kiln.creature_control's retired-root deny (19d §4.4, §5.2): a hit whose root is a quarantined or retired controlled
@@ -1210,6 +1286,7 @@ void reset_world(const char* why) {
                 s.st.state = KILN_HIT_DROPPED, s.step_done = step;
         g_held_new.clear();
         g_release.clear();
+        note_waiting();
         g_requests.clear();
         g_injected.clear();
         g_damaged.clear();
@@ -1968,6 +2045,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         }
         g_release.push_back(held[i]);
     }
+    settle_release();
     uint32_t old;
     bool hold, hold_changed;
     {
@@ -3774,6 +3852,11 @@ bool install_hooks() {
     c_after.detach();
     a_before.detach();
     a_after.detach();
+    auto hit_after = gf::combat::alreadyHit::after<&on_already_hit_after>(g_owner, 0, 0, "combat/AlreadyHit");
+    if (hit_after)
+        hit_after.detach();
+    else
+        LOGE("hooking alreadyHit failed (%d): with a hit handler, one blow of an attack that hits once can land twice", hit_after.status());
     return true;
 }
 
@@ -3815,6 +3898,9 @@ void resolve_reflected() {
         DL = check_damage_layout(T, E.transform_ok, H.size, &why);
         if (!DL.ok) LOGW("damage requests: off (%s)", why.c_str());
     }
+    why.clear();
+    PL = check_part_layout(T, &why);
+    if (!PL.ok) LOGW("hits on parts of a creature: %s: while a mod's handler has a hit on a part, the whole creature counts as hit by it", why.c_str());
     // a joined client's replicated health (the creatureState binder's replica reads): the build's NetworkHealth
     why.clear();
     const bool net_health = check_view(T, "keen::ecs::NetworkHealth", sizeof(cstate::NetworkHealth),
