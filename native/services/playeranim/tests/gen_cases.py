@@ -921,6 +921,10 @@ def game(out, graph_path, game_dir):
             ("groups 1 and 2, two mods, the other order", [mod_input({n: both[n] for n in names[1::2]}, "pa-right"), mod_input({n: both[n] for n in names[::2]}, "pa-left")]),
             ("thirty beside a hammer state", [mod_input({f"h{i:02d}": {"clip": hn.clip["animation"], "like": hammer} for i in range(30)}, "pa-thirty")]),
             ("refusals", [mod_input(bad, "pa-bad")])]
+    main = [(name, nb) for name, _, m, nb in nbs if m["debugName"] == "SM_Main" and not nb.error]
+    for n in (480, 2000):  # rule 8's second level on the game's own SM_Main
+        many = {f"m{i:04d}": {"clip": main[i % len(main)][1].clip["animation"], "like": main[i % len(main)][0]} for i in range(n)}
+        scen.append((f"{n} states in SM_Main", [mod_input(many, "pa-many")]))
     for _, mods in scen:  # every GUID the merges ask about, so both sides see the same facts
         PG.merge(raw, types, [parse(m) for m in mods], lambda gd: seen[gd] if gd in seen else facts(gd))
     cases = []
