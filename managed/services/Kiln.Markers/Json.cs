@@ -96,9 +96,12 @@ public sealed partial record MarkerSpec
         float? scale = null;
         if (json.TryGetProperty("scale", out var sc) && sc.ValueKind != JsonValueKind.Null)
         {
-            var v = Single(sc, "scale");
-            if (!(v > 0)) throw Bad("scale", "must be greater than 0");
-            scale = v;
+            if (sc.ValueKind != JsonValueKind.Number) throw Bad("scale", "must be a number");
+            var d = sc.TryGetDouble(out var parsed)
+                ? parsed
+                : (sc.GetRawText().StartsWith('-') ? double.NegativeInfinity : double.PositiveInfinity);
+            var cur = ModContext.CurrentMod;
+            scale = (float)MarkerScale.NormalizeDouble(d, "MarkerSpec.FromJson", cur?.Owner ?? 0, cur?.Info.Id);
         }
         return new MarkerSpec(id, position, text, icon, surfaces, follow, height, maxDistance, priority, rgba, label)
         { TextStyle = style, ShowIcon = showIcon, Scale = scale };

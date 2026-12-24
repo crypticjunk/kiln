@@ -31,16 +31,62 @@ inline constexpr uint32_t scale_alpha(uint32_t base_rgba, uint8_t alpha) {
     return (base_rgba & 0xffffff00u) | (((base_rgba & 0xffu) * static_cast<uint32_t>(alpha) + 127u) / 255u);
 }
 
+inline constexpr double kMinMarkerScaleD = 0.1;
+inline constexpr double kMaxMarkerScaleD = 8.0;
+inline constexpr float kMinMarkerScale = 0.1f;
+inline constexpr float kMaxMarkerScale = 8.0f;
+inline constexpr float kMinEffectiveScale = 0.1f;
+inline constexpr float kMaxEffectiveScale = 16.0f;
+
+// Normalizes a user-supplied scale to a sane positive finite value in [kMinMarkerScale, kMaxMarkerScale].
+// 0, negative, NaN or -Inf fall back to 1.0; tiny positive values clamp to kMinMarkerScale; huge or +Inf clamp to
+// kMaxMarkerScale. Sets *adjusted when the input was altered.
+inline float normalize_scale_f(float v, bool* adjusted = nullptr) {
+    if (std::isnan(v) || v <= 0.0f) {
+        if (adjusted) *adjusted = true;
+        return 1.0f;
+    }
+    if (v > kMaxMarkerScale) {
+        if (adjusted) *adjusted = true;
+        return kMaxMarkerScale;
+    }
+    if (v < kMinMarkerScale) {
+        if (adjusted) *adjusted = true;
+        return kMinMarkerScale;
+    }
+    if (adjusted) *adjusted = false;
+    return v + 0.0f;
+}
+
+inline double normalize_scale_d(double v, bool* adjusted = nullptr) {
+    if (std::isnan(v) || v <= 0.0) {
+        if (adjusted) *adjusted = true;
+        return 1.0;
+    }
+    if (v > kMaxMarkerScaleD) {
+        if (adjusted) *adjusted = true;
+        return kMaxMarkerScaleD;
+    }
+    if (v < kMinMarkerScaleD) {
+        if (adjusted) *adjusted = true;
+        return kMinMarkerScaleD;
+    }
+    if (adjusted) *adjusted = false;
+    return v + 0.0;
+}
+
 struct Strip {
     float cx = 0, y = 0, width = 0, scale = 1;
 };
 
 inline Strip strip_of(float frame_width, float base_scale, float scale_mul) {
     Strip s;
-    const float base = base_scale > 0 && std::isfinite(base_scale) ? base_scale : 1.0f;
-    const float mul = scale_mul > 0 && std::isfinite(scale_mul) ? scale_mul : 1.0f;
+    const float base = base_scale > 0 && std::isfinite(base_scale)
+                           ? std::clamp(base_scale, kMinEffectiveScale, kMaxEffectiveScale)
+                           : 1.0f;
+    const float mul = normalize_scale_f(scale_mul);
     const float eff = base * mul;
-    s.scale = eff > 0 && std::isfinite(eff) ? eff : base;
+    s.scale = eff > 0 && std::isfinite(eff) ? std::clamp(eff, kMinEffectiveScale, kMaxEffectiveScale) : base;
     s.cx = frame_width / 2;
     // Keep the strip anchored under the game's compass bar (54 * base) across mod scale changes,
     // nudging down only if a very large scale would clip the diamond off the top edge.
@@ -100,9 +146,9 @@ inline void draw_compass_entry(const KilnRenderApi& render, const Strip& st, flo
                                std::string_view text, double distance, float marker_scale = 1.0f) {
     const uint8_t alpha = static_cast<uint8_t>(rgba & 0xffu);
     if (alpha == 0) return;
-    const float ms = marker_scale > 0 && std::isfinite(marker_scale) ? marker_scale : 1.0f;
+    const float ms = normalize_scale_f(marker_scale);
     const float es = st.scale * ms;
-    const float s = es > 0 && std::isfinite(es) ? es : st.scale;
+    const float s = es > 0 && std::isfinite(es) ? std::clamp(es, kMinEffectiveScale, kMaxEffectiveScale) : st.scale;
     draw_compass_diamond(render, x, st.y, 8 * s, rgba);
     if (!render.text) return;
     char line[192];

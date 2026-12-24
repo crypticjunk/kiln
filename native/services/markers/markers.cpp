@@ -25,7 +25,9 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "game_functions/common.g.h"
@@ -293,6 +295,12 @@ void KILN_CALL on_server_post(const KilnTickInfo*, void*) {
 }
 
 // ---- kiln.markers v1 ----------------------------------------------------------------------------------------------------
+
+void warn_scale_once(KilnOwner owner, uint32_t kind, const char* what, double given, double applied) {
+    if (!kmk::compass_control().note_scale_warn(owner, kind)) return;
+    logf(KILN_LOG_WARN, "markers: %s %.6g is outside the supported range [%.2f, %.2f]; using %.2f (further warnings for this owner suppressed)",
+         what, given, static_cast<double>(kmk::kMinMarkerScale), static_cast<double>(kmk::kMaxMarkerScale), applied);
+}
 
 KilnResult KILN_CALL t_bind_owner(KilnOwner owner, KilnStr ns) { return g_store.bind(owner, ns); }
 KilnResult KILN_CALL t_release_owner(KilnOwner owner) {
@@ -636,10 +644,20 @@ KilnResult KILN_CALL t_unsubscribe(KilnHandle handle) { return g_subs.unsubscrib
 
 KilnResult KILN_CALL t_set_local_ex(KilnOwner owner, const KilnMarkerSpecEx* spec, KilnMarkerResult* r) {
     if (!spec || spec->base.size < sizeof *spec) return KILN_ERR_INVALID_ARGUMENT;
+    if (spec->appearance & KILN_MARKER_APPEAR_SCALE) {
+        bool adjusted = false;
+        const float applied = kmk::normalize_scale_f(spec->scale, &adjusted);
+        if (adjusted) warn_scale_once(owner, 1, "marker scale", spec->scale, applied);
+    }
     return t_set_local(owner, &spec->base, r);
 }
 KilnResult KILN_CALL t_send_ex(KilnOwner owner, KilnEntity to, const KilnMarkerSpecEx* spec, KilnMarkerResult* r) {
     if (!spec || spec->base.size < sizeof *spec || spec->image) return KILN_ERR_INVALID_ARGUMENT;
+    if (spec->appearance & KILN_MARKER_APPEAR_SCALE) {
+        bool adjusted = false;
+        const float applied = kmk::normalize_scale_f(spec->scale, &adjusted);
+        if (adjusted) warn_scale_once(owner, 2, "sent marker scale", spec->scale, applied);
+    }
     return t_send(owner, to, &spec->base, r);
 }
 
@@ -730,17 +748,20 @@ KilnResult KILN_CALL t_list_sent(KilnOwner owner, KilnEntity recipient, KilnMark
 // ---- since 1.0 (kiln#427): compass strip scale and limit ----
 
 KilnResult KILN_CALL t_set_compass_scale(KilnOwner owner, double scale) {
-    if (!owner || !std::isfinite(scale) || scale < 0.0) return KILN_ERR_INVALID_ARGUMENT;
+    if (!owner) return KILN_ERR_INVALID_ARGUMENT;
     if (g.side != KILN_SIDE_CLIENT) return KILN_ERR_UNAVAILABLE;
-    if (scale > 0.0 && !g_switches.compass.load(std::memory_order_relaxed)) return KILN_ERR_UNAVAILABLE;
+    if (scale != 0.0 && !g_switches.compass.load(std::memory_order_relaxed)) return KILN_ERR_UNAVAILABLE;
     if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;
-    return kmk::compass_control().set_scale(owner, scale);
+    bool adjusted = false;
+    double applied = 0.0;
+    const KilnResult rc = kmk::compass_control().set_scale(owner, scale, &adjusted, &applied);
+    if (rc == KILN_OK && adjusted) warn_scale_once(owner, 3, "compass strip scale", scale, applied);
+    return rc;
 }
 
 KilnResult KILN_CALL t_get_compass_scale(double* scale, KilnOwner* holder) {
     if (!scale) return KILN_ERR_INVALID_ARGUMENT;
-    *scale = kmk::compass_control().scale();
-    if (holder) *holder = kmk::compass_control().scale_holder();
+    kmk::compass_control().get_scale(scale, holder);
     return KILN_OK;
 }
 

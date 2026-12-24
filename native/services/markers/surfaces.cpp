@@ -1403,7 +1403,7 @@ void surfaces_client_post(std::vector<Note>* notes) {
     update_nameplates_row();
     g.store->snapshot_client(&g_rows);
     if (g_rows.empty() && !g_vis.size() && !g_appended.n) {
-        compass_control().set_hidden(0);
+        if (compass_control().hidden() != 0) compass_control().set_hidden(0);
         map_hits().publish({}, ++g_hits_step);
         if (g_lease) {
             publish_frame(nullptr);
@@ -1432,20 +1432,25 @@ void surfaces_client_post(std::vector<Note>* notes) {
             v.cap[kSurfMap] = g.sw->map.load();
         }
     }
-    const CompassLimitState lim = compass_control().limit();
-    if (lim.active) {
-        v.compass_has_max_count = (lim.flags & KILN_MARKER_COMPASS_MAX_COUNT) != 0;
-        v.compass_max_count = lim.max_count;
-        v.compass_has_max_distance = (lim.flags & KILN_MARKER_COMPASS_MAX_DISTANCE) != 0;
-        v.compass_max_distance = lim.max_distance;
-        v.compass_has_keep_priority = (lim.flags & KILN_MARKER_COMPASS_KEEP_PRIORITY) != 0;
-        v.compass_keep_priority = lim.keep_priority_at_least;
+    bool limit_active = false;
+    if (compass_control().has_limit()) {
+        const CompassLimitState lim = compass_control().limit();
+        limit_active = lim.active;
+        if (lim.active) {
+            v.compass_has_max_count = (lim.flags & KILN_MARKER_COMPASS_MAX_COUNT) != 0;
+            v.compass_max_count = lim.max_count;
+            v.compass_has_max_distance = (lim.flags & KILN_MARKER_COMPASS_MAX_DISTANCE) != 0;
+            v.compass_max_distance = lim.max_distance;
+            v.compass_has_keep_priority = (lim.flags & KILN_MARKER_COMPASS_KEEP_PRIORITY) != 0;
+            v.compass_keep_priority = lim.keep_priority_at_least;
+        }
     }
     candidates(g_rows, &g_cand);
     std::vector<uint32_t> order[3];
     uint32_t hidden = 0;
     admit(v, g_cand, &g_adm, order, &hidden);
-    compass_control().set_hidden(lim.active ? hidden : 0);
+    const uint32_t next_hidden = limit_active ? hidden : 0;
+    if (compass_control().hidden() != next_hidden) compass_control().set_hidden(next_hidden);
     g_vis.step(epoch, g_rows, g_adm, notes);
     post_map(epoch, order[kSurfMap]);
     post_hits(order[kSurfMap]);

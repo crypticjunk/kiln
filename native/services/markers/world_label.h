@@ -25,9 +25,10 @@ inline bool world_label_has_draw(uint32_t rgba, std::string_view text, uint32_t 
 inline void draw_world_label(const KilnRenderApi& render, float x, float y, float scale, uint32_t rgba,
                              const std::string& text, uint32_t text_style, bool show_icon, uint32_t appearance = 0, float bar = 0,
                              KilnHandle image = 0, uint32_t shape = 0, double distance = 0, float marker_scale = 1.0f) {
-    const float ms = marker_scale > 0 && std::isfinite(marker_scale) ? marker_scale : 1.0f;
-    const float es = scale * ms;
-    const float s = es > 0 && std::isfinite(es) ? es : scale;
+    const float base = scale > 0 && std::isfinite(scale) ? std::clamp(scale, kMinEffectiveScale, kMaxEffectiveScale) : 1.0f;
+    const float ms = normalize_scale_f(marker_scale);
+    const float es = base * ms;
+    const float s = es > 0 && std::isfinite(es) ? std::clamp(es, kMinEffectiveScale, kMaxEffectiveScale) : base;
     const uint8_t alpha = static_cast<uint8_t>(rgba & 0xffu);
     if (alpha != 0) {
         if (image && render.header.size >= offsetof(KilnRenderApi, image) + sizeof(render.image) && render.image) {

@@ -83,14 +83,16 @@ void admit(const View& v, const std::vector<Candidate>& rows, std::vector<Admitt
         const uint32_t budget = s == kSurfMap ? kMapBudget : s == kSurfCompass ? kCompassBudget : kWorldBudget;
         const uint32_t room = s == kSurfMap ? std::min(budget, v.map_room) : budget;
         order[s].clear();
+        uint32_t non_exempt_kept = 0;
         for (uint32_t rank = 0; rank < e.size(); ++rank) {
             Admitted& a = (*out)[e[rank]];
             if (s == kSurfCompass) {
                 const bool exempt = compass_exempt(rows[e[rank]]);
-                const bool within_limit = !v.compass_has_max_count || rank < v.compass_max_count || exempt;
-                if (rank < room && within_limit) {
+                const bool within_limit = !v.compass_has_max_count || exempt || non_exempt_kept < v.compass_max_count;
+                if (order[s].size() < room && within_limit) {
                     a.after |= kSurfaceBit[s];
                     order[s].push_back(e[rank]);
+                    if (!exempt) ++non_exempt_kept;
                 } else {
                     a.reason[s] = KILN_MARKER_SURFACE_BUDGET;
                     if (!within_limit) ++hidden;

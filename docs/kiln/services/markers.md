@@ -469,16 +469,21 @@ newest-wins precedence across mods (when the newest hold ends, the previous mod'
 - **Strip scale.** `Markers.Compass.SetScale(scale)` multiplies Kiln's drawn strip width, glyph size and label text
   size on top of that base while keeping the strip anchored below the top bar; `Markers.Compass.Scale` reads the active
   multiplier (1 by default) and `Markers.Compass.ScaleHolder` reads whose hold is active (the mod id, `"kiln"`, or
-  null when default). Changes apply live on the next rendered frame.
+  null when default). Changes apply live on the next rendered frame. Values of `0`, negative, or `NaN` log a warning
+  and fall back to `1`; values below `0.1` or above `8` (including infinity) log a warning and clamp into `[0.1, 8]`.
 - **Strip-wide limit.** `Markers.Compass.SetLimit(new CompassStripLimit(MaxCount, MaxDistance, KeepPriorityAtLeast))`
   limits all mods' compass markers on the strip at once: non-exempt markers are filtered by `MaxDistance` and kept by
   `Priority` first, then camera distance, up to `MaxCount`. Markers with `Priority >= KeepPriorityAtLeast` (default `1`;
-  pass `null` to disable exemption) stay shown even when over `MaxCount` or `MaxDistance`. Read back the active hold
+  pass `null` to disable exemption) stay shown even when over `MaxCount` or `MaxDistance` and do not consume
+  `MaxCount` slots (Kiln's 64-marker compass surface budget still caps the strip total). Read back the active hold
   with `Markers.Compass.Limit`, `Markers.Compass.LimitHolder`, and how many markers are currently hidden by the limit
   with `Markers.Compass.HiddenCount`.
-- **Per-marker scale.** `MarkerSpec.Scale` (nullable float > 0, JSON `"scale"`) scales an individual marker's glyph and
-  text on Kiln's compass strip (multiplying on top of `Markers.Compass.Scale`) and in the world. It does not change
-  native map icons.
+- **Per-marker scale.** `MarkerSpec.Scale` (nullable float, JSON `"scale"`) scales an individual marker's glyph and
+  text on Kiln's compass strip (multiplying on top of `Markers.Compass.Scale`) and in the world; values of `0`,
+  negative, or `NaN` log a warning and fall back to `1`, and values outside `[0.1, 8]` log a warning and clamp into
+  `[0.1, 8]`. It does not change native map icons.
+- **Live-game status.** Compass strip scale, strip-wide limits, and per-marker scale are verified by unit and protocol
+  tests; visual sizing on a live game client has not been checked yet.
 - **Compatibility (33.x ↔ 1.0).** Handshake property `markersSchema: "4"` negotiates schema 4 (schema 3 plus `f32 scale`
   when `KILN_MARKER_APPEAR_SCALE` = 16 is set). A 1.0 server sends 33.x clients schema 1–3 without the `Scale` flag or
   bytes, so 33.x clients show the marker at normal size; a 1.0 client on a 33.x server negotiates schema 3 cleanly and

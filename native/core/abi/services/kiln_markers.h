@@ -181,7 +181,8 @@ typedef struct KilnMarkerSpec {
  * Images are borrowed kiln.ui image_load handles: keep them alive while a local marker uses them. A process-local
  * image is never put on the wire. DISTANCE and BAR draw below the world label; SHAPE selects the glyph instead of
  * the legacy diamond (0 diamond, 1 circle, 2 square, 3 none); SCALE multiplies the drawn size of this marker's glyph
- * and text on Kiln's compass strip and in the world (finite > 0; 0 without APPEAR_SCALE). MINIMAP is retained for
+ * and text on Kiln's compass strip and in the world (normalized with a warning into [0.1, 8.0], with <= 0 / NaN
+ * falling back to 1.0; 0 without APPEAR_SCALE). MINIMAP is retained for
  * canvas renderers; no built-in minimap is supplied by this service. Other surfaces retain their existing presentation. */
 enum { KILN_MARKER_APPEAR_DISTANCE = 1, KILN_MARKER_APPEAR_BAR = 2, KILN_MARKER_APPEAR_SHAPE = 4,
        KILN_MARKER_APPEAR_MINIMAP = 8, KILN_MARKER_APPEAR_SCALE = 16 };
@@ -191,7 +192,7 @@ typedef struct KilnMarkerSpecEx {
     float bar;          /* finite [0,1] when BAR is set */
     KilnHandle image;    /* world glyph: 0 = shape; local only (send_ex requires 0) */
     uint32_t shape;
-    float scale;         /* since 1.0 (was reserved, 0): finite > 0 when APPEAR_SCALE is set; 0 otherwise */
+    float scale;         /* since 1.0 (was reserved, 0): when APPEAR_SCALE is set, normalized to [0.1, 8.0] (<= 0 / NaN -> 1.0); 0 otherwise */
 } KilnMarkerSpecEx;
 
 
@@ -414,7 +415,8 @@ typedef struct KilnMarkersApi {
     /* ---- since 1.0 (kiln#427): compass strip scale and limit (appended; header.size >= 216) ----
      * Client only (KILN_ERR_UNAVAILABLE on a dedicated server or while markers.compass is off). Applies to Kiln's own
      * drawn compass strip only, never the game's own compass. Newest-set hold wins across owners; scale 0 (or limit
-     * NULL) drops the owner's hold; release_owner and owner retirement drop it too. */
+     * NULL) drops the owner's hold; negative/NaN/tiny/huge scale values log a warning and normalize into [0.1, 8.0]
+     * (negative/NaN -> 1.0); release_owner and owner retirement drop holds too. */
     KilnResult(KILN_CALL* set_compass_scale)(KilnOwner owner, double scale);
     KilnResult(KILN_CALL* get_compass_scale)(double* scale, KilnOwner* holder);
     KilnResult(KILN_CALL* set_compass_limit)(KilnOwner owner, const KilnMarkerCompassLimit* limit);

@@ -85,11 +85,43 @@ public sealed class CompassTests : MarkersFixture
     }
 
     [Fact]
-    public void Bad_arguments_are_refused()
+    public void Bad_scales_warn_and_produce_sane_results_while_bad_limits_are_refused()
     {
         var mod = Mod("bad.mod", 85);
-        foreach (var bad in new[] { 0.0, -1.0, double.NaN, double.PositiveInfinity, 1e40 })
-            Assert.Throws<ArgumentException>(() => As(mod, () => Markers.Compass.SetScale(bad)));
+        var warnings = new List<string>();
+        MarkerScale.WarnOverride = warnings.Add;
+        foreach (var (given, expected) in new[]
+        {
+            (0.0, 1.0), (-1.0, 1.0), (double.NaN, 1.0), (double.NegativeInfinity, 1.0),
+            (double.PositiveInfinity, 8.0), (1e40, 8.0), (50.0, 8.0),
+            (1e-20, 0.1), (0.01, 0.1),
+        })
+        {
+            var before = warnings.Count;
+            using var h = As(mod, () => Markers.Compass.SetScale(given));
+            Assert.Equal(expected, Markers.Compass.Scale);
+            Assert.Equal("bad.mod", Markers.Compass.ScaleHolder);
+            Assert.Equal(before + 1, warnings.Count);
+        }
+        Assert.Equal(1.0, Markers.Compass.Scale);
+        Assert.Null(Markers.Compass.ScaleHolder);
+
+        // MarkerSpec.Scale of 0, negative, NaN, tiny or huge also warns and normalizes cleanly instead of crashing
+        var warnBeforeSpec = warnings.Count;
+        var res0 = As(mod, () => Markers.Set(new MarkerSpec("m0", new WorldPosition(1, 2, 3), "Z", MarkerIcon.None, MarkerSurface.Compass) { Scale = 0f }));
+        Assert.True(res0.Ok);
+        Assert.Equal(1.0f, FakeMarkers.LastAppearance.Scale);
+        var resNeg = As(mod, () => Markers.Set(new MarkerSpec("mn", new WorldPosition(1, 2, 3), "N", MarkerIcon.None, MarkerSurface.Compass) { Scale = -2f }));
+        Assert.True(resNeg.Ok);
+        Assert.Equal(1.0f, FakeMarkers.LastAppearance.Scale);
+        var resNan = As(mod, () => Markers.Set(new MarkerSpec("mnan", new WorldPosition(1, 2, 3), "NaN", MarkerIcon.None, MarkerSurface.Compass) { Scale = float.NaN }));
+        Assert.True(resNan.Ok);
+        Assert.Equal(1.0f, FakeMarkers.LastAppearance.Scale);
+        var resHuge = As(mod, () => Markers.Set(new MarkerSpec("mh", new WorldPosition(1, 2, 3), "H", MarkerIcon.None, MarkerSurface.Compass) { Scale = 1e38f }));
+        Assert.True(resHuge.Ok);
+        Assert.Equal(8.0f, FakeMarkers.LastAppearance.Scale);
+        Assert.Equal(warnBeforeSpec + 4, warnings.Count);
+
         Assert.Throws<ArgumentNullException>(() => As(mod, () => Markers.Compass.SetLimit(null!)));
         Assert.Throws<ArgumentException>(() => As(mod, () => Markers.Compass.SetLimit(new CompassStripLimit(MaxCount: -1))));
         Assert.Throws<ArgumentException>(() => As(mod, () => Markers.Compass.SetLimit(new CompassStripLimit(MaxDistance: 0f))));
@@ -151,6 +183,15 @@ public sealed class CompassTests : MarkersFixture
         Assert.Equal(beforeCalls, FakeMarkers.Calls.Count);
         Assert.Equal(1.0, Markers.Compass.Scale);
         Assert.Null(Markers.Compass.Limit);
+
+        // Even when markers.compass is unavailable, a late call from a dead mod's timer/await answers with an inert handle and never throws
+        Capabilities.Report("markers.compass", CapabilityState.Unavailable, CapabilityReason.WrongSide, "client only");
+        LateCalls.LateCall(mod, () =>
+        {
+            using var h1 = Markers.Compass.SetScale(2.0);
+            using var h2 = Markers.Compass.SetLimit(new CompassStripLimit(MaxCount: 1));
+        }, () => $"calls={FakeMarkers.Calls.Count}",
+            LateCallShapes.NullUnderFlow, static _ => false);
     }
 
     [Fact]

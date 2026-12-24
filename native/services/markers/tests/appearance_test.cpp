@@ -32,11 +32,15 @@ int main() {
     CHECK(!kmk::validate_spec(s.base, &rec, &key));
     s.appearance = KILN_MARKER_APPEAR_SCALE;
     s.scale = 0.0f;
-    CHECK(kmk::validate_spec(s.base, &rec, &key));
+    CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.scale == 1.0f);
     s.scale = -1.0f;
-    CHECK(kmk::validate_spec(s.base, &rec, &key));
+    CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.scale == 1.0f);
     s.scale = std::nanf("");
-    CHECK(kmk::validate_spec(s.base, &rec, &key));
+    CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.scale == 1.0f);
+    s.scale = 1e38f;
+    CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.scale == 8.0f);
+    s.scale = 1e-30f;
+    CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.scale == 0.1f);
     s.scale = 1.5f;
     CHECK(!kmk::validate_spec(s.base, &rec, &key) && rec.appearance == KILN_MARKER_APPEAR_SCALE && rec.scale == 1.5f);
     s.appearance = KILN_MARKER_APPEAR_BAR | KILN_MARKER_APPEAR_DISTANCE | KILN_MARKER_APPEAR_SHAPE | KILN_MARKER_APPEAR_SCALE;

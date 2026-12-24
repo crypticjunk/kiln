@@ -113,7 +113,7 @@ struct ReadRow {
 
 // The spec's own rules (chapter 04 §4.5 schema) for any store (local or the server layers): nullptr when it is valid;
 // `out` then holds the normalized record (its text still the caller's bytes) and `key` the key.
-const char* validate_spec(const KilnMarkerSpec& s, Record* out, std::string_view* key);
+const char* validate_spec(const KilnMarkerSpec& s, Record* out, std::string_view* key, bool* scale_adjusted = nullptr);
 
 // One received record as the receiver hands it to the store (wire v1, the link part). rec.text is the receiver's bytes
 // until the store interns it.

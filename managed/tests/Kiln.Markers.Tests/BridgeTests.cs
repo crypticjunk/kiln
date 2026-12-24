@@ -212,8 +212,8 @@ public sealed class BridgeTests : MarkersFixture, IDisposable
         var c = LastUp(1, 0xFFFFFFFF);
         Assert.Equal(2u, s.Route);
         Assert.Equal(2u, c.Route);
-        Assert.Equal(2u, s.RecordSchema);
-        Assert.Equal(2u, c.RecordSchema);
+        Assert.Equal(4u, s.RecordSchema);
+        Assert.Equal(4u, c.RecordSchema);
         Assert.Equal(s.Generation, c.Generation);  // one generation for the epoch pair
         Assert.Equal(100u, s.Entity);
         Assert.Equal(1u | 2u | 4u, s.Flags);

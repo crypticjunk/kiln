@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "compass.h"
 #include "services/kiln_markers.h"
 
 namespace kmk {
@@ -32,24 +33,32 @@ struct CompassLimitState {
 
 class CompassControl {
 public:
-    // scale == 0 drops the owner's hold; > 0 finite fitting in float sets or replaces it as newest.
-    KilnResult set_scale(KilnOwner owner, double scale) {
-        if (!owner || !std::isfinite(scale) || scale < 0.0) return KILN_ERR_INVALID_ARGUMENT;
-        if (scale > 0.0) {
-            if (scale > static_cast<double>(std::numeric_limits<float>::max())) return KILN_ERR_INVALID_ARGUMENT;
-            const float f = static_cast<float>(scale);
-            if (!(f > 0.0f)) return KILN_ERR_INVALID_ARGUMENT;
-        }
+    // scale == 0 drops the owner's hold; any other value is normalized to [kMinMarkerScale, kMaxMarkerScale]
+    // (negative/NaN/-Inf -> 1.0) so a bad scale never crashes or breaks the strip.
+    KilnResult set_scale(KilnOwner owner, double scale, bool* adjusted = nullptr, double* applied = nullptr) {
+        if (adjusted) *adjusted = false;
+        if (applied) *applied = 0.0;
+        if (!owner) return KILN_ERR_INVALID_ARGUMENT;
+        const bool drop = (scale == 0.0);
+        bool adj = false;
+        const double norm = drop ? 0.0 : normalize_scale_d(scale, &adj);
         std::lock_guard lk(mu_);
         if (retired_.count(owner)) return KILN_ERR_REVOKED;
         erase_owner(scales_, owner);
-        if (scale > 0.0) scales_.emplace_back(owner, scale);
+        if (!drop) scales_.emplace_back(owner, norm);
         publish_scale_locked();
+        if (adjusted) *adjusted = adj;
+        if (applied) *applied = norm;
         return KILN_OK;
     }
 
     double scale() const { return scale_.load(std::memory_order_relaxed); }
     KilnOwner scale_holder() const { return scale_holder_.load(std::memory_order_relaxed); }
+    void get_scale(double* scale, KilnOwner* holder) const {
+        std::lock_guard lk(mu_);
+        if (scale) *scale = scales_.empty() ? 1.0 : scales_.back().second;
+        if (holder) *holder = scales_.empty() ? 0 : scales_.back().first;
+    }
 
     // limit == nullptr drops the owner's hold; non-null sets or replaces it as newest.
     KilnResult set_limit(KilnOwner owner, const KilnMarkerCompassLimit* limit) {
@@ -75,9 +84,12 @@ public:
         if (retired_.count(owner)) return KILN_ERR_REVOKED;
         erase_owner(limits_, owner);
         if (limit) limits_.emplace_back(owner, next);
+        has_limit_.store(!limits_.empty(), std::memory_order_relaxed);
         if (limits_.empty()) hidden_.store(0, std::memory_order_relaxed);
         return KILN_OK;
     }
+
+    bool has_limit() const { return has_limit_.load(std::memory_order_relaxed); }
 
     CompassLimitState limit() const {
         std::lock_guard lk(mu_);
@@ -106,13 +118,21 @@ public:
     void set_hidden(uint32_t count) { hidden_.store(count, std::memory_order_relaxed); }
     uint32_t hidden() const { return hidden_.load(std::memory_order_relaxed); }
 
+    // Returns true the first time a given (owner, kind) pair triggers a scale warning, until the owner is dropped.
+    bool note_scale_warn(KilnOwner owner, uint32_t kind) {
+        std::lock_guard lk(mu_);
+        return scale_warned_.insert((owner << 2) ^ static_cast<uint64_t>(kind)).second;
+    }
+
     void drop_owner(KilnOwner owner, bool retiring) {
         if (!owner) return;
         std::lock_guard lk(mu_);
         if (retiring) retired_.insert(owner);
         erase_owner(scales_, owner);
         erase_owner(limits_, owner);
+        for (uint32_t k = 0; k < 4; ++k) scale_warned_.erase((owner << 2) ^ static_cast<uint64_t>(k));
         publish_scale_locked();
+        has_limit_.store(!limits_.empty(), std::memory_order_relaxed);
         if (limits_.empty()) hidden_.store(0, std::memory_order_relaxed);
     }
 
@@ -121,7 +141,9 @@ public:
         scales_.clear();
         limits_.clear();
         retired_.clear();
+        scale_warned_.clear();
         publish_scale_locked();
+        has_limit_.store(false, std::memory_order_relaxed);
         hidden_.store(0, std::memory_order_relaxed);
     }
 
@@ -145,8 +167,10 @@ private:
     std::vector<std::pair<KilnOwner, double>> scales_;
     std::vector<std::pair<KilnOwner, CompassLimitState>> limits_;
     std::unordered_set<KilnOwner> retired_;
+    std::unordered_set<uint64_t> scale_warned_;
     std::atomic<double> scale_{1.0};
     std::atomic<KilnOwner> scale_holder_{0};
+    std::atomic<bool> has_limit_{false};
     std::atomic<uint32_t> hidden_{0};
 };
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 #include "check.h"
 #include "compass.h"
@@ -391,6 +393,23 @@ int main() {
     CHECK_EQ(plain, 1);
     CHECK(text_calls[0].size == 28.0f);  // 14 * 1.0 * 2.0
     CHECK(poly_calls[0].xy[2] - poly_calls[0].xy[0] == 10.0f);  // 5 * 1.0 * 2.0
+    // Extreme/invalid marker scales never overflow or emit non-finite/zero draw sizes
+    for (float bad : {0.0f, -2.0f, std::nanf(""), std::numeric_limits<float>::infinity(), 1e38f, 1e-38f}) {
+        reset();
+        const kmk::Strip st_bad = kmk::strip_of(1920, 1.0f, bad);
+        const kmk::CompassItem items[] = {{960.0f, 0xffffffffu, "Safe", 15.0, bad}};
+        kmk::draw_compass_strip(api, st_bad, items, 1);
+        CHECK_EQ(plain, 1);
+        CHECK(std::isfinite(text_calls[0].size) && text_calls[0].size > 0.0f && text_calls[0].size <= 256.0f);
+        CHECK(std::isfinite(poly_calls[0].xy[1]) && std::isfinite(poly_calls[0].xy[5]));
+        reset();
+        kmk::draw_world_label(api, 100, 200, 1.0f, 0x123456ffu, "Safe", 0, true,
+                              KILN_MARKER_APPEAR_SCALE | KILN_MARKER_APPEAR_BAR | KILN_MARKER_APPEAR_DISTANCE,
+                              0.5f, 0, 0, 42.0, bad);
+        CHECK(plain == 2);
+        CHECK(std::isfinite(text_calls[0].size) && text_calls[0].size > 0.0f && text_calls[0].size <= 256.0f);
+        CHECK(std::isfinite(text_calls[1].size) && text_calls[1].size > 0.0f && text_calls[1].size <= 256.0f);
+    }
     kmk_test::end("kiln#427.marker_scale_on_compass_and_world");
 
     return kmk_test::finish("world_label_test");

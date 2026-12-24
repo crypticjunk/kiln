@@ -78,10 +78,10 @@ public static unsafe partial class Markers
         /// <summary>Sets this mod's scale multiplier for Kiln's drawn compass strip (never the game's own compass),
         /// replacing any scale hold this mod already held, until the returned handle is disposed or the mod unloads.
         /// Takes effect live on the next rendered frame. Any thread.</summary>
-        /// <param name="scale">A finite number above 0 that fits in a float (e.g. 0.75 smaller, 1.5 larger).</param>
+        /// <param name="scale">A scale multiplier (e.g. 0.75 smaller, 1.5 larger). Values of 0, negative or NaN log a
+        /// warning and fall back to 1; values below 0.1 or above 8 (including infinity) log a warning and clamp into
+        /// [0.1, 8].</param>
         /// <returns>Dispose to release this mod's scale hold (if it is still this mod's newest).</returns>
-        /// <exception cref="ArgumentException"><paramref name="scale"/> is not a finite number above 0 that fits in a
-        /// float.</exception>
         /// <exception cref="KilnUnavailableException"><c>markers.compass</c> is off here or <c>kiln.markers</c> is older
         /// than 1.0.</exception>
         /// <seealso cref="Scale"/>
@@ -90,8 +90,6 @@ public static unsafe partial class Markers
         [MethodImpl(MethodImplOptions.NoInlining), System.Security.DynamicSecurityMethod]  // GetCallingAssembly: the mod whose hold this is
         public static IDisposable SetScale(double scale)
         {
-            if (!double.IsFinite(scale) || !(scale > 0) || !float.IsFinite((float)scale) || !((float)scale > 0))
-                throw new ArgumentException("scale must be a finite number above 0 that fits in a float", nameof(scale));
             var late = !ModContext.TryCallerOrRetired("Markers.Compass.SetScale", Assembly.GetCallingAssembly(), out var mod);
             return CompassControlCalls.SetScale(scale, mod, late);
         }
@@ -245,8 +243,13 @@ internal static unsafe class CompassControlCalls
         const string api = "Markers.Compass.SetScale";
         lock (Lock)
         {
-            if (!Can(out var why)) throw new KilnUnavailableException(MarkersCaps.Compass, why);
             if (late) return Nothing.Handle;
+            if (mod is { Alive: false } && !ModContext.RunsHere(mod))
+            {
+                ModContext.LateCall(api, mod);
+                return Nothing.Handle;
+            }
+            if (!Can(out var why)) throw new KilnUnavailableException(MarkersCaps.Compass, why);
             if (mod is { Alive: false } || (mod is not null && !Watched.Contains(mod) && !mod.TryOnRetiring(() => Retire(mod))))
             {
                 if (ModContext.RunsHere(mod)) throw new KilnUnavailableException(MarkersCaps.Compass, "the mod is unloading");
@@ -255,6 +258,7 @@ internal static unsafe class CompassControlCalls
             }
             if (mod is not null) Watched.Add(mod);
             var owner = mod is { Owner: not 0 } ? mod.Owner : Own();
+            scale = MarkerScale.NormalizeDouble(scale, api, owner, mod?.Info.Id);
             var t = MarkersNative.Compass;
             var rc = t == null ? MarkersNative.Unavailable : t->SetCompassScale(owner, scale);
             CheckResult(rc, api, mod, nameof(scale));
@@ -270,8 +274,13 @@ internal static unsafe class CompassControlCalls
         const string api = "Markers.Compass.SetLimit";
         lock (Lock)
         {
-            if (!Can(out var why)) throw new KilnUnavailableException(MarkersCaps.Compass, why);
             if (late) return Nothing.Handle;
+            if (mod is { Alive: false } && !ModContext.RunsHere(mod))
+            {
+                ModContext.LateCall(api, mod);
+                return Nothing.Handle;
+            }
+            if (!Can(out var why)) throw new KilnUnavailableException(MarkersCaps.Compass, why);
             if (mod is { Alive: false } || (mod is not null && !Watched.Contains(mod) && !mod.TryOnRetiring(() => Retire(mod))))
             {
                 if (ModContext.RunsHere(mod)) throw new KilnUnavailableException(MarkersCaps.Compass, "the mod is unloading");
@@ -363,5 +372,60 @@ internal static unsafe class CompassControlCalls
             Watched.Clear();
             _owner = 0;
         }
+        MarkerScale.ResetForTests();
+    }
+}
+
+/// <summary>Shared scale normalization for <see cref="Markers.Compass.SetScale"/> and <see cref="MarkerSpec.Scale"/>:
+/// 0, negative, NaN or huge scales emit one warning per owner/source and normalize into [0.1, 8.0] (0, negative or NaN
+/// fall back to 1.0) instead of crashing or throwing.</summary>
+internal static class MarkerScale
+{
+    public const double Min = 0.1, Max = 8.0, Default = 1.0;
+    public const float MinF = 0.1f, MaxF = 8.0f, DefaultF = 1.0f;
+
+    private static readonly object Lock = new();
+    private static readonly HashSet<(string Source, string Owner)> Warned = new();
+    internal static Action<string>? WarnOverride;
+
+    public static double NormalizeDouble(double scale, string source, ulong owner, string? modId)
+    {
+        double result;
+        if (double.IsNaN(scale) || scale <= 0) result = Default;
+        else if (scale > Max) result = Max;
+        else if (scale < Min) result = Min;
+        else return scale + 0.0;
+        WarnOnce(source, owner, modId, scale, result);
+        return result;
+    }
+
+    public static float NormalizeFloat(float scale, string source, ulong owner, string? modId)
+    {
+        float result;
+        if (float.IsNaN(scale) || scale <= 0f) result = DefaultF;
+        else if (scale > MaxF) result = MaxF;
+        else if (scale < MinF) result = MinF;
+        else return scale + 0.0f;
+        WarnOnce(source, owner, modId, scale, result);
+        return result;
+    }
+
+    public static MarkerSpec NormalizeSpec(MarkerSpec marker, string source, ulong owner, string? modId) =>
+        marker.Scale is { } s ? marker with { Scale = NormalizeFloat(s, source, owner, modId) } : marker;
+
+    private static void WarnOnce(string source, ulong owner, string? modId, double given, double applied)
+    {
+        var who = string.IsNullOrEmpty(modId) ? "kiln" : modId;
+        var msg = $"{source}: scale {given.ToString("G6", System.Globalization.CultureInfo.InvariantCulture)} for '{who}' is outside [{Min}, {Max}]; using {applied.ToString("G6", System.Globalization.CultureInfo.InvariantCulture)}";
+        if (WarnOverride is { } hook) { hook(msg); return; }
+        lock (Lock)
+            if (!Warned.Add((source, who))) return;
+        Backend.Current.Log(owner, LogLevel.Warn, msg + " (further scale warnings for this mod suppressed)");
+    }
+
+    internal static void ResetForTests()
+    {
+        lock (Lock) Warned.Clear();
+        WarnOverride = null;
     }
 }

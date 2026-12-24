@@ -301,7 +301,7 @@ internal static unsafe class MarkersBridge
             if (_serverLoop != loop)
             {
                 if (_serverLoop != 0) b->PeerDown(RoleServer, LoopbackPeer, _serverLoop);
-                if (loop != 0) PeerUp(b, RoleServer, LoopbackPeer, RouteLoopback, local, HasPlayer | NetworkReady | HasChannel, loop, 2);
+                if (loop != 0) PeerUp(b, RoleServer, LoopbackPeer, RouteLoopback, local, HasPlayer | NetworkReady | HasChannel, loop, 4);
                 _serverLoop = loop;
             }
         }
@@ -352,7 +352,7 @@ internal static unsafe class MarkersBridge
             if (_clientLoop != loop)
             {
                 if (_clientLoop != 0) b->PeerDown(RoleClient, ServerPeer, _clientLoop);
-                if (loop != 0) PeerUp(b, RoleClient, ServerPeer, RouteLoopback, 0, NetworkReady | HasChannel, loop, 2);
+                if (loop != 0) PeerUp(b, RoleClient, ServerPeer, RouteLoopback, 0, NetworkReady | HasChannel, loop, 4);
                 _clientLoop = loop;
             }
         }
