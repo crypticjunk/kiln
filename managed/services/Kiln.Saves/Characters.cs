@@ -464,6 +464,20 @@ internal static class CharacterStore
 
     internal static void SetSent(CharacterKey c, long revision) => SetMeta(c, "sent", revision);
 
+    /// <summary>The last storage pair this world sent to the character's copy (<see cref="PlayerStorageDocument.PairId(long, long, string)"/>, 0: none).</summary>
+    internal static long StorageSentOf(CharacterKey c) => Meta(c, "storageSent");
+
+    internal static void SetStorageSent(CharacterKey c, long pair) => SetMeta(c, "storageSent", pair);
+
+    /// <summary>The storage revision of a player's own copy that is left as it is, since it holds what this server has not
+    /// had (0: none). Kept over visits and restarts: this server's numbers can pass it.</summary>
+    internal static long KeptOf(CharacterKey c) => Meta(c, "kept");
+
+    internal static void SetKept(CharacterKey c, long revision)
+    {
+        if (KeptOf(c) != revision) SetMeta(c, "kept", revision);
+    }
+
     private static long Meta(CharacterKey c, string name)
     {
         var store = Store("CharacterData.Carried.Revision");

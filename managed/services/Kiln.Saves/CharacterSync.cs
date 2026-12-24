@@ -281,7 +281,7 @@ internal static class CharacterSync
                 var peer = Network.PeerOf(s.Entity);
                 var vanilla = peer is { State: NetPeerState.Ready } && !peer.HasChannel(ChannelName);
                 if (s.StorageWindow.Poll(Clock(), vanilla) && s.StorageWindow.TimedOut)
-                    SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: client offer late (15 second timeout); using server candidates, late storage offers ignored this session");
+                    SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: client offer late (15 second timeout); using server candidates, a later offer is not loaded this session");
                 if (_channel is not null && peer is { State: NetPeerState.Ready } && !vanilla) Greet(s, peer);
             }
             RestoreStorage(s);
@@ -374,13 +374,16 @@ internal static class CharacterSync
         var sent = s.LastSent > 0 ? $"; the last revision sent to its copy: {s.LastSent}{(s.Confirmed == s.LastSent ? "" : " (not confirmed yet)")}"
             : !s.ServerOwned && (s.HelloTried || s.Local) ? $"; its copy was never updated in this visit{(s.Offered || s.Local ? "" : " (its game offered nothing)")}"
             : "";
+        if (s.StorageKept) sent += "; its own extra storage was left as it came";
         SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}) left{sent}");
     }
 
     /// <summary>An update went out: what the end of the visit, a late acknowledgement and the next join go by.</summary>
-    private static void Went(Session s, long revision)
+    private static void Went(Session s, long revision, Dictionary<string, Dictionary<string, JsonElement?>> changes)
     {
         s.LastSent = revision;
+        if (changes.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } storage)
+            CharacterStore.SetStorageSent(s.Key, PlayerStorageDocument.PairId(storage));
         if (s.Local) s.Confirmed = revision;  // written here, no acknowledgement comes
         else if (!s.Waiting.Contains(revision))
         {
@@ -409,7 +412,7 @@ internal static class CharacterSync
             CharacterSidecar.ApplyLater(s.Key.Id, revision, changes, SavesRuntime.WorldId);  // off the tick (saves-io)
             _sidecarWrites++;
             s.Acked[at] = storage;
-            Went(s, revision);
+            Went(s, revision, changes);
             SavesRuntime.Log(LogLevel.Info, $"characters: {s} (visit {s.Visit}): its leave save's storage written to the sidecar (revision {revision})");
             return;
         }
@@ -419,7 +422,7 @@ internal static class CharacterSync
         // copy look as new as theirs: their next server's first update would tie it, and on the way back this server's
         // older progress would win over what they made there (Decide keeps the server's copy on a tie).
         if (delivered && s.KeptRevision is null) CharacterStore.SetRevision(s.Key, revision);
-        if (delivered) Went(s, revision);
+        if (delivered) Went(s, revision, changes);
         SavesRuntime.Log(delivered ? LogLevel.Info : LogLevel.Warn,
             $"characters: {s} (visit {s.Visit}): its leave save's storage (revision {revision}) {(delivered ? "sent after the session closed" : "could not be sent: the player is gone; the server keeps its copy")}");
     }
@@ -544,11 +547,17 @@ internal static class CharacterSync
             return;
         }
         s.StorageJoined = s.StorageRestored = true;
+        s.StorageKept = SavesRuntime.Store.Storage.Apart(s.Key);
         if (s.LateCopy is { } copy)
         {
             s.LateCopy = null;
             KeepLate(s, copy);
         }
+        Notify(s);
+    }
+
+    private static void Notify(Session s)
+    {
         if (SavesRuntime.Store.Storage.Notice(s.Key) is { } notice)
         {
             TellStorageNotice(s.Entity, notice); // Plain server chat also reaches vanilla peers without kiln:character.
@@ -562,7 +571,7 @@ internal static class CharacterSync
     private static void KeepLate(Session s, string copy)
     {
         try { s.StorageKept = !SavesRuntime.Store.Storage.KeepLate(s.Key, copy); }
-        catch (Exception e) when (e is InvalidOperationException or FormatException or OverflowException or JsonException)
+        catch (Exception e) when (e is InvalidDataException or InvalidOperationException or FormatException or OverflowException or JsonException)
         {
             s.StorageKept = true;
             SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: late client copy not kept, the player keeps it: {e.Message}");
@@ -583,6 +592,8 @@ internal static class CharacterSync
             SavesRuntime.Log(LogLevel.Info, $"characters: {s}: offers revision {revision}, this server last sent revision {last} " +
                                             (revision < last ? "(its copy is older: it did not get that one, or was restored)" : "(its copy is newer: changed elsewhere since)"));
         var late = !s.ServerOwned && s.StorageWindow.Missed;
+        var storage = offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key);
+        if (s.StorageTrusted && storage is null) CharacterStore.SetKept(s.Key, 0);  // the player has no copy of their own left
         // ItemCosts.Give's numbers say what is in the bag that came, so the character's own copy of them counts, older or
         // newer than ours (ItemGives.cs, 0.2.0-dev.33.28). A late one is added to ours: gives were made in between.
         if (s.ServerOwned) offered.Remove(ItemGives.Mod);
@@ -593,14 +604,17 @@ internal static class CharacterSync
         }
         if (s.StorageWindow.Offer())
         {
-            s.StorageOffer = offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key);
+            s.StorageOffer = storage;
             RestoreStorage(s);
         }
-        else if (s.StorageWindow.Missed && s.StorageTrusted
-                 && offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } copy)
+        else if (late && s.StorageTrusted && storage is not null)
         {
-            if (s.StorageRestored) KeepLate(s, copy);
-            else (s.LateCopy, s.StorageKept) = (copy, true);  // judged when the storage is restored (RestoreStorage)
+            if (s.StorageRestored)
+            {
+                KeepLate(s, storage);
+                if (s.StorageKept) Notify(s);
+            }
+            else (s.LateCopy, s.StorageKept) = (storage, true);  // judged when the storage is restored (RestoreStorage)
         }
         // A late offer newer than our copy takes nothing in: what was earned in this visit stays, the player's copy keeps its
         // number (so the next join decides about progress as after a visit with no offer), and only storage and give
@@ -610,7 +624,7 @@ internal static class CharacterSync
             s.Speaks = s.ProgressAllowed || s.StorageTrusted;
             s.KeptRevision = revision;
             s.Acked = Canon(Flat(offered));
-            return Answer(s, false, $"it came late: this server sends extra storage and give numbers only (revision {CharacterStore.RevisionOf(s.Key)} vs {revision})");
+            return Answer(s, false, $"it came late: this server sends {(s.StorageKept ? "" : "extra storage and ")}give numbers only (revision {CharacterStore.RevisionOf(s.Key)} vs {revision})");
         }
         if (!s.ProgressAllowed)
         {
@@ -787,13 +801,13 @@ internal static class CharacterSync
             CharacterSidecar.ApplyLater(s.Key.Id, revision, changes, SavesRuntime.WorldId);  // off the tick (saves-io)
             _sidecarWrites++;
             s.Acked = snap;
-            Went(s, revision);
+            Went(s, revision, changes);
             SavesRuntime.Log(LogLevel.Debug, $"characters: {s}: sidecar at revision {revision}");
             return;
         }
         if (s.Peer is null) return;
         var sent = UpdateSender(s.Peer, new CharUpdate(s.Key.Id, revision, changes, final));
-        if (sent) Went(s, revision);
+        if (sent) Went(s, revision, changes);
         SavesRuntime.Log(LogLevel.Debug, $"characters: {s}: update revision {revision}, {changes.Sum(c => c.Value.Count)} key(s), {bytes} bytes{(final ? ", final" : "")}{(sent ? "" : " (not sent)")}");
     }
 

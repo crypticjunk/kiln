@@ -139,6 +139,11 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         internal readonly EntityId Player = player;
         internal PlayerStorageDocument Document = document;
         internal bool Restored, Withheld, Local;
+        /// <summary>What the join restored, and the highest number this server had then: what a late copy is judged by.</summary>
+        internal List<string> Arrived = [];
+        internal long ArrivedRevision;
+        /// <summary>The player's own copy, offered in time, stays as they brought it (<see cref="StaysApart"/>).</summary>
+        internal bool Apart;
         internal JsonArray? LastQuarantine;
         internal string HeldReason = "changed elsewhere since this server's copy";
         internal CharacterKey Character;
@@ -260,6 +265,31 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         }
     }
 
+    /// <summary>What the player is told when their own copy stays as they brought it.</summary>
+    internal const string ApartNotice = "The extra storage you brought is not loaded here: this server has its own for you. Yours is kept as it was. " +
+        "To use yours here, first put what you need from this one into your backpack, then play in a world of your own for a bit and join again.";
+
+    /// <summary>Whether this server's storage goes to the player's copy in this visit (true: it does not, their copy stays as
+    /// they brought it). Never over a late copy that holds what this server has not had
+    /// (<see cref="PlayerStorageDocument.Covers"/>). Over one offered in time, whose join chose this server's pair, it does as
+    /// ever (it can be an old copy of this server's, or of a character save that was rolled back), except when that copy is
+    /// surely from elsewhere: made in a hosted world and never through a server (<see cref="PlayerStorageDocument.FromHome"/>),
+    /// or left with the player before (<see cref="CharacterStore.KeptOf"/>).</summary>
+    private static bool StaysApart(CharacterKey character, Visit visit, PlayerStorageDocument theirs, bool late)
+    {
+        // (what this server sent last is its own, also when its pairs no longer show it: a visit of many saves without an offer)
+        var covered = theirs.CurrentPairId == CharacterStore.StorageSentOf(character) || visit.Document.Covers(theirs, visit.Arrived);
+        var kept = CharacterStore.KeptOf(character);
+        var known = kept > 0 && theirs.Revision >= kept;
+        // (every copy sent from here has a number this server had reached before the join)
+        var elsewhere = known || (!visit.Local && theirs.FromHome) || (late && theirs.Revision > visit.ArrivedRevision);
+        CharacterStore.SetKept(character, covered || !elsewhere ? 0 : known ? kept : Math.Max(1, theirs.Revision));
+        return !covered && (late || elsewhere);
+    }
+
+    /// <summary>Whether the last join left the player's own copy with them.</summary>
+    internal bool Apart(CharacterKey character) => _visits.GetValueOrDefault(character)?.Apart == true;
+
     internal StorageChoice? Join(CharacterKey character, EntityId player, string witness, string? clientJson, bool trustClient, bool local = false,
         string? name = null)
     {
@@ -339,7 +369,10 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         document.MergeReturns(client); // Evidence can withhold an untrusted copy, never add its item records or counter.
         foreach (var old in _visits.Where(v => v.Key != character && v.Value.Player == player).Select(v => v.Key).ToArray()) _visits.Remove(old);
         var visit = _visits[character] = new Visit(player, document) { Local = local, Character = character, Name = name,
-            Notice = choice is { Paired: false } ? "Storage restored without a matching character save (newest revision). See kiln.log for the source." : null };
+            Notice = choice is { Paired: false } ? "Storage restored without a matching character save (newest revision). See kiln.log for the source." : null,
+            Arrived = document.Held(), ArrivedRevision = document.Revision };
+        if (client is not null && trustClient && choice?.Source != "client" && StaysApart(character, visit, client, late: false))
+            (visit.Apart, visit.Notice) = (true, ApartNotice);
         var returned = choice is { Paired: false, Source: "server" }
             && ((client is not null && client.LatestReturnRevision > 0 && !client.AcknowledgesAfterReturn(choice))
                 || (client is null && Native?.ExtraMainPages(player) == true));
@@ -353,15 +386,25 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         if (visit.Withheld)
             visit.Notice = $"Your stored items on this server are held because your character changed outside Kiln. An admin can review /playerstorage list {visit.Token} and release them with /playerstorage release {visit.Token} <key>.";
         Restore(visit, choice?.Paired ?? true, choice?.Source ?? "new");
+        if (visit.Apart)
+            SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy (revision {client!.Revision}) was not chosen and holds storage this server has not had; the player keeps it and gets no storage from here this visit");
+        if (choice?.Source == "client")
+        {
+            // Two copies went separate ways, and the player's is the one that counts now: what only this server had goes.
+            if (!local && (client!.FromHome || CharacterStore.KeptOf(character) > 0) && server is not null && server.Held() is { Count: > 0 } lost)
+                SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy is loaded in place of the storage this server had kept apart from it ({lost.Count} stack(s), revision {server.Revision}); only older saves of this world have that");
+            CharacterStore.SetKept(character, 0);
+        }
         if (visit.Withheld)
             foreach (var (key, bag) in visit.Document.Data["current"]!["parked"]!.AsObject())
                 SavesRuntime.Log(LogLevel.Warn, $"player-storage: player {name ?? "(name unknown)"}, character {character}, key {key}: {bag!["records"]!.AsArray().Count} stacks held ({bag["parkReason"]}); admin release: /playerstorage release {visit.Token} {key}");
         return choice;
     }
 
-    /// <summary>A trusted player's copy that came after the join decided without it: never swapped in, but its pairs ride
-    /// on as the oldest history, since this server's carried updates replace the player's sidecar value from now on. True
-    /// when they may (<see cref="PlayerStorageDocument.Covers"/>): false leaves the player's own storage with them.</summary>
+    /// <summary>A trusted player's copy that came after the join decided without it: never swapped in. Where this server's
+    /// updates may replace it (true), its pairs ride on as the oldest history. Otherwise the player's own storage stays with
+    /// them and out of this document: the next save's number goes above every pair in it, and this server's copy would beat
+    /// theirs at a later join that both match.</summary>
     internal bool KeepLate(CharacterKey character, string clientJson)
     {
         if (!_visits.TryGetValue(character, out var visit) || visit.Document.ReadOnly) return false;
@@ -372,11 +415,21 @@ internal sealed class PlayerStorageStore(WorldStore owner)
             SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: late client copy unusable, the player keeps it: {e.Message}");
             return false;
         }
-        var covered = visit.Document.Covers(late);
+        if (late.ReadOnly)
+        {
+            SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: late client copy was saved by a newer Kiln, the player keeps it");
+            return false;
+        }
+        if (StaysApart(character, visit, late, late: true))
+        {
+            visit.Document.MergeReturns(late);
+            if (!visit.Withheld) visit.Notice = ApartNotice;
+            SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: client copy (revision {late.Revision}) came after the join was decided; not restored; it holds storage this server has not had, so the player keeps it and gets no storage from here this visit");
+            return false;
+        }
         var added = visit.Document.KeepAsHistory(late);
-        SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: client copy came after the join timeout; not restored, {added} pair(s) kept as history" +
-            (covered ? "" : "; it holds storage this server has not had, so the player keeps it and gets no storage from here this visit"));
-        return covered;
+        SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: client copy came after the join was decided; not restored, {added} pair(s) kept as history");
+        return true;
     }
 
     private void Restore(Visit visit, bool paired, string source)

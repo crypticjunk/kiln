@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// kiln#436, second half (0.2.0-dev.33.32): the offer is asked for after the window too, and what a late offer may change.
+// kiln#436, second half (0.2.0-dev.33.31): the offer is asked for after the window too, and what a late offer may change.
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -28,12 +28,13 @@ public sealed partial class PlayerStorageStoreTests
 
     // ---- a late offer ----
 
+    /// <summary>A bag with one item (0: empty).</summary>
     private static JsonObject Holds(int item) => new()
     {
         ["mod:bag"] = new JsonObject
         {
             ["slots"] = 8, ["refs"] = new JsonObject(),
-            ["records"] = new JsonArray(new JsonObject { ["s"] = 0, ["b64"] = Convert.ToBase64String([0, (byte)item, 0, 0, 0, 1, 0, 0]), ["item"] = item, ["n"] = 1 }),
+            ["records"] = item == 0 ? new JsonArray() : new JsonArray(new JsonObject { ["s"] = 0, ["b64"] = Convert.ToBase64String([0, (byte)item, 0, 0, 0, 1, 0, 0]), ["item"] = item, ["n"] = 1 }),
         },
     };
 
@@ -55,7 +56,9 @@ public sealed partial class PlayerStorageStoreTests
 
         /// <param name="server">The server's stored copy (null: a first visit).</param>
         /// <param name="theirs">The storage the player's file holds.</param>
-        internal LateVisit(PlayerStorageDocument? server, PlayerStorageDocument theirs, long theirRevision, long serverRevision, bool restored = true)
+        /// <param name="noChannel">The window closed at once: the client's Kiln had not opened the channel yet.</param>
+        internal LateVisit(PlayerStorageDocument? server, PlayerStorageDocument theirs, long theirRevision, long serverRevision, bool restored = true,
+            bool noChannel = false)
         {
             var store = InstanceHarness.Store.Storage;
             store.Native = Native;
@@ -69,6 +72,7 @@ public sealed partial class PlayerStorageStoreTests
             }, null);
             CharacterStore.Merge(Key, new Dictionary<string, Dictionary<string, string>> { ["sword-mod"] = new() { ["kills"] = "5" } });
             CharacterStore.SetRevision(Key, serverRevision);
+            if (noChannel) WindowOf(Player).Poll(CharacterSync.Clock(), true);
             Arrive(restored);
         }
 
@@ -86,14 +90,29 @@ public sealed partial class PlayerStorageStoreTests
         internal void Restore() => typeof(CharacterSync).GetMethod("RestoreStorage", Hidden)!.Invoke(null, [Player.Session]);
 
         /// <summary>A new session of the same character, as after leaving and joining again.</summary>
-        internal void Rejoin()
+        /// <param name="inTime">Their bag, when the offer comes in time (null: the window runs out again).</param>
+        internal void Rejoin(string? inTime = null)
         {
+            CharacterSync.Returned(Key);
             var type = Player.Session.GetType();
             var next = Activator.CreateInstance(type, Hidden, null, [Key, new EntityId(1), "hosted player"], null)!;
             type.GetField("Local")!.SetValue(next, true);
             HostedSession.Sessions[1u] = next;
             typeof(HostedSession).GetField("Session", Hidden)!.SetValue(Player, next);
-            Arrive();
+            if (inTime is null)
+            {
+                Arrive();
+                return;
+            }
+            Native.JoinWitness = inTime;
+            Offers();
+        }
+
+        /// <summary>The character leaves; the last save was its leave save.</summary>
+        internal void Leave()
+        {
+            Close(Player.Session);
+            HostedSession.Sessions.Clear();
         }
 
         internal void Offers() => Offer(Player);
@@ -108,8 +127,13 @@ public sealed partial class PlayerStorageStoreTests
 
         internal CharacterSidecar.Contents File => CharacterSidecar.Load(Key.Id);
 
-        internal int FileItem =>
-            (int)JsonNode.Parse(File.Mods["kiln-items"]["storage"])!["current"]!["storages"]!["mod:bag"]!["records"]![0]!["item"]!.GetValue<long>();
+        internal int FileItem => ItemOf(JsonNode.Parse(File.Mods["kiln-items"]["storage"])!["current"]!["storages"]!);
+
+        /// <summary>What the last join put into the player's live storage.</summary>
+        internal int LiveItem => ItemOf(Native.Restored!);
+
+        private static int ItemOf(JsonNode bags) =>  // (parsed again: a node made in memory keeps the number type it was made with)
+            JsonNode.Parse(bags.ToJsonString())!["mod:bag"]?["records"]?.AsArray() is { Count: > 0 } records ? records[0]!["item"]!.GetValue<int>() : 0;
 
         internal string Kills => CharacterStore.Snapshot(Key)["sword-mod"]["kills"];
 

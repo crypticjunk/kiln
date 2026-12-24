@@ -21,9 +21,11 @@ public sealed partial class PlayerStorageStoreTests
         v.Save("played", item: 8);
         v.Save("more", item: 6);
         Assert.Equal(9, v.FileItem);
-        Assert.Contains(InstanceHarness.Store.Storage.Read(v.Key)!.Data["history"]!.AsArray().OfType<JsonObject>(),
-            p => p["witness"]!.GetValue<string>() == "home");
-        // the next visit misses the window too: that the server now has the pair as history does not make it safe to replace
+        // Not even as history: the server's number would go above the player's, and win where both copies match.
+        var ours = InstanceHarness.Store.Storage.Read(v.Key)!;
+        Assert.DoesNotContain(ours.Data["history"]!.AsArray().OfType<JsonObject>(), p => p["witness"]!.GetValue<string>() == "home");
+        Assert.InRange(ours.Revision, 1, 20);
+        // the next visit misses the window too
         v.Rejoin();
         v.Offers();
         v.Save("again", item: 8);
