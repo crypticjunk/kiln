@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "side": "client",
+  "extends": "server.d/world-calls.json",
+  "comment": "Game functions other loaders' mods call or hook, for kiln.gate.functions. Found on client 27410447 and server 27410843.",
+  "symbols": {
+    "world/ServerCursorSystem": {
+      "comment": "A system only the world's owner runs, each tick. Any other sign of \"the world runs here\" serves the mod as well; the parameters' meaning is not known.",
+      "find": [
+        {
+          "pattern": "40 55 41 54 48 8D AC 24 C8 E6 FF FF B8 38 1A 00 00"
+        }
+      ]
+    }
+  },
+  "constants": {},
+  "features": {}
+}

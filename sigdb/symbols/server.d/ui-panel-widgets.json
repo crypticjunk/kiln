@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "side": "server",
+  "comment": "Game functions other loaders' mods call or hook, for kiln.gate.functions. Found on client 27410447 and server 27410843.",
+  "symbols": {
+    "ui/CloseKeyboard": {
+      "comment": "Closes the platform's on-screen keyboard opened for a text field.",
+      "find": [
+        {
+          "pattern": "48 89 5C 24 08 48 89 74 24 18 89 54 24 10 57 48 83 EC 50"
+        }
+      ]
+    }
+  },
+  "constants": {},
+  "features": {}
+}
