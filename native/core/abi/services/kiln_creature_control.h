@@ -249,7 +249,7 @@ enum { KILN_FLIGHT_FALLING = 6 };
  * enough for its world area to be active). The flight stays in force and resumes when the server moves the body again.
  * ReadFlight reports KILN_FLIGHT_SUSPENDED with KILN_FLIGHT_NOT_READY and zero velocity/commanded velocity;
  * drive_flight_velocity keeps returning KILN_FLIGHT_ACCEPTED (storing the order for resume, compatible with
- * 0.2.0-dev.33.28-33.30 callers); inspect_flight keeps reporting the underlying phase. */
+ * 0.2.0-dev.33.28-33.31 callers); inspect_flight keeps reporting the underlying phase. */
 enum { KILN_FLIGHT_SUSPENDED = 7 };
 
 enum { KILN_TAKE_OFF_LIFT = 0, KILN_TAKE_OFF_RUNNING = 1 };

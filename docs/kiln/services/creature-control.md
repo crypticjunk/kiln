@@ -448,7 +448,7 @@ on where the creature stands in its cell; height alone does not unload it). The 
 the creature in place then. The flight stays in force: `ReadFlight` reports `FlightPhase.Suspended`,
 `FlightResult.NotReady` and zero `Velocity` / `CommandedVelocity` (and `FlightPhaseChangedEvent` fires
 `Airborne` → `Suspended`), while `DriveFlightVelocity` still returns `FlightResult.Accepted` (accepting each step's
-order so 0.2.0-dev.33.28–33.30 callers do not drop their flight and resume at their commanded velocity on the first ready
+order so 0.2.0-dev.33.28–33.31 callers do not drop their flight and resume at their commanded velocity on the first ready
 step) and `InspectFlight` keeps reporting the underlying phase. It goes on by itself once the server moves the body again. After
 30 seconds it is over (`LostAuthority`). A dead or removed creature ends its flight at once.
 
