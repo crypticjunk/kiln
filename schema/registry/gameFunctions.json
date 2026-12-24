@@ -28070,6 +28070,2546 @@
         }
       ],
       "returns": "void"
+    },
+    {
+      "id": "ui.mapInput",
+      "displayName": "World Map Input",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MapInput",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "override"
+      ],
+      "doc": "Handles the mouse and keys on the open world map for this frame: panning, zooming, clicks on markers.",
+      "params": [
+        {
+          "name": "widget",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "mapState",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.mapFilterMenu",
+      "displayName": "Map Filter Menu",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MapFilterMenu",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "override"
+      ],
+      "doc": "Draws the box with the marker filters on the world map.",
+      "params": [
+        {
+          "name": "mapState",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.mapMarkerMenu",
+      "displayName": "Map Marker Menu",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MapMarkerMenu",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Fills the list of entries for the menu that opens on a map marker (Remove Marker, Travel...). ui.menuEntryMake makes an entry (0x50 bytes).",
+      "params": [
+        {
+          "name": "entries",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "mapState",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "marker",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "markers.mapPlayers",
+      "displayName": "Map Player Markers",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "markers/MapPlayers",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Builds the list of player arrows the world map draws this frame: listOut is {entries, u64 count}.",
+      "params": [
+        {
+          "name": "listOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "mapState",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "markers.mapPinDraw",
+      "displayName": "Map Pin Draw",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "markers/MapPinDraw",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after",
+        "override"
+      ],
+      "doc": "Draws one pin of the world map. pin: marker pointer at 0x08, f32[2] position at 0x1c, f32[2] label position at 0x24.",
+      "params": [
+        {
+          "name": "mapState",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "pin",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "boxOut",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "u64"
+    },
+    {
+      "id": "markers.mapPlateDraw",
+      "displayName": "Map Name Plate Draw",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "markers/MapPlateDraw",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Draws the name plate under a marker on the world map; rect is {x, y, width, height}.",
+      "params": [
+        {
+          "name": "widget",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "entry",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "rect",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "markers.typeRecord",
+      "displayName": "Map Marker Type Record",
+      "side": "both",
+      "thread": "clientMain",
+      "symbol": "markers/TypeRecord",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "after",
+        "override"
+      ],
+      "doc": "Returns the 0x50-byte record of a marker type by its hash (icon, colour, size), null for an unknown type.",
+      "params": [
+        {
+          "name": "type",
+          "type": "u32",
+          "reg": "ecx"
+        },
+        {
+          "name": "markerTypes",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "ui.frameSetSize",
+      "displayName": "UI Frame Set Size",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/FrameSetSize",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Sets a widget's size; size is two f32 in one value (width low, height high). A mod that places a box itself then writes its position at widget+0x70.",
+      "params": [
+        {
+          "name": "widget",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "size",
+          "type": "u64",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.drawImageColour",
+      "displayName": "Draw Image In Colour",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/DrawImageColour",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Draws a picture into a rectangle ({x, y, width, height}) of a widget; image 0 is plain white, colour {u32 ABGR, f32 brightness}.",
+      "params": [
+        {
+          "name": "widget",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "rect",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "image",
+          "type": "u32",
+          "reg": "r8d"
+        },
+        {
+          "name": "colour",
+          "type": "u64",
+          "reg": "r9"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.drawImageRef",
+      "displayName": "Draw Image By Reference",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/DrawImageRef",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "The same as ui.drawImageColour with the image id and the colour passed by pointer.",
+      "params": [
+        {
+          "name": "widget",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "rect",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "image",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "colour",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.errorRespond",
+      "displayName": "Error Window Respond",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/ErrorRespond",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Answers the open error window as if its button was pressed (7 = OK). Only the first answer counts.",
+      "params": [
+        {
+          "name": "uiBundle",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "response",
+          "type": "u8",
+          "reg": "dl"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.focusGroupBegin",
+      "displayName": "Focus Group Begin",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/FocusGroupBegin",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Opens a group of widgets the controller moves between; config: u32 mode at 0, u64 columns at 0x18.",
+      "params": [
+        {
+          "name": "group",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "config",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "ui.playSelectTile",
+      "displayName": "Play Screen Tile",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/PlaySelectTile",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Draws a picture tile of the Play screen in the current widget; true when it was clicked.",
+      "params": [
+        {
+          "name": "picture",
+          "type": "constOpaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "scale",
+          "type": "f32",
+          "reg": "xmm1"
+        },
+        {
+          "name": "interactive",
+          "type": "bool",
+          "reg": "r8b"
+        },
+        {
+          "name": "hint",
+          "type": "bool",
+          "reg": "r9b"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "ui.playSelectTileTexts",
+      "displayName": "Play Screen Tile Texts",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/PlaySelectTileTexts",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Draws the title, description and hint of a Play screen tile.",
+      "params": [
+        {
+          "name": "title",
+          "type": "constOpaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "hint",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "flag",
+          "type": "bool",
+          "reg": "r9b"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.pushTextCommand",
+      "displayName": "Push Text Command",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/PushTextCommand",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Sends the typed text of a menu field ({bytes, length}) to the menu's state machine; 0 when it was not taken.",
+      "params": [
+        {
+          "name": "uiRoot",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "text",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "u64"
+    },
+    {
+      "id": "ui.closeServerBrowser",
+      "displayName": "Close Server Browser",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/CloseServerBrowser",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Leaves the server list.",
+      "params": [
+        {
+          "name": "uiRoot",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "ui.hudShroudTimer",
+      "displayName": "Shroud Timer Bar",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/HudShroudTimer",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Draws the bar with the time left in the Shroud.",
+      "params": [
+        {
+          "name": "params",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "players.travelRefusal",
+      "displayName": "Travel Refusal Mask",
+      "side": "both",
+      "thread": "any",
+      "symbol": "players/TravelRefusal",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "after"
+      ],
+      "doc": "Writes why a player can't fast travel now into maskOut (u8 bits: 1 in the Shroud, 2 falling, 4 under water) and returns maskOut.",
+      "params": [
+        {
+          "name": "maskOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "shroudLevel",
+          "type": "s8",
+          "reg": "dl"
+        },
+        {
+          "name": "state",
+          "type": "u64",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "world.shroudClear",
+      "displayName": "Shroud Sample Clear",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "world/ShroudClear",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "after",
+        "override"
+      ],
+      "doc": "Whether a Shroud sample at a place counts as clear. The build cursor asks it for its zone test, its only caller.",
+      "params": [
+        {
+          "name": "sample",
+          "type": "constOpaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "players.jumpStep",
+      "displayName": "Jump Step",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/JumpStep",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "One step of jumping and falling for a character; motion is its DynamicLocomotion (jump count, last jump time).",
+      "params": [
+        {
+          "name": "context",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "motion",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "a",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "b",
+          "type": "opaquePtr",
+          "reg": "r9"
+        },
+        {
+          "name": "c",
+          "type": "opaquePtr",
+          "reg": "stack0"
+        },
+        {
+          "name": "now",
+          "type": "s64",
+          "reg": "stack1"
+        },
+        {
+          "name": "pressed",
+          "type": "bool",
+          "reg": "stack2"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 3
+    },
+    {
+      "id": "players.terminalFallSpeed",
+      "displayName": "Terminal Fall Speed",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/TerminalFallSpeed",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "The speed a fall ends at (20 metres a second).",
+      "params": [
+        {
+          "name": "actor",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "f32"
+    },
+    {
+      "id": "players.buttonHeld",
+      "displayName": "Player Button Test",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/ButtonHeld",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Whether a button of the player's input is pressed (32 jump, 37 glide).",
+      "params": [
+        {
+          "name": "input",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "button",
+          "type": "u8",
+          "reg": "dl"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "abilities.abilityTest",
+      "displayName": "Ability Test",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "abilities/AbilityTest",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Whether an actor can use an ability now (9 = updraft).",
+      "params": [
+        {
+          "name": "actor",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "ability",
+          "type": "u8",
+          "reg": "dl"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "abilities.startSequence",
+      "displayName": "Start Sequence",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "abilities/StartSequence",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Starts an action sequence of an actor, by the player's action system.",
+      "params": [
+        {
+          "name": "a",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "b",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "c",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "sequence",
+          "type": "u32",
+          "reg": "r9d"
+        },
+        {
+          "name": "trigger",
+          "type": "u16",
+          "reg": "stack0"
+        },
+        {
+          "name": "input",
+          "type": "u8",
+          "reg": "stack1"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 2
+    },
+    {
+      "id": "world.collectEvents",
+      "displayName": "Collect Events",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "world/CollectEvents",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Collects the events of one type for a system into a list.",
+      "params": [
+        {
+          "name": "listOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "view",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "a",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "b",
+          "type": "u64",
+          "reg": "r9"
+        },
+        {
+          "name": "c",
+          "type": "opaquePtr",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "u64",
+      "stackArgs": 1
+    },
+    {
+      "id": "world.entityComponent",
+      "displayName": "Entity Component",
+      "side": "both",
+      "thread": "any",
+      "symbol": "items/ReadOtherImpl",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Finds a component of an entity by its type: writes {pointer, row} into out (16 bytes) and returns it; the pointer is null when the entity has none.",
+      "params": [
+        {
+          "name": "out",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "registry",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "type",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "entity",
+          "type": "u32",
+          "reg": "r9d"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "world.guardedTeleportUpdate",
+      "displayName": "Teleport System",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "world/GuardedTeleportUpdate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Carries out queued teleports: moves the entity and puts its state right.",
+      "params": [
+        {
+          "name": "context",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "world.despawnCheck",
+      "displayName": "Despawn Check",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "world/DespawnCheck",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Decides which creatures are too far from every player and go.",
+      "params": [
+        {
+          "name": "context",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.outlineColour",
+      "displayName": "Outline Colour",
+      "side": "client",
+      "thread": "any",
+      "symbol": "outline/ColorConvert",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after",
+        "override"
+      ],
+      "doc": "Turns a packed colour into four f32 for the outline palette and returns colourOut.",
+      "params": [
+        {
+          "name": "colourOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "colour",
+          "type": "u32",
+          "reg": "edx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "camera.transform",
+      "displayName": "Player Camera Transform",
+      "side": "client",
+      "thread": "any",
+      "symbol": "rules/client.CameraTransform",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Works out where the player's camera is and looks for this frame and returns transformOut (s64[3] position, 32.32).",
+      "params": [
+        {
+          "name": "transformOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "camera",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "a",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "b",
+          "type": "opaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.view",
+      "displayName": "Render View",
+      "side": "client",
+      "thread": "render",
+      "symbol": "preview/InnerRender",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Draws the world as one camera sees it into a target. Everything of the frame's picture happens inside.",
+      "params": [
+        {
+          "name": "resultOut",
+          "type": "sretPtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "context",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "input",
+          "type": "opaquePtr",
+          "reg": "r9"
+        },
+        {
+          "name": "target",
+          "type": "opaquePtr",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 1
+    },
+    {
+      "id": "render.viewCreate",
+      "displayName": "Render View Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/ViewCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Makes a view (a camera with its own scene state) in the render root.",
+      "params": [
+        {
+          "name": "resultOut",
+          "type": "sretPtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "root",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "description",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.viewDestroy",
+      "displayName": "Render View Destroy",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/ViewDestroy",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before"
+      ],
+      "doc": "Destroys a view; view points to the pointer, which is cleared.",
+      "params": [
+        {
+          "name": "view",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.viewUpdate",
+      "displayName": "Render View Update",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ViewUpdate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Brings a view's camera state up to date for the frame.",
+      "params": [
+        {
+          "name": "view",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "reg": "r8d"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.sceneTick",
+      "displayName": "Render Scene Tick",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/SceneTick",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before"
+      ],
+      "doc": "Steps a view's scene for the frame before it is drawn: streaming, terrain, effects.",
+      "params": [
+        {
+          "name": "view",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.sceneReady",
+      "displayName": "Render Scene Ready",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/SceneReady",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Whether everything a scene needs for a complete picture is loaded.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "render.sceneEnvironment",
+      "displayName": "Render Scene Environment",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/SceneEnvironment",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Sets the environment light (image-based lighting) of a scene from two guids.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "environment",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.sceneBind",
+      "displayName": "Render Scene Bind",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/SceneBind",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Connects a scene to the world's terrain, water and buildings.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.sceneCreate",
+      "displayName": "Render Scene State Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/SceneStateCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Makes a scene's own state (instances, effects, streaming) from a description.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.renderScale",
+      "displayName": "Render Scale",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/RenderScale",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before"
+      ],
+      "doc": "Sets the size a view is drawn at, as a part of the full size (dynamic resolution).",
+      "params": [
+        {
+          "name": "state",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "scale",
+          "type": "f32",
+          "reg": "xmm1"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.mipSolver",
+      "displayName": "Texture Detail Solver",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/MipSolver",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "after"
+      ],
+      "doc": "Works out how sharp each texture has to be for what the camera sees.",
+      "params": [
+        {
+          "name": "task",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.projectionDescription",
+      "displayName": "Projection Description",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ProjectionDescription",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "after"
+      ],
+      "doc": "Turns a camera's lens and an aspect ratio into a projection description.",
+      "params": [
+        {
+          "name": "descriptionOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "camera",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "aspect",
+          "type": "f32",
+          "reg": "xmm2"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.projectionMatrix",
+      "displayName": "Projection Matrix",
+      "side": "both",
+      "thread": "any",
+      "symbol": "render/ProjectionMatrix",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "after"
+      ],
+      "doc": "Turns a projection description into a matrix (f32[16]).",
+      "params": [
+        {
+          "name": "matrixOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.groupCreate",
+      "displayName": "Skeleton Group Create",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/GroupCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes a group of instances that share one skeleton (by the skeleton's guid) and returns its handle.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "skeleton",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "u32"
+    },
+    {
+      "id": "render.groupPose",
+      "displayName": "Skeleton Group Pose",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/GroupPose",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Gives a skeleton group its joints for the frame; pose is {joints, u64 count}.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "group",
+          "type": "u32",
+          "reg": "edx"
+        },
+        {
+          "name": "pose",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.groupDestroy",
+      "displayName": "Skeleton Group Destroy",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/GroupDestroy",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Destroys a skeleton group.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "group",
+          "type": "u32",
+          "reg": "edx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.instanceFlag",
+      "displayName": "Render Instance Flag",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/InstanceFlag",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Sets the one-byte switch at 0x13c of a render instance.",
+      "params": [
+        {
+          "name": "scene",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "instance",
+          "type": "u32",
+          "reg": "edx"
+        },
+        {
+          "name": "on",
+          "type": "bool",
+          "reg": "r8b"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.skeletonSubmit",
+      "displayName": "Skeleton Pose Submit",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/SkeletonSubmit",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Gives a skeleton group of a view its joints for the frame: render.groupPose on the view's scene.",
+      "params": [
+        {
+          "name": "view",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "group",
+          "type": "u32",
+          "reg": "edx"
+        },
+        {
+          "name": "pose",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.brickTreeCreate",
+      "displayName": "Terrain Brick Tree Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/BrickTreeCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Makes the tree of terrain bricks a view draws the voxel world from.",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "params",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.brickTreeDestroy",
+      "displayName": "Terrain Brick Tree Destroy",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/BrickTreeDestroy",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Destroys a brick tree.",
+      "params": [
+        {
+          "name": "tree",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.fogTilesCreate",
+      "displayName": "Fog Tile Pool Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/FogTilesCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before"
+      ],
+      "doc": "Makes the pool of tiles the volumetric fog of every view lives in; the counts are three u32 at 0x20 of the description (24 x 24 x 16). Runs once, when the game starts.",
+      "params": [
+        {
+          "name": "pool",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.terrainRequest",
+      "displayName": "Terrain Request",
+      "side": "both",
+      "thread": "render",
+      "symbol": "render/TerrainRequest",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Asks for the terrain meshes in a box (f32 minimum and maximum) at a level of detail; true when they are there.",
+      "params": [
+        {
+          "name": "terrain",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "bounds",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "level",
+          "type": "u32",
+          "reg": "r8d"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "render.terrainMarkDirty",
+      "displayName": "Terrain Mark Dirty",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/TerrainMarkDirty",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe"
+      ],
+      "doc": "Marks a piece of the terrain mesh to be made again.",
+      "params": [
+        {
+          "name": "mesher",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "node",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "a",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.scopeBegin",
+      "displayName": "Render Scope Begin",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ScopeBegin",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Starts recording work for the graphics card in a scope of the caller's (a few hundred bytes on the stack) and returns it.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "graph",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "flag",
+          "type": "u8",
+          "reg": "r8b"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.scopePlan",
+      "displayName": "Render Scope Plan",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ScopePlan",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Starts the list of pictures a scope reads and writes.",
+      "params": [
+        {
+          "name": "plan",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "frame",
+          "type": "u32",
+          "reg": "r8d"
+        },
+        {
+          "name": "after",
+          "type": "u64",
+          "reg": "r9"
+        },
+        {
+          "name": "flag",
+          "type": "u8",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 1
+    },
+    {
+      "id": "render.scopePlanImage",
+      "displayName": "Render Scope Plan Image",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ScopePlanImage",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Adds a picture to a scope's plan with what it is used for.",
+      "params": [
+        {
+          "name": "plan",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "image",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "use",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.scopeCommit",
+      "displayName": "Render Scope Commit",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ScopeCommit",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Hands a scope's work to the graphics queue; ticketOut (u32) names it for render.ticketRelease.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "resultOut",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "ticketOut",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "queue",
+          "type": "opaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.scopeEnd",
+      "displayName": "Render Scope End",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ScopeEnd",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Ends a scope and frees what it held.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.ticketRelease",
+      "displayName": "Render Ticket Release",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/TicketRelease",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Gives back the ticket of committed work (u32, set to 0).",
+      "params": [
+        {
+          "name": "queue",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "ticket",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.passBegin",
+      "displayName": "Render Pass Begin",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/PassBegin",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Starts a pass that draws into a picture; name is a text for graphics tools.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "target",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "attachment",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "name",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.depthPassBegin",
+      "displayName": "Depth Pass Begin",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DepthPassBegin",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Starts a pass that only writes depth.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "depth",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "operations",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "name",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.passEnd",
+      "displayName": "Render Pass End",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/PassEnd",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Ends the pass begun last.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.copyImage",
+      "displayName": "Copy Image",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/CopyImage",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Copies a picture into another one on the graphics card.",
+      "params": [
+        {
+          "name": "commands",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "destination",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "destinationState",
+          "type": "u8",
+          "reg": "r8b"
+        },
+        {
+          "name": "source",
+          "type": "opaquePtr",
+          "reg": "r9"
+        },
+        {
+          "name": "sourceState",
+          "type": "u8",
+          "reg": "stack0"
+        },
+        {
+          "name": "regions",
+          "type": "constOpaquePtr",
+          "reg": "stack1"
+        }
+      ],
+      "returns": "void",
+      "stackArgs": 2
+    },
+    {
+      "id": "render.mapVertices",
+      "displayName": "Map Vertices",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/MapVertices",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Returns memory for count vertices of the next draw.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "layout",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "count",
+          "type": "s32",
+          "reg": "r8d"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.uploadRange",
+      "displayName": "Upload Range",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/UploadRange",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Returns memory for data of this frame's draws and writes where the graphics card finds it into range.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "range",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "use",
+          "type": "u8",
+          "reg": "r8b"
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "reg": "r9"
+        },
+        {
+          "name": "options",
+          "type": "constOpaquePtr",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 1
+    },
+    {
+      "id": "render.descriptorSet",
+      "displayName": "Descriptor Set",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DescriptorSet",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes the set of pictures and buffers a draw reads, for this frame.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "pool",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "set",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.bindingLayoutCreate",
+      "displayName": "Binding Layout Create",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/BindingLayoutCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes a layout for descriptor sets from {entries, u64 count}.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "entries",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.bindingLayoutRelease",
+      "displayName": "Binding Layout Release",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/BindingLayoutRelease",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Gives a binding layout back; layout points to the pointer.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "layout",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.vertexLayoutCreate",
+      "displayName": "Vertex Layout Create",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/VertexLayoutCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes a vertex layout from {entries, u64 count}.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "entries",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.markerBegin",
+      "displayName": "Render Marker Begin",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/MarkerBegin",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Opens a named, timed section of the frame for graphics tools.",
+      "params": [
+        {
+          "name": "marker",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "commands",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "name",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.markerEnd",
+      "displayName": "Render Marker End",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/MarkerEnd",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Closes a section opened with render.markerBegin.",
+      "params": [
+        {
+          "name": "marker",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.importImage",
+      "displayName": "Import Image",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/ImportImage",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes a picture made outside the renderer usable in its passes; viewOut is {context, u64 id}.",
+      "params": [
+        {
+          "name": "viewOut",
+          "type": "sretPtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "image",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "format",
+          "type": "u8",
+          "reg": "r9b"
+        },
+        {
+          "name": "flags",
+          "type": "u64",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 1
+    },
+    {
+      "id": "render.downloadCreate",
+      "displayName": "Image Download Create",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DownloadCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Makes a buffer that brings pictures back from the graphics card to memory.",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.downloadImage",
+      "displayName": "Image Download",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DownloadImage",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Records the copy of a picture into a download buffer.",
+      "params": [
+        {
+          "name": "scope",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "resultOut",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "download",
+          "type": "opaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "image",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        },
+        {
+          "name": "region",
+          "type": "constOpaquePtr",
+          "reg": "stack0"
+        },
+        {
+          "name": "tag",
+          "type": "constOpaquePtr",
+          "reg": "stack1"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 2
+    },
+    {
+      "id": "render.downloadPop",
+      "displayName": "Image Download Pop",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DownloadPop",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Takes the next finished download out of the buffer; false while there is none.",
+      "params": [
+        {
+          "name": "resultOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "download",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "render.downloadDestroy",
+      "displayName": "Image Download Destroy",
+      "side": "client",
+      "thread": "render",
+      "symbol": "render/DownloadDestroy",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Destroys a download buffer; download points to the pointer.",
+      "params": [
+        {
+          "name": "download",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "render.shaderModuleCreate",
+      "displayName": "Shader Module Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/ShaderModuleCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Makes a shader module from SPIR-V code. Runs while the game starts.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "options",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.pipelineShaderCreate",
+      "displayName": "Pipeline Shader Create",
+      "side": "client",
+      "thread": "any",
+      "symbol": "render/PipelineShaderCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Makes the shader of a compute pipeline from SPIR-V code. Runs while the game starts.",
+      "params": [
+        {
+          "name": "graphics",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "options",
+          "type": "opaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "render.memoryAllocate",
+      "displayName": "Render Memory Allocate",
+      "side": "both",
+      "thread": "any",
+      "symbol": "render/MemoryAllocateStrict",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "after"
+      ],
+      "doc": "Takes memory from the renderer's pool and never from anywhere else; null when the pool is full.",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "reg": "rdx"
+        },
+        {
+          "name": "alignment",
+          "type": "u64",
+          "reg": "r8"
+        },
+        {
+          "name": "options",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "build.tlsfAllocate",
+      "displayName": "Pool Allocate",
+      "side": "client",
+      "thread": "any",
+      "symbol": "build/TlsfAllocatorAllocInternal",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "after"
+      ],
+      "doc": "Takes memory from a pool allocator: {pointer, two words} in resultOut. Flag 8 lets it take general memory when the pool is full.",
+      "params": [
+        {
+          "name": "self",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "resultOut",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "reg": "r8"
+        },
+        {
+          "name": "alignment",
+          "type": "u64",
+          "reg": "r9"
+        },
+        {
+          "name": "flags",
+          "type": "u8",
+          "reg": "stack0"
+        },
+        {
+          "name": "b",
+          "type": "u8",
+          "reg": "stack1"
+        }
+      ],
+      "returns": "opaquePtr",
+      "stackArgs": 2
+    },
+    {
+      "id": "core.taskSystemCreate",
+      "displayName": "Task System Create",
+      "side": "both",
+      "thread": "any",
+      "symbol": "core/TaskSystemCreate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before"
+      ],
+      "doc": "Makes the pool of task queues; how many is a u32 at 0x20 of the description (32). Runs once, when the game starts.",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "description",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "ui.meshAllocate",
+      "displayName": "UI Mesh Allocate",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MeshAllocate",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Takes room for up to 65536 vertices and indices of this frame's interface drawing.",
+      "params": [
+        {
+          "name": "meshOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "renderer",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "vertices",
+          "type": "u64",
+          "reg": "r8"
+        },
+        {
+          "name": "indices",
+          "type": "u64",
+          "reg": "r9"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "ui.meshSubmit",
+      "displayName": "UI Mesh Submit",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MeshSubmit",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Draws a mesh made with ui.meshAllocate.",
+      "params": [
+        {
+          "name": "renderer",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "mesh",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "void"
     }
   ]
 }
