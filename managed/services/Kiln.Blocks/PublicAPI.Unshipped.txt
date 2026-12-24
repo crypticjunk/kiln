@@ -374,3 +374,14 @@ Kiln.LiveHitShape.Joint.get -> string?
 Kiln.LiveHitShape.JointIndex.get -> int
 Kiln.LiveHitShape.Name.get -> string?
 Kiln.LiveHitShape.PartEntity.get -> Kiln.EntityId
+Kiln.EntitySpeechCapabilities
+Kiln.EntitySpeechCapabilities.CreatureBubble = 4 -> Kiln.EntitySpeechCapabilities
+Kiln.EntitySpeechCapabilities.CreatureTalkMenu = 8 -> Kiln.EntitySpeechCapabilities
+Kiln.EntitySpeechCapabilities.NativeNpcBubble = 1 -> Kiln.EntitySpeechCapabilities
+Kiln.EntitySpeechCapabilities.NativeNpcMenu = 2 -> Kiln.EntitySpeechCapabilities
+Kiln.EntitySpeechCapabilities.None = 0 -> Kiln.EntitySpeechCapabilities
+Kiln.NpcTopic.OpenScreen.get -> Kiln.EntityScreenKind?
+Kiln.NpcTopic.OpenScreen.init -> void
+Kiln.NpcTopic.OpenScreenTarget.get -> Kiln.EntityId
+Kiln.NpcTopic.OpenScreenTarget.init -> void
+static Kiln.Npcs.SpeechCapabilitiesOf(Kiln.EntityId entity) -> Kiln.EntitySpeechCapabilities

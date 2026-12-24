@@ -157,6 +157,7 @@ enum: DistanceAndFaction, Voxels
 - `static Say(EntityId npc, UiText text, TimeSpan duration, SayOptions? options = null) -> SpeechResult` — As `Npcs.Say`, with a text per language (`UiText.Of(("en", "I'm starving"), ("de", "Ich verhungere"))`).
 - `static Say(EntityId npc, string text, TimeSpan duration, SayOptions? options = null) -> SpeechResult` — Shows `text` in the NPC's speech bubble for `duration` (0.5 s to 60 s), with no voice-over, also when the NPC is not...
 - `static Speech(EntityId npc) -> NpcSpeech` — The calling mod's override of the NPC's greeting bubble (a new handle each call; they all name the same override).
+- `static SpeechCapabilitiesOf(EntityId entity) -> EntitySpeechCapabilities` `1.0.0` — Reports which speech bubbles and talk menus `entity` supports: friendly NPCs (matching `Npcs.CanSpeak`) return...
 - `static SpeechOf(EntityId npc) -> SpeechMode` — What the NPC's greeting bubble does now, from every mod's overrides (a Say aside).
 - `static StopSaying(EntityId npc) -> void` — Ends the calling mod's Say over the NPC before its time (another mod's Say stays).
 - `static Topics(EntityId npc) -> NpcTopics` `0.2.33` — The calling mod's topics on the NPC's talk page in the game's dialogue menu: rows after the NPC's own (never...
@@ -183,6 +184,8 @@ enum: DistanceAndFaction, Voxels
 - `Label { get; } -> UiText` — Its text in the topic list.
 - `const MaxIdLength = 64 -> int` — The longest topic id, in characters: 64.
 - `OnPick { get; init; } -> Action<NpcTopicContext>?` — Runs on the host's tick thread when a player picks the topic (the host's own player too), as the mod that set it.
+- `OpenScreen { get; init; } -> EntityScreenKind?` `1.0.0` — Optional game entity screen to open when a player picks this topic (for example `EntityScreenKind.NpcCrafting` or...
+- `OpenScreenTarget { get; init; } -> EntityId` `1.0.0` — Optional entity whose screen `NpcTopic.OpenScreen` opens (`EntityId.None` = the NPC or creature this topic belongs to).
 - `Reply { get; init; } -> UiText?` — What the NPC answers in the speech box when a player picks it (the game's reveal, no voice-over).
 
 ## NpcTopicContext `0.2.33` — A pick of a topic: which NPC, which player, which topic.
