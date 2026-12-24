@@ -11,7 +11,8 @@
 use super::archive::is_managed_save_file;
 use super::{
     BackupReason, SaveDir, active_profile, backup_into, backup_lock, backup_relative, client_store, copy_verified,
-    files_of, kiln_restore_folder, new_build_lock, prune_in, restore_path, rfc3339, with_kiln_world_dirs,
+    files_of, kiln_restore_folder, new_build_lock, preserve_original, prune_in, restore_path, rfc3339,
+    with_kiln_world_dirs,
 };
 use crate::engine_mods::refuse_symlink_path;
 use crate::game::{GameInstall, GameKind, check_install_id};
@@ -381,7 +382,7 @@ fn verify_set_dir(dir: &Path) -> Result<SaveSetManifest> {
         let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
         refuse_symlink_path(dir, &p)?;
         let md = std::fs::symlink_metadata(&p)?;
-        if !md.file_type().is_file() {
+        if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
             return Err(Error::new(ErrorCode::Refused, format!("stashed entry is not a regular file: {}", e.rel)));
         }
         let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -556,23 +557,29 @@ fn write_empty_stash(game_id: &str, owner: &SaveOwner, dst: &Path) -> Result<Sav
     finish
 }
 
-/// Removes any leftover `.kiln-swap-*.kiln-tmp` files left by a hard crash in `all_dirs`.
-fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir]) {
-    fn sweep(dir: &Path, recursive: bool) {
+/// Removes `.kiln-swap-*.kiln-tmp` files left by a hard crash in `all_dirs`: with `staged_only` only the incoming copies
+/// (copies of a stash), never a replaced or moved-aside file.
+fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir], staged_only: bool) {
+    fn sweep(dir: &Path, recursive: bool, staged_only: bool) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let p = e.path();
-            let Ok(ft) = std::fs::symlink_metadata(&p).map(|m| m.file_type()) else { continue };
+            let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
+            if crate::quick::import_is_link(&md) {
+                continue;
+            }
             let name = e.file_name().to_string_lossy().into_owned();
-            if ft.is_file() && name.starts_with(".kiln-swap-") && name.ends_with(".kiln-tmp") {
+            let old = name.ends_with(".orig.kiln-tmp") || name.contains("-rm-");
+            if md.is_file() && name.starts_with(".kiln-swap-") && name.ends_with(".kiln-tmp") && !(staged_only && old) {
+                let _ = crate::util::make_writable(&p);
                 let _ = std::fs::remove_file(&p);
-            } else if ft.is_dir() && recursive {
-                sweep(&p, true);
+            } else if md.is_dir() && recursive {
+                sweep(&p, true, staged_only);
             }
         }
     }
     for d in with_kiln_world_dirs(install, saves) {
-        sweep(&d.path, d.recursive);
+        sweep(&d.path, d.recursive, staged_only);
     }
 }
 
@@ -591,8 +598,13 @@ struct StagedSwapFile {
     target: PathBuf,
     staged: PathBuf,
     original: PathBuf,
-    moved: bool,
+    /// `original` holds what is under `target`, which stays there until it is replaced.
+    preserved: bool,
     installed: bool,
+    /// Putting it back failed: `original` stays beside the target.
+    keep_original: bool,
+    #[cfg(windows)]
+    was_readonly: bool,
 }
 
 struct RemovedLiveFile {
@@ -603,11 +615,14 @@ struct RemovedLiveFile {
 
 /// Replaces all live managed save files with the exact verified contents of `to_manifest` (or empty if `to_manifest`
 /// has 0 entries). Stages and hashes all incoming files BEFORE renaming/moving any live file; rolls back on I/O error.
+/// An incoming file replaces the live one of its name in one rename, so that name holds a file at every moment.
+/// `rollback_failed` is set when not everything could be put back: the caller keeps the journal then.
 fn apply_set_to_live(
     install: &GameInstall,
     saves: &[SaveDir],
     to_stash_dir: Option<&Path>,
     to_manifest: Option<&SaveSetManifest>,
+    rollback_failed: &mut bool,
 ) -> Result<()> {
     let mut plan: Vec<(PathBuf, PathBuf, String, u64)> = Vec::new();
     let mut target_keys = BTreeSet::new();
@@ -685,8 +700,11 @@ fn apply_set_to_live(
                 target: target.clone(),
                 staged: staged.clone(),
                 original,
-                moved: false,
+                preserved: false,
                 installed: false,
+                keep_original: false,
+                #[cfg(windows)]
+                was_readonly: false,
             });
             std::io::copy(&mut std::fs::File::open(src)?, &mut out)?;
             out.sync_all()?;
@@ -705,8 +723,8 @@ fn apply_set_to_live(
             let parent = target.parent().ok_or_else(|| Error::invalid("live file has no parent"))?;
             let backup = parent.join(format!(".kiln-swap-{tag}-rm-{i}.kiln-tmp"));
             removed_files.push(RemovedLiveFile { target: target.clone(), backup: backup.clone(), moved: false });
-            if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
-                std::fs::rename(target, &backup)?;
+            if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
+                crate::util::rename_no_replace_new(target, &backup)?;
                 removed_files.last_mut().unwrap().moved = true;
                 touched_parents.insert(parent.to_path_buf());
             }
@@ -718,74 +736,97 @@ fn apply_set_to_live(
             return Err(Error::new(ErrorCode::Io, "SIMULATED_MID_SWAP_CRASH"));
         }
 
-        // 3. Rename incoming staged files into place.
-        for f in &mut staged_files {
+        // 3. Rename incoming staged files into place, each over the live file of its name.
+        for (_i, f) in staged_files.iter_mut().enumerate() {
+            #[cfg(test)]
+            if super::tests::RESTORE_FAIL_AT.with(|n| n.get() == Some(_i)) {
+                return Err(Error::new(ErrorCode::Io, "injected swap replacement failure"));
+            }
             if let Some(p) = f.target.parent() {
                 touched_parents.insert(p.to_path_buf());
             }
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() => {
-                    std::fs::rename(&f.target, &f.original)?;
-                    f.moved = true;
+                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                    preserve_original(&f.target, &f.original)?;
+                    f.preserved = true;
+                    // Windows replaces no read-only file
+                    #[cfg(windows)]
+                    if m.permissions().readonly() {
+                        f.was_readonly = true;
+                        crate::util::make_writable(&f.target)?;
+                    }
                 }
                 Ok(_) => return Err(Error::new(ErrorCode::Refused, "swap target is not a regular file")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
-            std::fs::rename(&f.staged, &f.target)?;
+            #[cfg(test)]
+            super::tests::power(super::tests::Step::Preserved(_i))?;
+            crate::util::rename_replace_new(&f.staged, &f.target)?;
             f.installed = true;
+            #[cfg(test)]
+            super::tests::power(super::tests::Step::Installed(_i))?;
         }
         Ok(())
     })();
 
     #[cfg(test)]
-    if run.as_ref().is_err_and(|e| e.message == "SIMULATED_MID_SWAP_CRASH") {
+    if run.as_ref().is_err_and(|e| e.message == "SIMULATED_MID_SWAP_CRASH" || super::tests::is_power_cut(e)) {
         // Hard crash: do NOT roll back so the test can exercise journal crash recovery on next open!
         return run;
     }
 
-    let mut rollback_err = None;
+    let mut rollback_err: Option<String> = None;
     if run.is_err() {
-        for f in staged_files.iter().rev() {
-            let undo = if f.moved {
-                std::fs::rename(&f.original, &f.target)
-            } else if f.installed {
-                std::fs::remove_file(&f.target)
+        for f in staged_files.iter_mut().rev().filter(|f| f.installed) {
+            let undo = if f.preserved {
+                crate::util::rename_replace_new(&f.original, &f.target).map_err(|e| e.message)
             } else {
-                Ok(())
+                std::fs::remove_file(&f.target).map_err(|e| e.to_string())
             };
+            #[cfg(test)]
+            let undo = if super::tests::ROLLBACK_FAILS.with(|x| x.get()) { Err("held".to_string()) } else { undo };
             if let Err(e) = undo {
+                f.keep_original = f.preserved;
                 rollback_err = Some(e);
             }
         }
         for r in removed_files.iter().rev() {
             if r.moved
-                && let Err(e) = std::fs::rename(&r.backup, &r.target)
+                && let Err(e) = crate::util::rename_no_replace_new(&r.backup, &r.target)
             {
-                rollback_err = Some(e);
+                rollback_err = Some(e.message);
             }
         }
     }
 
+    // the live folders' new names are on disk before a copy of the old content goes, and before the journal says so
+    for d in &created_dirs {
+        if let Some(p) = d.parent() {
+            touched_parents.insert(p.to_path_buf());
+        }
+    }
+    let flushed = touched_parents.iter().fold(true, |ok, p| (!p.is_dir() || crate::durable::flush_dir(p).is_ok()) && ok);
     for f in &staged_files {
+        let _ = crate::util::make_writable(&f.staged);
         let _ = std::fs::remove_file(&f.staged);
-        if run.is_ok() {
+        if !f.keep_original && flushed {
+            let _ = crate::util::make_writable(&f.original);
             let _ = std::fs::remove_file(&f.original);
+        }
+        #[cfg(windows)]
+        if run.is_err() && !f.keep_original && f.was_readonly {
+            super::restore_readonly(&f.target);
         }
     }
     if run.is_ok() {
-        for r in &removed_files {
-            if r.moved {
-                let _ = std::fs::remove_file(&r.backup);
+        if flushed {
+            for r in &removed_files {
+                if r.moved {
+                    let _ = crate::util::make_writable(&r.backup);
+                    let _ = std::fs::remove_file(&r.backup);
+                }
             }
-        }
-        for d in &created_dirs {
-            if let Some(p) = d.parent() {
-                touched_parents.insert(p.to_path_buf());
-            }
-        }
-        for p in touched_parents {
-            let _ = crate::durable::flush_dir(&p);
         }
         for label in ["kiln-worlds", "kiln-terrain"] {
             if let Some(rel) = kiln_restore_folder(label) {
@@ -802,6 +843,7 @@ fn apply_set_to_live(
     }
 
     if let Some(e) = rollback_err {
+        *rollback_failed = true;
         return Err(Error::new(
             ErrorCode::Io,
             format!("save swap failed and rollback needs recovery: {e}"),
@@ -836,7 +878,7 @@ pub(super) fn recover_pending_locked(
         ));
     }
 
-    cleanup_swap_temps(install, saves);
+    cleanup_swap_temps(install, saves, journal.phase != SwapPhase::Committed);
 
     if journal.phase == SwapPhase::Committed {
         let state = SavesOwnerState {
@@ -879,7 +921,25 @@ pub(super) fn recover_pending_locked(
         (journal.from.clone(), Some(from_path), Some(m), "restored")
     };
 
-    apply_set_to_live(install, saves, chosen_dir.as_deref(), chosen_manifest.as_ref())?;
+    // Since the crash the game may have run without Kiln: what neither set holds is copied before it is replaced.
+    let held: Vec<SaveSetManifest> = [&journal.from, &journal.to]
+        .into_iter()
+        .filter_map(|o| verify_set_dir_for(dirs, install, o, &stash_dir(dirs, &install.id, o)).ok())
+        .collect();
+    let store = client_store(dirs, install, active_profile(dirs, install));
+    let played = if every_live_file_in(install, saves, &held)? {
+        None
+    } else {
+        let all_dirs = with_kiln_world_dirs(install, saves);
+        let note = "before finishing an interrupted save switch";
+        Some(backup_into(&store, &all_dirs, BackupReason::ProfileSwap, Some(note), None, None)?.id)
+    };
+
+    apply_set_to_live(install, saves, chosen_dir.as_deref(), chosen_manifest.as_ref(), &mut false)?;
+    cleanup_swap_temps(install, saves, false);
+    if let Some(id) = &played {
+        let _ = prune_in(&store, Some(id));
+    }
     let state = SavesOwnerState {
         format: 1,
         game_id: install.id.clone(),
@@ -890,11 +950,28 @@ pub(super) fn recover_pending_locked(
     write_owner_state(dirs, &state)?;
     remove_journal(dirs, &install.id)?;
 
-    Ok(Some(format!(
+    let mut note = format!(
         "Recovered an interrupted profile save switch and {direction} {} saves cleanly (safety backup: {}).",
         chosen_owner.label(),
         journal.backup_id
-    )))
+    );
+    if let Some(id) = played {
+        note.push_str(&format!(" Saves changed since the interruption are in backup {id}."));
+    }
+    Ok(Some(note))
+}
+
+/// Whether every managed file now live is held, byte for byte, by one of `sets` under its folder and name.
+fn every_live_file_in(install: &GameInstall, saves: &[SaveDir], sets: &[SaveSetManifest]) -> Result<bool> {
+    for (label, rel, abs) in collect_managed_files(install, saves)? {
+        let (sha, size) = hash::sha256_file(&abs)?;
+        let held = sets.iter().flat_map(|m| &m.entries)
+            .any(|e| e.dir == label && e.rel == rel && e.size == size && e.sha256.eq_ignore_ascii_case(&sha));
+        if !held {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn recover_pending_in(
@@ -1068,16 +1145,26 @@ fn execute_swap_locked(
     write_journal(dirs, &journal)?;
 
     // Phase 4: Atomically apply incoming save set to live save folders.
+    let mut rollback_failed = false;
     let apply_res = apply_set_to_live(
         install,
         saves,
         to_manifest.as_ref().map(|_| to_stash.as_path()),
         to_manifest.as_ref(),
+        &mut rollback_failed,
     );
     if let Err(e) = apply_res {
         #[cfg(test)]
-        if e.message == "SIMULATED_MID_SWAP_CRASH" {
+        if e.message == "SIMULATED_MID_SWAP_CRASH" || super::tests::is_power_cut(&e) {
             return Err(e);
+        }
+        // Half put back: the journal stays, so the next start finishes it, and no later switch stashes the mix over
+        // the outgoing owner's verified set.
+        if rollback_failed {
+            return Err(Error::new(
+                e.code,
+                format!("{}; safety backup: {}. Kiln puts your saves back at its next start", e.message, backup.id),
+            ));
         }
         // Ordinary error was rolled back inside apply_set_to_live: clear journal and report safety backup.
         let _ = remove_journal(dirs, &install.id);
@@ -2082,5 +2169,124 @@ mod tests {
         // Switching back to Main restores original world cleanly.
         profile::activate(&env.dirs, &main_prof.id, &env.install).unwrap();
         assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-main-world");
+    }
+
+    // ---- power cuts (0.2.0-dev.33.31) ----
+
+    use super::super::tests::{ROLLBACK_FAILS, RESTORE_FAIL_AT, Step, cut_after, is_power_cut};
+
+    const SHARED_WORLD: &[u8] = b"SV2C-shared-world";
+    const OWN_WORLD: &[u8] = b"SV2C-creative-world";
+
+    /// Shared's world and character live, another world and character of the same names in Creative's set.
+    fn two_worlds(name: &str) -> (TempEnv, SaveOwner) {
+        let env = TempEnv::new(name);
+        let creative = profile::create(&env.dirs, "Creative", None).unwrap();
+        let regular = profile::create(&env.dirs, "Regular", None).unwrap();
+        profile::activate(&env.dirs, &regular.id, &env.install).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        std::fs::write(env.remote.join("character0.ksd"), b"SV2C-shared-char").unwrap();
+        set_profile_isolation_in(&env.dirs, &creative.id, Some((&env.install, &env.saves)), true,
+            Some(SeedMode::CopyCurrent), &|| Ok(false)).unwrap();
+        let own = SaveOwner::Profile { profile_id: creative.id };
+        switch(&env, &own).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), OWN_WORLD).unwrap();
+        std::fs::write(env.remote.join("character0.ksd"), b"SV2C-creative-char").unwrap();
+        switch(&env, &SaveOwner::Shared).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        (env, own)
+    }
+
+    fn switch(env: &TempEnv, to: &SaveOwner) -> Result<SwapReport> {
+        sync_for_owner_in(&env.dirs, &env.install, &env.saves, to, &|| Ok(false))
+    }
+
+    fn recover(env: &TempEnv) -> Result<Option<String>> {
+        recover_pending_in(&env.dirs, &env.install, &env.saves, &|| Ok(false))
+    }
+
+    /// Whether any file under `dir` holds exactly `content`.
+    fn found_in(dir: &Path, content: &[u8]) -> bool {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() { found_in(&p, content) } else { std::fs::read(&p).is_ok_and(|c| c == content) }
+        })
+    }
+
+    #[test]
+    fn a_power_cut_at_any_step_of_a_save_switch_leaves_the_world_under_its_name() {
+        let steps = [Step::Preserved(0), Step::Installed(0), Step::Preserved(1), Step::Installed(1)];
+        for (n, step) in steps.into_iter().enumerate() {
+            let (env, own) = two_worlds(&format!("power-{n}"));
+            cut_after(step);
+            assert!(is_power_cut(&switch(&env, &own).unwrap_err()), "{step:?}");
+            let world = std::fs::read(env.remote.join("world0.ksd"))
+                .unwrap_or_else(|e| panic!("{step:?}: the world is gone: {e}"));
+            assert!(world == SHARED_WORLD || world == OWN_WORLD, "{step:?}: {world:?}");
+            let character = std::fs::read(env.remote.join("character0.ksd"))
+                .unwrap_or_else(|e| panic!("{step:?}: the character is gone: {e}"));
+            assert!(character.starts_with(b"SV2C-"), "{step:?}");
+            let backups = count_backups(&env);
+            // the next start undoes the switch (no profile was committed); nothing new was made, so no new backup
+            assert!(recover(&env).unwrap().is_some(), "{step:?}");
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD, "{step:?}");
+            assert_eq!(count_backups(&env), backups, "{step:?}");
+            switch(&env, &own).unwrap();
+            assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD, "{step:?}");
+        }
+    }
+
+    fn count_backups(env: &TempEnv) -> usize {
+        crate::saves::backups(&env.dirs, &env.install).unwrap().len()
+    }
+
+    #[test]
+    fn recovery_keeps_what_was_played_after_the_crash() {
+        let (env, own) = two_worlds("played-on");
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        // the player starts the game without Kiln and plays on
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        // in the list the player restores from, named in what recovery says, with the bytes on disk
+        let kept = crate::saves::backups(&env.dirs, &env.install).unwrap().into_iter()
+            .find(|b| b.note.as_deref() == Some("before finishing an interrupted save switch"))
+            .expect("the hours played are in a backup");
+        assert!(said.contains(&kept.id), "{said}");
+        assert!(found_in(&env.dirs.root, b"SV2C-hours-of-play"), "the hours played are on disk");
+    }
+
+    #[test]
+    fn a_save_switch_that_cannot_roll_back_is_finished_at_the_next_start() {
+        let (env, own) = two_worlds("stuck");
+        RESTORE_FAIL_AT.with(|n| n.set(Some(1)));
+        ROLLBACK_FAILS.with(|f| f.set(true));
+        let failed = switch(&env, &own).unwrap_err();
+        RESTORE_FAIL_AT.with(|n| n.set(None));
+        ROLLBACK_FAILS.with(|f| f.set(false));
+        assert!(failed.message.contains("needs recovery"), "{failed:?}");
+        assert!(journal_path(&env.dirs, &env.install.id).is_file(), "the switch is still to be undone");
+        recover(&env).unwrap().unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert_eq!(std::fs::read(env.remote.join("character0.ksd")).unwrap(), b"SV2C-shared-char");
+        switch(&env, &own).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+    }
+
+    #[test]
+    fn recovery_removes_no_moved_aside_file_before_its_set_is_checked() {
+        let env = TempEnv::new("aside-kept");
+        let creative = profile::create(&env.dirs, "Creative", None).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        set_profile_isolation_in(&env.dirs, &creative.id, Some((&env.install, &env.saves)), true, Some(SeedMode::Empty),
+            &|| Ok(false)).unwrap();
+        CRASH_MID_SWAP.with(|c| c.set(true));
+        switch(&env, &SaveOwner::Profile { profile_id: creative.id.clone() }).unwrap_err();
+        // the stashed copy of the live set is damaged: the files the switch moved aside are what is left beside the game
+        let stashed = stash_dir(&env.dirs, &env.install.id, &SaveOwner::Shared).join("steam-12345/world0.ksd");
+        std::fs::write(&stashed, b"damaged").unwrap();
+        recover(&env).unwrap_err();
+        assert!(found_in(&env.remote, SHARED_WORLD));
     }
 }
