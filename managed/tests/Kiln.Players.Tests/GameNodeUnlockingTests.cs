@@ -79,14 +79,46 @@ public sealed class GameNodeUnlockingTests : IDisposable
     }
 
     [Fact]
-    public void NotifyPlayerDeliversReasonThroughOverride()
+    public void NotifyPlayerDeliversReasonThroughOverrideAndTriggersRemoteResyncForNonZeroNode()
     {
         var delivered = new List<(EntityId Player, uint Node, string Reason)>();
+        var resynced = new List<(EntityId Player, uint Node)>();
         GameNodeUnlockingHost.NotifyOverride = (p, n, r) => delivered.Add((p, n, r));
+        GameNodeUnlockingHost.ResyncOverrideForTests = (p, n) => resynced.Add((p, n));
 
         GameNodeUnlockingHost.NotifyPlayer(new EntityId(42), 0x12345678u, "Not enough Utility points");
+        // node == 0 is a login-reset notice: still delivered to player, does not trigger per-node unlock resync.
+        GameNodeUnlockingHost.NotifyPlayer(new EntityId(42), 0u, "Tree reset for free");
 
-        Assert.Single(delivered);
+        Assert.Equal(2, delivered.Count);
         Assert.Equal((new EntityId(42), 0x12345678u, "Not enough Utility points"), delivered[0]);
+        Assert.Equal((new EntityId(42), 0u, "Tree reset for free"), delivered[1]);
+        Assert.Single(resynced);
+        Assert.Equal((new EntityId(42), 0x12345678u), resynced[0]);
+    }
+
+    [Fact]
+    public void ThrowingHandlerIsIsolatedAndLaterHandlerCanStillCancel()
+    {
+        using var sub1 = Events.On<GameNodeUnlockingEvent>(_ => throw new InvalidOperationException("bad handler"));
+        using var sub2 = Events.On<GameNodeUnlockingEvent>(ev =>
+        {
+            ev.Reason = "blocked by second handler";
+            ev.Cancel();
+        });
+
+        var result = GameNodeUnlockingHost.Evaluate(new EntityId(9), 0x55550001u, 0, 1, 2, isShadow: true);
+        Assert.False(result.Allow);
+        Assert.Equal("blocked by second handler", result.Reason);
+    }
+
+    [Fact]
+    public void SoleThrowingHandlerAllowsUnlockWithoutCrashing()
+    {
+        using var sub = Events.On<GameNodeUnlockingEvent>(_ => throw new InvalidOperationException("boom"));
+
+        var result = GameNodeUnlockingHost.Evaluate(new EntityId(9), 0x55550002u, 0, 0, 1, isShadow: false);
+        Assert.True(result.Allow);
+        Assert.Equal("", result.Reason);
     }
 }

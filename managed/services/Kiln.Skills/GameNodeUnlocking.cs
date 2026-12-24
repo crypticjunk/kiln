@@ -10,9 +10,12 @@ namespace Kiln;
 /// <summary>A player is about to unlock a node of the game's own skill tree (or a shadow node), after reachability and
 /// point checks passed and before the unlock is applied. Call <see cref="CancelableEvent.Cancel"/> and set
 /// <see cref="Reason"/> to refuse it; the player is shown <see cref="Reason"/> (a toast on Kiln clients, or a chat
-/// message on vanilla clients). Fires on the server (or hosting client) from the game's skill-tree thread or the tick
-/// thread (<see cref="AnyThreadAttribute"/>). Never fires for unlearns, respecs, login migration, or forced
-/// <see cref="Progression.Unlock"/> calls. Since 1.0 (kiln#393).</summary>
+/// message on vanilla clients) and remote clients are resynced to the server's authoritative shadow/pool state. Fires
+/// on the server (or hosting client) synchronously on the game's skill-tree thread or the tick thread
+/// (<see cref="AnyThreadAttribute"/>); keep handlers fast and non-blocking (avoid disk/network I/O or locks held by
+/// the tick thread). Throwing handlers are isolated and logged by the event bus without crashing the unlock thread.
+/// Never fires for unlearns, respecs, login migration, or forced <see cref="Progression.Unlock"/> calls. Since 1.0
+/// (kiln#393).</summary>
 [AnyThread]
 public sealed class GameNodeUnlockingEvent : CancelableEvent
 {
@@ -86,6 +89,7 @@ internal static unsafe class GameNodeUnlockingHost
 
     // Test seams for offline unit testing without native host.
     internal static Action<EntityId, uint, string>? NotifyOverride;
+    internal static Action<EntityId, uint>? ResyncOverrideForTests;
 
     public static void Start()
     {
@@ -208,14 +212,32 @@ internal static unsafe class GameNodeUnlockingHost
         }
     }
 
+    internal static void ResyncRemoteClient(EntityId player, uint node)
+    {
+        if (node == 0 || player.IsNone) return;
+        if (ResyncOverrideForTests is { } ov)
+        {
+            ov(player, node);
+            return;
+        }
+        if (Kiln.Client.Available && Kiln.Client.IsHosting && TalentNet.IsHostEntity(player)) return;
+        // Reconcile any locally predicted shadow unlock (1.0 & 33.x clients) and pool totals (1.0 clients).
+        GameShadow.ResyncClient(player);
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: true);
+    }
+
     internal static void NotifyPlayer(EntityId player, uint node, string reason)
     {
+        if (node != 0) ResyncRemoteClient(player, node);
         if (NotifyOverride is { } ov)
         {
             ov(player, node, reason);
             return;
         }
-        SkillsInternals.Info($"game-tree unlock 0x{node:x8} for entity {player} refused: {reason}");
+        if (node == 0)
+            SkillsInternals.Info($"game-tree login check for entity {player}: {reason}");
+        else
+            SkillsInternals.Info($"game-tree unlock 0x{node:x8} for entity {player} refused: {reason}");
         try
         {
             if (Kiln.Client.Available && Kiln.Client.IsHosting && TalentNet.IsHostEntity(player))
@@ -261,6 +283,7 @@ internal static unsafe class GameNodeUnlockingHost
     internal static void ResetForTests()
     {
         NotifyOverride = null;
+        ResyncOverrideForTests = null;
         PoolLookup = null;
         _refusalSeq = 0;
         _armed = false;
