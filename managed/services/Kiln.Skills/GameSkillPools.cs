@@ -78,6 +78,11 @@ public readonly record struct GamePoolPoints(string PoolId, string DisplayName, 
 }
 
 /// <summary>One pool entry sent from server to Kiln 1.0 clients on <c>kiln:skills</c> v1. Since 1.0 (kiln#393).</summary>
+/// <param name="PoolId">The pool's identifier (never null).</param>
+/// <param name="DisplayName">The player-facing pool name (never null; falls back to the pool's identifier).</param>
+/// <param name="Total">The points the player has in this pool, spent ones included.</param>
+/// <param name="Spent">The points of this pool the player has spent.</param>
+/// <param name="ColorHex">The pool's colour as text (<c>#RRGGBB</c> or <c>#RRGGBBAA</c>), or null: the pool has none.</param>
 public sealed record GamePoolClientEntry(string PoolId, string DisplayName, int Total, int Spent, string? ColorHex)
 {
     private readonly string _poolId = PoolId ?? "";
@@ -102,6 +107,10 @@ public sealed record GamePoolClientEntry(string PoolId, string DisplayName, int 
 /// node-to-pool assignments, and the total game-point discount of pool-paid levels for client prediction. Kiln 33.x
 /// clients silently ignore this unknown message id; vanilla clients rely on the server's authoritative check. Since 1.0
 /// (kiln#393).</summary>
+/// <param name="Pools">Every active pool with this player's points.</param>
+/// <param name="NodePools">Which pool pays for a skill node: the node's key to the pool's identifier. A node that isn't in it costs
+/// the game's own points.</param>
+/// <param name="TotalDiscount">How many of the game's points this player saves because pools paid for levels.</param>
 public sealed record GamePoolsStateMessage(List<GamePoolClientEntry> Pools, Dictionary<string, string> NodePools, int TotalDiscount);
 
 internal static unsafe class GameSkillPoolsRuntime
