@@ -1668,11 +1668,11 @@ preview = null;
   are size-guarded v2 tail slots (check `header.size` through each slot before calling it).
 
 ### Not yet seen in a real game (0.2.0-dev.33.31)
-**Before 0.2.0-dev.33.31 the preview never drew in a game**: the handle stayed `Waiting`. Kiln's copy of the game's
-preview renderer had a 3D scene without a size. The fix comes from reading the game's code; no picture from it has been
-seen in a running game yet. If a preview stays `Waiting`, the `kiln.preview: waiting gate=...` line in `kiln.log` says
-why: send it with your report (`scene=` is the size of Kiln's 3D scene, `scene_resource=` the scene it loaded, and
-`recorder=` whether the game's recorder ran and found everything ready).
+**Before 0.2.0-dev.33.31 the preview never drew in a game** and stayed `Waiting`: Kiln's copy of the game's preview had a
+3D scene without a size, and Kiln waited for loading work the game never waits for. The fix comes from the game's code;
+nobody has seen its picture in a running game yet. If one stays `Waiting`, send the `kiln.preview: waiting gate=...` line
+of `kiln.log`: `scene=` is its 3D scene's size, `scene_resource=` the scene it loaded, `recorder=` what the game's
+recorder did (`not_reached`, `nothing_drawn`; `drawn` while the game still loads something; `ready` with nothing left).
 
 The static checks cover 26430625 for local previews and 27054636, 27063612, 27093864, 27234833 and 27410447
 for both preview sources. Host tests use a fake engine and GPU with the real preview code. Live rendering
