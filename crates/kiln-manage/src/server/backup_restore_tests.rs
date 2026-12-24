@@ -1242,7 +1242,9 @@ fn a_take_back_cut_short_goes_on_at_the_next_start() {
     }
 }
 
-/// The server's exe started by hand after the power cut finds no world and makes one.
+/// The server's exe started by hand after the power cut finds no world and makes one: even immediately after the cut,
+/// the newer world stays live and what the restore put aside stays on the Backups list so restoring it brings the old
+/// world back without losing the new one.
 #[test]
 fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
     for linked in [false, true] {
@@ -1268,16 +1270,21 @@ fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
         assert!(gone.is_some());
         s.put(SAVE, b"a new world");
         s.put("savegame/3ad85aea-2", b"a slot of the new world");
-        s.start().unwrap();
-        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save);
-        assert!(!s.dir.join("savegame/3ad85aea-2").exists(), "linked: {linked}");
-        assert_eq!(s.everything(), today);
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "linked: {linked}: {said}");
+        // Newer world stays live; never swap the older world over it unasked.
+        assert_eq!(s.get(SAVE), b"a new world", "linked: {linked}");
+        assert_eq!(s.get("savegame/3ad85aea-2"), b"a slot of the new world", "linked: {linked}");
+        let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+        assert!(said.contains(&old), "linked: {linked}: {said}");
+        // Restoring the before-restore backup brings the pre-restore world back and keeps the new world aside.
+        s.restore(&old).0.unwrap();
+        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save, "linked: {linked}");
+        if !linked {
+            assert_eq!(s.everything(), today);
+        }
         let aside = s.put_aside();
         assert!(aside.contains(&b"a new world".to_vec()) && aside.contains(&b"a slot of the new world".to_vec()), "linked: {linked}");
-        // and the list offers it
-        let new = s.replaced().into_iter().find(|n| s.backups().join(n).join("savegame/3ad85aea-2").exists()).unwrap();
-        s.restore(&new).0.unwrap();
-        assert_eq!(s.get(SAVE), b"a new world");
     }
 }
 
@@ -1452,4 +1459,162 @@ fn a_copy_to_another_disk_is_as_old_as_the_file() {
     move_entry(&s.dir.join("savegame"), &s.dir.join("moved")).map_err(|(e, _)| e).unwrap();
     let moved = s.dir.join("moved/3ad85aea").metadata().unwrap().modified().unwrap();
     assert_eq!(crate::util::unix(moved), crate::util::unix(old));
+}
+
+/// Played for less than 10 minutes, after a backward clock jump, with a future file mtime in the backup, or with an
+/// old-mtime file copied from an archive: none of them may let `settle_restore` put an older world over the newer one.
+#[test]
+fn a_world_changed_after_cut_stays_despite_clocks_short_play_or_old_archive_mtimes() {
+    let now = std::time::SystemTime::now();
+    for case in ["short_play", "backward_clock", "future_backup_mtime", "old_archive_mtime"] {
+        let s = Server::new();
+        if case == "future_backup_mtime" {
+            std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap()
+                .set_modified(now + Duration::from_secs(48 * 3600)).unwrap();
+        }
+        let name = s.backup();
+        s.play_on();
+        let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        }));
+        assert!(gone, "{case}");
+        if case == "backward_clock" {
+            let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+            m["began"] = serde_json::json!(crate::util::now_unix() + 7200);
+            crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        }
+        s.put(SAVE, b"played after cut");
+        s.put(WORLD, b"records after cut");
+        let ts = match case {
+            "short_play" => now + Duration::from_secs(5),
+            "backward_clock" => now - Duration::from_secs(3600),
+            "future_backup_mtime" => now,
+            "old_archive_mtime" => now - Duration::from_secs(72 * 3600),
+            _ => unreachable!(),
+        };
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(ts).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"played after cut", "{case}");
+        assert_eq!(s.get(WORLD), b"records after cut", "{case}");
+        let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+        s.restore(&old).0.unwrap();
+        assert_eq!(s.get(SAVE), b"world of today", "{case}");
+        assert_eq!(s.get(WORLD), b"records of today", "{case}");
+        assert!(s.put_aside().contains(&b"played after cut".to_vec()), "{case}");
+    }
+}
+
+/// Cut after moving `kiln/data/worlds` aside and before moving `savegame` aside, then played briefly: both live
+/// `savegame` and live `kiln/data/worlds` stay together instead of putting old `worlds` beside new `savegame`.
+#[test]
+fn a_cut_between_worlds_and_savegame_keeps_the_played_pair_together() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let split = (1..30).any(|at| {
+        cut(at, || s.restore(&name).0.unwrap()) && ((!s.dir.join(WORLD).exists() && s.dir.join(SAVE).exists()) || {
+            s.start().unwrap();
+            false
+        })
+    });
+    assert!(split, "never cut between moving worlds aside and moving savegame aside");
+    s.put(SAVE, b"world T1");
+    s.put(WORLD, b"records T1");
+    let said = s.start().unwrap().expect("nothing was said");
+    assert!(said.contains("stays as it is now"), "{said}");
+    assert_eq!(s.get(SAVE), b"world T1");
+    assert_eq!(s.get(WORLD), b"records T1");
+    assert!(s.put_aside().contains(&b"records of today".to_vec()));
+}
+
+/// A legacy marker without `known_save_files` (e.g. from 0.2.0-dev.33.31) keeps both worlds when `began` is absent or
+/// the clock jumped backward.
+#[test]
+fn a_legacy_marker_without_known_files_keeps_both_when_unsure() {
+    for drop_began in [true, false] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        }));
+        assert!(gone);
+        let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
+        let obj = m.as_object_mut().unwrap();
+        obj.remove("known_save_files");
+        if drop_began {
+            obj.remove("began");
+        } else {
+            obj.insert("began".into(), serde_json::json!(crate::util::now_unix() + 3600));
+        }
+        crate::util::write_json_atomic(&s.dir.join(MARKER), &m).unwrap();
+        s.put(SAVE, b"played on legacy marker");
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(old).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now"), "drop_began={drop_began}: {said}");
+        assert_eq!(s.get(SAVE), b"played on legacy marker");
+        assert!(s.put_aside().contains(&b"world of today".to_vec()));
+    }
+}
+
+/// A symlink inside `kiln/data` is never followed out of the server folder during restore merge.
+#[cfg(unix)]
+#[test]
+fn restore_merge_does_not_follow_a_symlink_inside_kiln_data() {
+    let s = Server::new();
+    s.put(REGIONS, b"regions of backup");
+    let name = s.backup();
+    s.play_on();
+    let outside = s.root.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), b"untouched").unwrap();
+    // Replace kiln/data/chestmod with a symlink to `outside`: restore must replace the symlink itself, not write into `outside`.
+    let chestmod = s.dir.join("kiln/data/chestmod");
+    std::fs::remove_dir_all(&chestmod).unwrap();
+    std::os::unix::fs::symlink(&outside, &chestmod).unwrap();
+    s.restore(&name).0.unwrap();
+    assert_eq!(std::fs::read(outside.join("secret.txt")).unwrap(), b"untouched");
+    assert!(!outside.join("chests.json").exists(), "restore followed symlink out of kiln/data");
+    assert!(!chestmod.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(s.get(CHESTS), b"chests of the backup");
+
+    // A symlink in the parent of a world-record directory (`kiln/data/kiln.build`) is refused cleanly.
+    let s2 = Server::new();
+    s2.put(REGIONS, b"regions of backup");
+    let name2 = s2.backup();
+    let outside2 = s2.root.join("outside2");
+    std::fs::create_dir_all(&outside2).unwrap();
+    let kb = s2.dir.join("kiln/data/kiln.build");
+    std::fs::remove_dir_all(&kb).unwrap();
+    std::os::unix::fs::symlink(&outside2, &kb).unwrap();
+    let err = s2.restore(&name2).0.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused, "{}", err.message);
+    assert!(!outside2.join("regions").exists());
+}
+
+/// An unreadable `.kiln-restore.json` still succeeds when `.kiln-restore.json.bad` already exists, and a symlinked
+/// `.kiln-restore.json` is refused without following its target.
+#[test]
+fn settle_restore_handles_existing_bad_marker_and_refuses_symlink_marker() {
+    let s = Server::new();
+    std::fs::write(s.dir.join(".kiln-restore.json.bad"), b"previous bad").unwrap();
+    std::fs::write(s.dir.join(MARKER), b"{broken").unwrap();
+    let e = s.start().unwrap_err();
+    assert!(e.message.contains("cannot be read"), "{}", e.message);
+    assert_eq!(std::fs::read(s.dir.join(".kiln-restore.json.bad")).unwrap(), b"{broken");
+    assert!(!s.dir.join(MARKER).exists());
+
+    #[cfg(unix)]
+    {
+        let target = s.root.join("marker-target.json");
+        std::fs::write(&target, b"{broken").unwrap();
+        std::os::unix::fs::symlink(&target, s.dir.join(MARKER)).unwrap();
+        let e = s.start().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused, "{}", e.message);
+        assert!(target.exists(), "symlink target must not be touched");
+    }
 }
