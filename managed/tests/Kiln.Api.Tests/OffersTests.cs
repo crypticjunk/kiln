@@ -13,6 +13,7 @@ internal sealed class FakeOfferWorld : IOfferWorld
     public readonly List<(uint Entity, uint Hash, bool Add, byte[]? Data)> Queue = [];
     public readonly List<(uint Entity, uint Hash, bool Add)> Log = [];
     public bool Ignore;  // the engine drops every change
+    public int Room = int.MaxValue;  // how many changes its queue takes in a step
 
     public bool Available => true;
     public bool Exists(uint e) => Entities.ContainsKey(e);
@@ -28,6 +29,7 @@ internal sealed class FakeOfferWorld : IOfferWorld
 
     public int Change(ulong owner, uint e, uint h, byte[]? data, bool add)
     {
+        if (Queue.Count >= Room) return 5;  // KILN_ERR_BUFFER_TOO_SMALL
         Queue.Add((e, h, add, data));
         Log.Add((e, h, add));
         return 0;
@@ -471,6 +473,60 @@ public sealed class OffersTests : KilnTest
         Assert.True(Backend.Logged("could not be put on"));
         Assert.Equal(OfferStatus.None, As(mod, () => Offers.Status(new EntityId(Prop))));
         Assert.Empty(Offers.List());
+    }
+
+    [Theory]
+    [InlineData(0)]  // nothing of the new offer fits
+    [InlineData(1)]  // its first component does, and comes off again
+    [InlineData(2)]
+    public void A_replacement_waits_for_room_in_the_change_queue(int room)
+    {
+        var mod = NewMod("a");
+        var got = new List<string>();
+        Active(mod, _ => got.Add("old"));
+        var old = OfferId();
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => got.Add("new")));
+        _w.EndStep();
+        _w.Room = room;  // other mods' changes fill it just when the old one is off
+        for (var i = 0; i < 20; i++) { Run(); }
+        Assert.Equal(OfferStatus.Pending, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.Equal(OfferVerbs.Open, Assert.Single(Offers.List()).Verb);
+        _w.Room = int.MaxValue;
+        for (var i = 0; i < 6; i++) Run();
+        Assert.Equal(OfferStatus.Active, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.Equal(OfferVerbs.Open, _w.ReadRuntime(Prop)!.Value.Verb);
+        Assert.False(Backend.Logged("could not be put on"));
+        Assert.True(OfferId() > old);
+        Offers.OnAccepted(7, Prop, OfferId());
+        Assert.Equal(["new"], got);
+    }
+
+    [Fact]
+    public void Remove_drops_a_replacement_that_waits_for_room()
+    {
+        var mod = NewMod("a");
+        Active(mod, _ => { });
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => { }));
+        _w.EndStep();
+        _w.Room = 0;
+        Run(3);
+        Assert.True(As(mod, () => Offers.Remove(new EntityId(Prop))));
+        _w.Room = int.MaxValue;
+        Run(3);
+        Assert.All(Three, h => Assert.False(_w.Has(Prop, h)));
+        Assert.Equal(OfferStatus.None, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.False(Offers.Wanted);
+    }
+
+    [Fact]
+    public void Replace_says_why_when_the_game_took_the_entity_over_meanwhile()
+    {
+        var mod = NewMod("a");
+        Active(mod, _ => { });
+        _w.Spawn(Prop, Offers.InteractionOfferRuntime);  // the game's own offer now, and nothing of the mod's left
+        Assert.Contains("own offer from the game", As(mod, () => TryReplace(Prop, OfferVerbs.Open)));
+        Assert.Equal(OfferStatus.None, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.Empty(_w.Queue);
     }
 
     private static string TryReplace(uint e, uint verb = OfferVerbs.Use)

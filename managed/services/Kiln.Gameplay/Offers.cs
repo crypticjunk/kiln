@@ -77,6 +77,7 @@ public static class Offers
     internal const int VerifySteps = 10, UpkeepSteps = 30;
     private const byte DefaultRange = 32;
     private const int QueueFull = 5; // KILN_ERR_BUFFER_TOO_SMALL
+    private const string NoRoom = "changing components was refused: the change queue is full (kiln error 5)";
 
     internal sealed class Spec
     {
@@ -113,6 +114,8 @@ public static class Offers
         public uint FirstId, LastId;
         /// <summary>Replace: what goes on once this offer is off.</summary>
         public (Spec Spec, Action<OfferAccepted> Handler)? Next;
+        /// <summary>The offer is off, and only the full change queue keeps <see cref="Next"/> waiting.</summary>
+        public bool Off => RemovesSent && Pending.Count == 0;
     }
 
     private static readonly Dictionary<uint, Entry> Entries = new();
@@ -176,8 +179,8 @@ public static class Offers
     /// Takes your offer off <paramref name="entity"/> and puts this one on as soon as the game lets it, a step or two
     /// later, without your mod waiting: <see cref="Status"/> says <see cref="OfferStatus.Pending"/> until then. An accept
     /// of the old offer that is still on its way reaches nobody, never <paramref name="handler"/>. With the same words and
-    /// options only the handler changes. Where you have no offer this is <see cref="Add"/>. The last call wins, also
-    /// right after <see cref="Remove"/>. Throws <see cref="InvalidOperationException"/> with the reason when refused
+    /// options only the handler changes; the same words with other options are another offer. Where you have no offer this
+    /// is <see cref="Add"/>. The last call wins, also right after <see cref="Remove"/>. Throws <see cref="InvalidOperationException"/> with the reason when refused
     /// (another mod's offer is never replaced); <see cref="TryReplace"/> gives the reason instead.
     /// </summary>
     public static void Replace(EntityId entity, string? text, uint verb, Action<OfferAccepted> handler, OfferOptions? options = null)
@@ -343,27 +346,32 @@ public static class Offers
         }
         if (RegisterText(spec, e) is { } refusal) return refusal;
         e.Next = (spec, handler);
-        if (!e.Removing) TakeOff(e);
-        return "";
+        return e.Removing ? "" : TakeOff(e);
     }
 
-    private static void TakeOff(Entry e)
+    // What it returns, as Finish and SendRemoves: why the offer that follows could not be put on, else "".
+    private static string TakeOff(Entry e)
     {
         e.Removing = true;
         _textsDirty |= e.Spec.Text != null;
-        if (e.Pending.Count > 0) return;  // what is queued lands first
+        if (e.Pending.Count > 0) return "";  // what is queued lands first
         e.RemovesSent = true;
-        SendRemoves(e);
+        return SendRemoves(e);
     }
 
-    /// <summary>The offer is off: puts on what <see cref="Replace"/> left to follow it.</summary>
-    private static void Finish(Entry e)
+    /// <summary>The offer is off: puts on what <see cref="Replace"/> left to follow it. While the change queue is full that
+    /// waits, and Step comes here again.</summary>
+    private static string Finish(Entry e)
     {
         Entries.Remove(e.Entity);
-        if (e.Next is not { } next) return;
+        if (e.Next is not { } next) return "";
         e.Next = null;
         var why = Offer(e.Entity, next.Spec, e.Owner, next.Handler, e.LastId + 1);
-        if (why.Length > 0) Log(e, "could not be put on: " + why);
+        if (why != NoRoom) return why;
+        // part of it was queued: that lands and comes off again first, and the offer follows that
+        if (!Entries.TryGetValue(e.Entity, out var waits)) Entries[e.Entity] = waits = e;
+        waits.Next = next;
+        return "";
     }
 
     private static string Offer(uint entity, Spec spec, ModContext? owner, Action<OfferAccepted> handler, uint id = 0)
@@ -418,7 +426,7 @@ public static class Offers
             rc = AddComponent(ClientInteractionOffer, new byte[12]);
         if (rc == 0 && !w.Has(entity, CheckPlayerInRange))
             rc = AddComponent(CheckPlayerInRange, RangeBytes(spec));
-        var reason = rc == 0 ? "" : $"changing components was refused (kiln error {rc})";
+        var reason = rc == 0 ? "" : rc == QueueFull ? NoRoom : $"changing components was refused (kiln error {rc})";
         if (rc != 0)
         {
             if (entry.Pending.Count == 0) return reason;
@@ -465,7 +473,7 @@ public static class Offers
     }
 
     /// <summary>Queues the removal of what Kiln added, if the offer is still Kiln's; drops the entry when nothing is left.</summary>
-    private static void SendRemoves(Entry e)
+    private static string SendRemoves(Entry e)
     {
         var w = World;
         // an accept that is on its way carries at most this id: what follows starts above it
@@ -477,7 +485,7 @@ public static class Offers
                     var rc = w.Change(e.Owner?.Owner ?? 0, e.Entity, hash, null, false);
                     if (rc is 0 or QueueFull) e.Pending.Add(new Change(hash, false) { RetryRemove = rc == QueueFull });
                 }
-        if (e.Pending.Count == 0) Finish(e);
+        return e.Pending.Count == 0 ? Finish(e) : "";
     }
 
     private static void Retire(ModContext mod)
@@ -501,11 +509,11 @@ public static class Offers
             return;  // nothing to do (and nothing allocated) without offers
         }
         var w = World;
-        if (Entries.Values.Any(static x => x.Pending.Count > 0))
+        if (Entries.Values.Any(static x => x.Pending.Count > 0 || x.Off))
         {
             foreach (var e in Entries.Values.ToList())
             {
-                if (e.Pending.Count == 0) continue;
+                if (e.Pending.Count == 0 && !e.Off) continue;
                 var exists = w.Exists(e.Entity) && SameEntity(e);
                 for (var i = e.Pending.Count - 1; i >= 0; i--)
                 {
@@ -552,12 +560,10 @@ public static class Offers
                 else if (e.Lost || e.Removing)
                 {
                     e.Removing = true;
-                    if (e.RemovesSent) Finish(e);  // the removal round is over (what stayed is the game's)
-                    else
-                    {
-                        e.RemovesSent = true;
-                        SendRemoves(e);
-                    }
+                    var over = e.RemovesSent;  // the removal round (what stayed is the game's)
+                    e.RemovesSent = true;
+                    var why = over ? Finish(e) : SendRemoves(e);
+                    if (why.Length > 0) Log(e, "could not be put on: " + why);
                 }
             }
         }

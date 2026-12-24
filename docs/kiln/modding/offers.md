@@ -64,8 +64,9 @@ All calls run on the tick thread, on a server.
   still decides who may accept.
 - `Replace` does not wait: `Status` says `Pending` until the new offer is on. A player who pressed E on the old one
   runs neither handler (the old one is on its way off, the new one is not for them). With the same words and options
-  only the handler changes, at once. Where you have no offer it is `Add`; the last `Replace` wins; `Remove` drops a
-  waiting one. If the game has meanwhile put an offer of its own there, a line in your log says that yours is not on.
+  only the handler changes, at once. The same words with another option (a range, say) are another offer: the old one
+  comes off. Where you have no offer it is `Add`; the last `Replace` wins; `Remove` drops a waiting one. If the game has
+  meanwhile put an offer of its own there, `TryReplace` or a line in your log says that yours is not on.
 - One offer per entity. Refused: players, entities with the game's own offer (chests, benches, beds), entities
   with another mod's offer, and a different offer from you on the same entity with `Add` (use `Replace`).
 - Kiln adds `InteractionOfferRuntime`, `ClientInteractionOffer` and `CheckPlayerInRange`, and removes only the
