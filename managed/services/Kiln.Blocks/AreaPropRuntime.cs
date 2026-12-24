@@ -281,22 +281,13 @@ internal static class AreaPropRuntime
     // ---- service tick lifecycle ----------------------------------------------------------------------------------
 
     private static IDisposable? _tick;
-    private static int _wanted, _registered;
-    private static bool _warmed;
+    private static int _wanted, _registered, _stoppingSubscribed;
+    private static bool _warmed, _wasServerWorld;
 
     internal static void Want()
     {
         if (!AutoStart || Interlocked.Exchange(ref _wanted, 1) != 0) return;
         _tick = BlocksBridge.AddTick("kiln blocks area props", Tick);
-        var outer = ModContext.CurrentMod;
-        using var noModFlow = ModAttribution.WithoutModFlow();
-        ModContext.CurrentMod = null;
-        try { Events.On<ServerStoppingEvent>(_ => ClearWorldState()); }
-        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
-        {
-            WarnOnce($"kiln.blocks: area props hear of no world end here: {e.Message}");
-        }
-        finally { ModContext.CurrentMod = outer; }
     }
 
     internal static void ClearWorldState()
@@ -326,13 +317,31 @@ internal static class AreaPropRuntime
 
     private static void Tick(ulong step)
     {
+        if (Interlocked.Exchange(ref _stoppingSubscribed, 1) == 0)
+        {
+            using var noModFlow = ModAttribution.WithoutModFlow();
+            try { Events.On<ServerStoppingEvent>(_ => ClearWorldState()); }
+            catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException)
+            {
+                WarnOnce($"kiln.blocks: area props hear of no world end here: {e.Message}");
+            }
+        }
         if (!_warmed)
         {
             _warmed = true;
             Warm();
         }
         Register();
-        if (!ServerWorldLinks.Here) return;
+        if (!ServerWorldLinks.Here)
+        {
+            if (_wasServerWorld)
+            {
+                _wasServerWorld = false;
+                ClearWorldState();
+            }
+            return;
+        }
+        _wasServerWorld = true;
         ProcessTick(step);
     }
 
