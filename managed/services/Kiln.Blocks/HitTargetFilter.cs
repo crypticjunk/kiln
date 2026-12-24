@@ -124,6 +124,12 @@ internal static class HitTargetFilter
         catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or ArgumentException or NotSupportedException) { }
         try
         {
+            if (!WorldConcurrent.IsAvailable)
+                Backend.Current.Log(0, LogLevel.Warn, $"kiln.blocks: world.concurrent is off on this build: {NativeName} will treat non-player entities as objects");
+        }
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException) { }
+        try
+        {
             if (!Abilities.Natives.RegisterKiln(NativeName, Call, NativeArgs).Ok)
                 Backend.Current.Log(0, LogLevel.Warn, $"kiln.blocks: {NativeName} was refused: hit and kill triggers with a target filter fail (their program stops)");
         }
