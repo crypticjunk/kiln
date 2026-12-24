@@ -168,6 +168,7 @@ KilnContentValue decode(const Field&, const uint8_t*) { return {}; }
 double as_double(const KilnContentValue&) { return 0; }
 bool nc_is_new(uint32_t, uint32_t) { return false; }
 void* near_alloc(uintptr_t, size_t) { return nullptr; }
+void* near_alloc_between(uintptr_t, uintptr_t, uintptr_t, size_t) { return nullptr; }
 uint64_t next_code_seq() { return 1; }
 bool store_original(uintptr_t, uint8_t, uint8_t*) { return false; }
 bool store_below_registry(uintptr_t, uint8_t, uint8_t*) { return false; }  // attr-gear: no layers here (memory as it is)
