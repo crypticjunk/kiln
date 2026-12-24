@@ -9,6 +9,8 @@ Kiln.GoToTask.Place.get -> string!
 Kiln.GoToTask.Place.init -> void
 Kiln.GoToTask.Radius.get -> double
 Kiln.GoToTask.Radius.init -> void
+Kiln.HitsDealtBlock.Targets.get -> Kiln.TriggerTargets
+Kiln.HitsDealtBlock.Targets.init -> void
 Kiln.JobTask
 Kiln.JobTask.DisplayName.get -> string!
 Kiln.JobTask.Equals(Kiln.JobTask? other) -> bool
@@ -28,6 +30,8 @@ Kiln.KeyBindingBlock.ContextLabel.init -> void
 Kiln.MaterialBlock.ShaderConstants.get -> System.Collections.Generic.IReadOnlyList<float>?
 Kiln.MaterialBlock.ShaderConstants.init -> void
 Kiln.MaterialKind.Transparent = 7 -> Kiln.MaterialKind
+Kiln.OnHitBlock.Targets.get -> Kiln.TriggerTargets
+Kiln.OnHitBlock.Targets.init -> void
 Kiln.RoutineJob
 Kiln.RoutineJob.<Clone>$() -> Kiln.RoutineJob!
 Kiln.RoutineJob.DisplayName.get -> string!
@@ -374,6 +378,22 @@ Kiln.LiveHitShape.Joint.get -> string?
 Kiln.LiveHitShape.JointIndex.get -> int
 Kiln.LiveHitShape.Name.get -> string?
 Kiln.LiveHitShape.PartEntity.get -> Kiln.EntityId
+Kiln.AreaBlock.HitProps.get -> Kiln.PropTargets
+Kiln.AreaBlock.HitProps.init -> void
+Kiln.AroundBlock.HitProps.get -> Kiln.PropTargets
+Kiln.AroundBlock.HitProps.init -> void
+Kiln.BeamBlock.HitProps.get -> Kiln.PropTargets
+Kiln.BeamBlock.HitProps.init -> void
+Kiln.ConeBlock.HitProps.get -> Kiln.PropTargets
+Kiln.ConeBlock.HitProps.init -> void
+Kiln.PropTargetNames
+Kiln.PropTargets
+Kiln.PropTargets.None = 0 -> Kiln.PropTargets
+Kiln.PropTargets.Props = 1 -> Kiln.PropTargets
+Kiln.PropTargets.PropsAndPlants = 2 -> Kiln.PropTargets
+Kiln.ZoneBlock.HitProps.get -> Kiln.PropTargets
+Kiln.ZoneBlock.HitProps.init -> void
+static Kiln.PropTargetNames.DisplayName(this Kiln.PropTargets targets) -> string!
 Kiln.EntitySpeechCapabilities
 Kiln.EntitySpeechCapabilities.CreatureBubble = 4 -> Kiln.EntitySpeechCapabilities
 Kiln.EntitySpeechCapabilities.CreatureTalkMenu = 8 -> Kiln.EntitySpeechCapabilities

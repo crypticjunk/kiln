@@ -323,6 +323,14 @@ kiln.abilities states the same contract from the runtime side in docs/kiln/servi
     `impact.DamageSetup hit` and adds the share of `sint32 maxHealth` (the target's `Health_Max`, read with the game's
     `fetchOptionalAttribute` just before) that the block's `uint32 spec` names for the `ecs.EntityId target`'s rank (boss,
     elite, ordinary). Kiln registers it when a block with a share compiles; a mod's program has no spec to pass. Pushes 1.
+  - `kiln.HasMovement(entity)` (`0x5a8dce18`, since 1.0) is what `"targets": "creatures"` or `"objects"` on a hit or kill
+    trigger compiles to: 1 for a player or an `ecs.EntityId` with the game's `Movement` component, 0 for anything else
+    ([kiln.abilities](../services/abilities.md#kilnhasmovement-since-10)). Kiln registers it when a block with such a
+    trigger compiles.
+  - `kiln.AreaProps(caster, place, damage, attackMod, spec)` (`0xf5895480`) and `kiln.AreaPropNext(batchId, target,
+    damage, attackMod, scale, category, push, reaction)` (`0x7acab52a`), both since 1.0, are what `"hitProps"` on an area
+    compiles to ([kiln.abilities](../services/abilities.md#kilnareaprops-and-kilnareapropnext-since-10)). Kiln's blocks
+    call them for you; a mod's program has no spec or batch to pass.
 
 ## Packaging (one pipeline: kiln.assets)
 ```
