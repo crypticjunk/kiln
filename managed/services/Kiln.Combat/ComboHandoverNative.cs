@@ -13,7 +13,7 @@ internal static unsafe class ComboHandoverNative
     public const byte RulePlayer = 0, RuleClass = 1, RuleItem = 2;
 
     // KILN_COMBO_TRIGGER_*
-    public const byte TriggerPrimary = 1, TriggerHeavy = 2, TriggerSpecial = 4, TriggerOther = 8, TriggerAll = 0x0F;
+    public const byte TriggerPrimary = 1, TriggerHeavy = 2, TriggerSpecial = 4, TriggerOther = 8, TriggerAll = 0x0F;  // kiln-game-value: not a game value: Kiln's own trigger bits
 
     /// <summary>KILN_COMBO_HANDOVER_RULES_MAX.</summary>
     public const int MaxRules = 8192;

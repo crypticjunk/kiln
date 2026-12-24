@@ -40,7 +40,7 @@ struct RangedWeaponIds {
     uint8_t state_aim_and_charge = 2;
     uint8_t state_fire = 3;
     uint8_t state_fire_ease_out = 4;
-    static constexpr uint8_t Unknown = 0xff;
+    static constexpr uint8_t Unknown = 0xff;  // kiln-game-value: not a game value: Kiln's own "none yet" mark
 };
 
 struct ActionTriggerIds {

@@ -1314,7 +1314,7 @@
           "via": [
             "playerHolds/Frame"
           ],
-          "at": "native/services/players/action_holds.cpp:301",
+          "at": "native/services/players/action_holds.cpp:426",
           "layouts": [
             "keen::ecs::ServerInputConsumer.logicalStates",
             "keen::ecs::ServerCursor.currentBuildingItemInstance",
@@ -1557,7 +1557,7 @@
       "writes": [
         {
           "what": "owner-scoped holds take effect at the corresponding game action gate",
-          "at": "native/services/players/action_holds.cpp:483"
+          "at": "native/services/players/action_holds.cpp:759"
         }
       ],
       "api": [

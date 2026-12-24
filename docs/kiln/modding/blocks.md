@@ -299,6 +299,18 @@ while it is on. A player on an older Kiln, or with none, is held by the server t
 own screen, and moving, gliding, dodging and building are only held where their game can hold them (the root still
 stops them walking). This has not been tried in the game yet.
 
+A two-second stun as a status, and an effect that puts it on whoever it hits:
+
+```csharp
+var dazed = Blocks.Define("dazed", new StatusBlock
+{
+    Name = "Dazed", Seconds = 2,
+    Controls = StatusControl.Stun,   // a creature stands still; a player can't move, attack, cast, block or use items
+    StunPlayers = true,              // left out: true in a mod made for mod API 1.0.0, false in a 0.x mod
+});
+Blocks.Define("daze", new EffectBlock { Applies = dazed });
+```
+
 **`StunPlayers`** (`"stunPlayers": true` or `false`, only with `Controls = Stun`) says whether a stun does this. Left out,
 it is true in a mod made for mod API 1.0.0 or later and false in a 0.x mod, which then only roots players as before
 (kiln.log says so).
