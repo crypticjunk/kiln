@@ -1557,7 +1557,7 @@
       "writes": [
         {
           "what": "owner-scoped holds take effect at the corresponding game action gate",
-          "at": "native/services/players/action_holds.cpp:759"
+          "at": "native/services/players/action_holds.cpp:758"
         }
       ],
       "api": [
