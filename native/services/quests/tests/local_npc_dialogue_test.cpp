@@ -138,13 +138,13 @@ std::vector<uint8_t> build_journal(const qb::Layout& L) {
 std::vector<uint8_t> build_npc_template(const qb::Layout& L) {
     std::vector<uint8_t> b;
     alloc(b, L.tpl_size);
-    // TemplateResource.components: BlobArray<VariantHeader { i32 rel, u32 size, u32 hash }> (12 bytes each).
+    // TemplateResource.components: BlobArray<BlobVariant { u32 type, i32 rel (from +4), u32 size }> (12 bytes each).
     const size_t comp_arr = alloc(b, 12);
     set_blob(L, b, L.tpl_components, comp_arr, 1);
     const size_t dlg_comp = alloc(b, L.dialog_size);
-    wr32(b, comp_arr + 0, static_cast<uint32_t>(static_cast<int64_t>(dlg_comp) - static_cast<int64_t>(comp_arr)));
-    wr32(b, comp_arr + 4, L.dialog_size);
-    wr32(b, comp_arr + 8, qb::kCompNpcDialog);
+    wr32(b, comp_arr + 0, qb::kCompNpcDialog);
+    wr32(b, comp_arr + 4, static_cast<uint32_t>(static_cast<int64_t>(dlg_comp) - static_cast<int64_t>(comp_arr + 4)));
+    wr32(b, comp_arr + 8, L.dialog_size);
 
     const size_t dlg = dlg_comp + L.dialog_resource;
     const size_t opts = alloc(b, 5 * L.option_size);
