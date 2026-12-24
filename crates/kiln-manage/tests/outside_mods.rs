@@ -207,6 +207,7 @@ fn a_mod_the_game_folder_loads_by_itself_is_named_too() {
     };
     // not loaded: the scan knows it (its row shows no mark while it is off), Doctor has no line
     p.dropins.clear();
+    p.dropins_engines = true;
     let p = profile::save(&dirs, &p).unwrap();
     profile::activate(&dirs, &p.id, &install).unwrap();
     assert_eq!(scan(&p), [("find".into(), FoundState::Off, None), ("wayfarer-pack".into(), FoundState::Off, Some("Wayfarer".to_string()))]);
