@@ -535,11 +535,17 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// generations, so the sidecars read after the world file always contain the generation of the world file in the
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
+    let running = procs::find_server(&inst.prefix);
+    if running.is_none() {
+        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
+            println!("note: {line}");
+        }
+    }
     let save = save_dir(inst);
     if !save.is_dir() {
         bail!("no savegame folder yet ({})", save.display());
     }
-    if let Some(p) = procs::find_server(&inst.prefix) {
+    if let Some(p) = running {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;

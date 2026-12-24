@@ -591,7 +591,11 @@ list's right-click menu have Open folder for a server on this PC.
   server runs: consistent, right after a save) and kilnctl tarballs (`<backup_dir>/<id>-savegame-<stamp>.tar.gz`,
   savegame + kiln/data, made when the server is stopped or has no admin). Restore when stopped: the backup is unpacked
   and checked first; then the current save, Kiln's records of the world and every other file of `kiln/data` the backup
-  replaces move to `<backup_dir>/before-restore-<stamp>/`, all of it or nothing. The records are exchanged with the save,
+  replaces move to `<backup_dir>/before-restore-<stamp>/`, all of it or nothing. Since 0.2.0-dev.33.31 that folder is on
+  the list too ("before restore") and is restored the same way, and a restore that a power cut or a closed Kiln cut short
+  is taken back: the next start through the launcher or `kilnctl`, restore, backup or world reset first puts back what
+  was there and says so, and what is in its place by then goes to a `before-restore` folder of its own. (`<server folder>/.kiln-restore.json` is there while a restore moves files. If what it put aside
+  cannot be found, the start is refused and says which disk or folder is missing.) The records are exchanged with the save,
   also when the backup lacks them: `kiln/data/worlds`, and with a tarball `worldtables/worlds`, `kiln.build/regions`,
   `kiln.build/transient`, `kiln.terrain` and `spawn` too. While running, a Kiln.Saves backup is staged
   for the next start (`backup_restore`); tarballs need a stopped server. Steam servers keep tarballs in

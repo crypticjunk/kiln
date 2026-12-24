@@ -60,6 +60,10 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     running(instance)?;
     let save = save_dir(instance)?;
     let backups = instance.backups().ok_or_else(|| Error::new(ErrorCode::Unsupported, "this server has no backup folder"))?;
+    // else the backup would hold half a world, and the next start would bring the old one back
+    if let Some(line) = super::backup::settle_restore(&server, &backups, super::backup::mods_off_id(instance))? {
+        progress.report(None, &line);
+    }
     check_save_dir(&server, &save, &backups)?;
     let dirs = crate::saves::server_backup_dirs(&server, &save);
     check_links(&server, &dirs)?;

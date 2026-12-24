@@ -364,6 +364,9 @@ previous build where the side has none yet; `--accept <registry.field>` takes a 
 
 Restore a backup with the server stopped: `tar -xzf <backup> -C <dir>` (replaces `savegame/`).
 
+A restore from the launcher that was cut short (`<dir>/.kiln-restore.json` is still there) is taken back by the next `run`
+or `backup`, which say so (0.2.0-dev.33.31).
+
 ## Verified
 - `cargo test -p kilnctl`: the same 34 tests by name; `--help` of the root and all 16 earlier subcommands
   byte-identical (only `deploy` gained `--bundle`, the root lists the new commands).
