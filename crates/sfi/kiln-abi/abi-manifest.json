@@ -3733,6 +3733,9 @@
         "KilnFlightReading": {
           "align": 8,
           "fields": {
+            "ahead": 304,
+            "ahead_attitude": 328,
+            "ahead_seconds": 344,
             "attitude": 160,
             "body": 176,
             "command_step": 24,
@@ -3743,19 +3746,23 @@
             "height": 56,
             "landing": 104,
             "landing_broken": 152,
+            "max_mps": 376,
             "mode": 64,
             "phase": 4,
             "pivot": 288,
+            "place": 352,
             "profile": 72,
             "reserved": 156,
             "reserved2": 300,
+            "reserved3": 348,
+            "reserved4": 380,
             "result": 8,
             "size": 0,
             "step": 16,
             "take_off": 12,
             "velocity": 32
           },
-          "size": 304
+          "size": 384
         },
         "KilnFlightState": {
           "align": 8,
@@ -3793,14 +3800,17 @@
             "look_x": 60,
             "look_y": 64,
             "look_z": 68,
+            "max_mps": 128,
             "pivot": 88,
+            "place": 104,
             "reserved": 100,
+            "reserved2": 132,
             "size": 0,
             "velocity_x": 48,
             "velocity_y": 52,
             "velocity_z": 56
           },
-          "size": 104
+          "size": 136
         },
         "KilnGroundDriveCommand": {
           "align": 8,
@@ -9393,10 +9403,12 @@
             "mod": 32,
             "name": 48,
             "reason": 96,
+            "reserved": 116,
             "size": 0,
-            "status": 4
+            "status": 4,
+            "sync": 112
           },
-          "size": 112
+          "size": 120
         },
         "KilnPaTarget": {
           "align": 8,
@@ -9440,7 +9452,7 @@
           "size": 192
         }
       },
-      "sha256": "13d7dd2c505163fbbd3ce0c7a7f33d164152ff06c1ac87110f54db9bf55b0a83"
+      "sha256": "f91e90a5213a337925bc4f25e79bd5a1180aed84574d2341cbfb74ae7d7ea260"
     },
     "native/core/abi/services/kiln_players.h": {
       "function_macros": [],
@@ -12592,7 +12604,7 @@
           "size": 188
         }
       },
-      "sha256": "4353c31f856db165b6a6a12c48292a143674dc3d64de9e5e268db6e0201949bf"
+      "sha256": "2e58b076302d03b31a397e918197624d0b0f9eb41bf51404cabef240c68a1468"
     },
     "native/core/abi/services/kiln_stations_client.h": {
       "function_macros": [],
@@ -17695,7 +17707,7 @@
     "src/services/kiln_pets.rs": "dd296c48e8b3bbf42e61970382b0d543f3b8febaba88bae9dc50b6fca24d26a6",
     "src/services/kiln_pins.rs": "ff0f5a756b7ecfdb09a6d0ec91fe4b238efbb4c14636844224221587f0f01d8d",
     "src/services/kiln_player_action_holds.rs": "c13bafde98125d49d1a49ee83a7d555d5eb62e868262dffb2959bb3224f9a4c3",
-    "src/services/kiln_playeranim.rs": "5870e7db998b678d51478ca4ad36204d01f74975cc7dd345cca9d9b7c48b0254",
+    "src/services/kiln_playeranim.rs": "0f05625a71e3ab357dac4c3e356845258c5a4461372d1f72889faaccadee928d",
     "src/services/kiln_players.rs": "cb7cf824fcd1c7bb6b6d2a1b37e944d35f3d6995e83aa908d1fe42b485c2f32a",
     "src/services/kiln_playerstate.rs": "2003ceb1cb8aa4af8c61e21c49be2f6dd9b1429e65270b04b923a617cfe78d2a",
     "src/services/kiln_preview.rs": "f0f9b498158c79b08c92036ff2becd16d4adebbba46a10dd12a2a075b9db8718",

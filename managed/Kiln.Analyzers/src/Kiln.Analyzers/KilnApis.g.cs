@@ -648,6 +648,7 @@ internal static partial class KilnApis
         "M:Kiln.Gems.get_Catalog", // Gems.Catalog.get: Services.RequireTickThread
         "M:Kiln.GroundMover.Retire", // GroundMover.Retire(): via CreatureControl.RetireGroundMover(ControlBodyKey)
         "M:Kiln.Harvesting.Hit(Kiln.EntityId,Kiln.EntityId)", // Harvesting.Hit(EntityId, EntityId): Game.AssertTickThread
+        "M:Kiln.Harvesting.HitWith(Kiln.EntityId,Kiln.HarvestHit)", // Harvesting.HitWith(EntityId, HarvestHit): Game.AssertTickThread
         "M:Kiln.Harvesting.TargetOf(Kiln.EntityId)", // Harvesting.TargetOf(EntityId): Game.AssertTickThread
         "M:Kiln.ImpactInstance.Info", // ImpactInstance.Info(): via Abilities.Impacts.Get(uint)
         "M:Kiln.ImpactInstance.Release", // ImpactInstance.Release(): via Abilities.Impacts.Release(uint)

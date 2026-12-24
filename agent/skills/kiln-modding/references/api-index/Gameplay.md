@@ -334,9 +334,11 @@ enum: None, Container, Door, Station, Altar, Bed, Switch, Portal, Npc, Creature,
 - `static IsActive(EntityId entity) -> bool` — The calling mod has an offer on `entity` (pending or active; EMF's offer_active).
 - `static List() -> IReadOnlyList<(EntityId Entity, string Owner, uint Verb, long Accepts)>` — The offers of every mod: entity, owner mod id ("kiln" for none), verb id, accepts (for admin tools).
 - `static Remove(EntityId entity) -> bool` — Takes your offer off `entity`: Kiln removes only the components it added (within a step or two).
+- `static Replace(EntityId entity, string? text, uint verb, Action<OfferAccepted> handler, OfferOptions? options = null) -> void` `upcoming` — Takes your offer off `entity` and puts this one on as soon as the game lets it, a step or two later, without your...
 - `static SpawnWithOffer(string template, WorldPosition position, string? text, uint verb, Action<OfferAccepted> handler, OfferOptions? options = null, SpawnOptions? spawn = null) -> Task<EntityId>` — Spawns `template` (as `Spawn.Entity`) and puts an offer on it.
 - `static Status(EntityId entity) -> OfferStatus` — Where the calling mod's offer on `entity` stands.
 - `static TryAdd(EntityId entity, string? text, uint verb, Action<OfferAccepted> handler, out string reason, OfferOptions? options = null) -> bool` — `Offers.Add` that returns false and the reason instead of throwing.
+- `static TryReplace(EntityId entity, string? text, uint verb, Action<OfferAccepted> handler, out string reason, OfferOptions? options = null) -> bool` `upcoming` — `Offers.Replace` that returns false and the reason instead of throwing.
 
 ## OfferSequences — What the player plays when accepting (interaction sequences).
 - `const ButtonPress = 2942390232 -> uint` — The button press sequence.

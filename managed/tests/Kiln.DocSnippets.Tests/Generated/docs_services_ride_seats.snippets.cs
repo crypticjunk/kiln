@@ -4,6 +4,12 @@
 
 namespace DocSnippets.docs_services_ride_seats_1
 {
+    using static DocSnippets.docs_services_ride_seats_1.Stubs;
+    internal static class Stubs
+    {
+        public static AttachmentEntity horse => default!;
+        public static AttachmentOffset saddle => default!;
+    }
     public sealed partial class Snippet : Mod
     {
 #line 63 "docs/kiln/services/ride-seats.md"
@@ -31,7 +37,7 @@ private void SitDown(RideSessionId ride)
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_2
+namespace DocSnippets.docs_services_ride_seats_3
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -63,7 +69,7 @@ private void LetGo(RideSessionId ride) => _ = RideSeats.EndAs(ride, RideExit.Saf
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_3
+namespace DocSnippets.docs_services_ride_seats_4
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -94,7 +100,7 @@ private bool HitHard(RideSessionId ride)
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_4
+namespace DocSnippets.docs_services_ride_seats_5
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -136,7 +142,7 @@ private bool KeepLeaping(RideSessionId ride, float seconds)
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_5
+namespace DocSnippets.docs_services_ride_seats_6
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -159,7 +165,7 @@ private void RollOn(RideSessionId ride, Vector3 way, float degrees)
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_6
+namespace DocSnippets.docs_services_ride_seats_7
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -200,7 +206,7 @@ private static string LeadNow()
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_7
+namespace DocSnippets.docs_services_ride_seats_8
 {
     using System.Numerics;
     public sealed partial class Snippet : Mod
@@ -224,7 +230,7 @@ private bool ClimbOn(RideSessionId ride, AttachmentOffset stirrup, AttachmentOff
     }
 }
 
-namespace DocSnippets.docs_services_ride_seats_8
+namespace DocSnippets.docs_services_ride_seats_9
 {
     public sealed partial class Snippet : Mod
     {
