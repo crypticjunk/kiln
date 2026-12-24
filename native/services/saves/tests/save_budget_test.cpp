@@ -112,6 +112,7 @@ int main() {
     CHECK(!give_retries_back(0, 6, 3, 5, false));  // no save has worked since
     CHECK(!give_retries_back(1, 6, 3, 5, true));   // a save is running
     CHECK(!give_retries_back(0, 7, 3, 5, true));   // a save is pending
+    CHECK(!give_retries_back(0, 14, 5, 5, true));  // the game gave up: a later request must not start the tries again
 
     if (failures) return 1;
     std::printf("save budget: all checks passed\n");

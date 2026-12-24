@@ -91,7 +91,15 @@ save is gone.
 **The count is never set back by a save that works.** The only other write to it found (a scan for the displacement) is
 the ServerSaveSys constructor (client `0xe718ae`, server `0x7b6dee`), so five retries have to last a whole hosting
 session. Kiln.saves sets it back to 0 at the next `requestServerSave` with no save running or pending and the last
-world write worked (`give_retries_back`; sigdb `saves/ss.retries`, `saves/ss.retry_limit`).
+world write worked (`give_retries_back`; sigdb `saves/ss.retries`, `saves/ss.retry_limit`). Bit 3 has to be clear too:
+it stays set once the game has given up, and tries can fail before the write (result of the snapshot step), which leaves
+the last write's good result standing.
+
+**What a result of 0 means.** The write (client `0xe39d70`) stores the result at save2 `+0xdc44` only after the container
+is committed (`0x10646c0`, `0x1069c90`) and the file written and closed (`0xf80170`: `WriteFile` in a loop; a write of
+nothing and a failed `CloseHandle` are errors; with Steam a failed `FileWrite` is 0x11). The save thread marks itself done (`+0xdc3c` =
+4, `0xe35b1a`) after the write returns, so Kiln's after-hook has run before the server step sees the result: a retry
+can't start, and a new save can't be accepted, before Kiln has noted how the last write ended.
 
 The sigdb patterns `@saves.save_buffer` and `@saves.retries` match once on each of the six client and five server
 builds on file.

@@ -983,6 +983,12 @@ stayed for that reason. Trying to read such a block asks the game to load its te
 (the next autosave) can shrink it too. The first save after a world loads may still keep far bases at
 full size.
 
+The game has one 150 MiB store for loaded terrain, and on a hosted world players share it. So one save asks
+for the first missing 128 m tile of each record, as before, and for 32 more, never for a whole big world at
+once. A pass that has taken half a second already goes no further than the first missing tile of each
+record it hasn't looked at before. The log says how many tiles a save asked for; the next saves go on
+from there.
+
 ### When a world no longer fits in the game's save (since 0.2.0-dev.33.31)
 
 The game builds a world save in a fixed 64 MiB buffer and refuses to load a bigger file, so Kiln does not
@@ -995,8 +1001,15 @@ five times before it ends the session without saving. `kiln.log` says:
 - `saves: this world does not fit the 64 MiB ...` when a save fails for this reason, with the last size
   that fit.
 
+What a player can do then: have **fewer enlarged Flame Altars, or smaller altar areas** (a base rule, or the
+setting of the mod that enlarges them). Each enlarged area is a record of its own in the save, and its size
+decides how much terrain and water that record holds. Make a backup first: the game saves blocks only inside
+altar areas, so what stands outside the areas that are left is not saved any more.
+
 The game never resets its count of failed saves, so its five retries had to last a whole hosting session.
-Kiln now resets the count once a world save has worked again.
+Kiln now resets the count once a world save has worked again: at the next save request, when the world file
+was written and closed. A world whose saves keep failing gets no more tries than before: after the sixth
+failure in a row the game ends the session, as it always did.
 
 To turn this off, set `"compactBaseTerrain": false` in the host's `kiln/config/build.json` (or the active
 profile's config directory) and restart. The optional gate is `build.voxel_save`. Water saves are independent.

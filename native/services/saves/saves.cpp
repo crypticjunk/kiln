@@ -532,7 +532,7 @@ void on_request_before(gf::saves::requestServerSave::BeforeEvent& ev) {
     RequestCtx ctx{};
     ctx.have_ss = inst && rd(inst + static_cast<uintptr_t>(O.inst_save_sys), &ctx.ss) && ctx.ss &&
                   rd(ctx.ss + static_cast<uintptr_t>(O.ss_state), &ctx.before);
-    if (g_can_retries && ctx.have_ss && ctx.before == 0) give_retries(ctx.ss);
+    if (g_can_retries && ctx.have_ss && ctx.before == 0 && g_api->on_tick_thread()) give_retries(ctx.ss);
     if (tl_req.depth < RequestStack::kMax) {
         tl_req.frames[tl_req.depth++] = RequestFrame{ev.instance, ctx};
     }
@@ -605,6 +605,10 @@ void on_request_after(gf::saves::requestServerSave::AfterEvent& ev) {
 
 double mib(uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
 
+// What a player can do about a world that is too full, in both lines below.
+constexpr char kWhatHelps[] = "Fewer enlarged Flame Altars or smaller altar areas make it smaller (back the world up "
+                              "first: blocks outside the areas that are left are not saved any more)";
+
 // A world save above 70 % of the buffer, once per step of ten percent.
 void say_world_size(const ksaves::WorldSize& w, uint64_t buffer, uint32_t enlarged, uint32_t left) {
     char built[128] = "";
@@ -612,9 +616,9 @@ void say_world_size(const ksaves::WorldSize& w, uint64_t buffer, uint32_t enlarg
         std::snprintf(built, sizeof built, "; Kiln saved %u of the %u enlarged altar area(s) at full size", left, enlarged);
     logf(ksaves::fill_step(w.bytes, buffer) >= 9 ? KILN_LOG_WARN : KILN_LOG_INFO,
          "saves: this world save takes %.1f of the %.0f MiB the game has for a save (%llu %%); the records (terrain and "
-         "water) of %u base(s) take %.1f MiB of it%s. A world that no longer fits can't be saved",
+         "water) of %u base(s) take %.1f MiB of it%s. A world that no longer fits can't be saved. %s",
          mib(w.bytes), mib(buffer), static_cast<unsigned long long>(w.bytes * 100 / buffer), w.records, mib(w.record_bytes),
-         built);
+         built, kWhatHelps);
 }
 
 // The one line for a save that did not fit (the game's own log only says "eof reached").
@@ -630,7 +634,7 @@ void say_world_too_big(const ksaves::WorldSize& fit, uint64_t buffer, uint32_t e
         std::snprintf(then, sizeof then, "The game retries %llu times %s, then ends the session without saving",
                       static_cast<unsigned long long>(limit), given_back ? "with no save that works in between" : "in one session");
     logf(KILN_LOG_WARN, "saves: this world does not fit the %.0f MiB the game has for a save, so the save failed and the "
-         "world file still holds the save before it.%s%s %s", mib(buffer), last, built, then);
+         "world file still holds the save before it.%s%s %s. %s", mib(buffer), last, built, then, kWhatHelps);
 }
 
 void on_write_before(gf::saves::save2WriteWorld::BeforeEvent& ev) {

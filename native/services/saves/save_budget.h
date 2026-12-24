@@ -85,9 +85,11 @@ inline bool say_fill(int& said, uint64_t bytes, uint64_t buffer) {
 
 // The game counts failed world writes in one number that only a new hosting session sets back, so its few retries have
 // to last the whole session, however many saves worked in between. With no save running or pending (state 0, flags
-// bit 0 clear) and the last world write worked, Kiln sets it back to 0. A count outside 1..limit is not this count.
+// bit 0 clear), no failure standing (bit 3 clear: it stays set once the game has given up, also when the last tries failed
+// before anything was written) and the last world write worked, Kiln sets it back to 0. A count outside 1..limit is not
+// this count.
 inline bool give_retries_back(uint8_t state, uint8_t flags, uint64_t counted, uint64_t limit, bool last_write_worked) {
-    return last_write_worked && state == 0 && !(flags & 1) && counted >= 1 && counted <= limit;
+    return last_write_worked && state == 0 && !(flags & (1 | 8)) && counted >= 1 && counted <= limit;
 }
 
 }  // namespace ksaves
