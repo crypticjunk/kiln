@@ -729,6 +729,10 @@ void reordered_events_reach_every_event() {
     const uint32_t cnt = 2;
     std::memcpy(reinterpret_cast<void*>(hdr), &hrel, 4);
     std::memcpy(reinterpret_cast<void*>(hdr + 4), &cnt, 4);
+    const auto saved_entries = fixture_registry.entries;
+    const KilnOwner saved_internal = g_internal;
+    fixture_registry.entries = {ge};
+    if (!g_internal) g_internal = 99;
     std::string flush_err;
     g_near_real = &real;
     {
@@ -744,6 +748,8 @@ void reordered_events_reach_every_event() {
         std::lock_guard lock(store_mutex());
         store_reset(true, &flush_err);
     }
+    fixture_registry.entries = saved_entries;
+    g_internal = saved_internal;
     check(moved != 0 && moved != orig && first == ev1 && second == ev0, "reordered event list reaches every event");
 }
 
