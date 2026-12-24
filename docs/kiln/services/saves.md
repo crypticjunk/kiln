@@ -771,7 +771,8 @@ replaces it at the next visit.
    [character data](character-data.md)'s session of the player (one rule for a remote player and a hosted world's own),
    and its progress decision is the ordinary one (`CharacterImportingEvent`): a refused progress import refuses the
    visit's carried values too, in either order of the two offers, for the whole visit (an offer again, a retry or a mod's
-   reload does not reopen it; the next visit decides again). Only an offer of the visit's own peer, character and token
+   reload does not reopen it; the next visit decides again). A late progress offer newer than the world's copy takes
+   nothing in and asks no mod, so with a handler it counts as none. Only an offer of the visit's own peer, character and token
    counts, once; one that does not read is refused whole and kept. The window is player storage's (`StorageOfferWindow`,
    15 seconds from the join): no answer in it decides "no copy", a progress offer that never comes in it takes
    nothing, and nothing is taken or sent that visit. A client's copy is never proof of anything on the server: it is
