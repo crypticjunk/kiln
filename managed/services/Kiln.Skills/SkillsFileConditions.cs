@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Per-file "when" / "unless" condition evaluation for skills/*.json in managed Kiln.Skills (1.0, kiln#389).
-// Matches native/services/skills/file_conditions.h so "trees" and "gameTree" files follow the exact same rules.
+// Matches native/services/skills/file_conditions.h + native/core/src/native_mods_semver.h (and Kiln.Host/SemVer.cs)
+// so "trees" and "gameTree" files follow the exact same grammar and results.
 using System.Globalization;
 using System.Text.Json.Nodes;
 
@@ -22,7 +23,7 @@ internal static class SkillsFileConditions
         "shroudforgeMod", "kilnMod", "emlMod", "emfMod", "nativeMod",
     };
 
-    private sealed record Clause(string? ModId, string? Loader, string? VersionRaw, bool InstalledOnly, string? Side);
+    private sealed record Clause(string? ModId, string? Loader, string? VersionRaw, CondRange? Range, bool InstalledOnly, string? Side);
 
     internal static EvalResult Evaluate(JsonObject doc, IReadOnlyList<KnownModInfo> knownMods, ModSide processSide)
     {
@@ -66,7 +67,7 @@ internal static class SkillsFileConditions
     private static bool ParseList(JsonObject doc, string key, List<Clause> output, out string? error)
     {
         error = null;
-        if (!doc.TryGetPropertyValue(key, out var node) || node is null) return true;
+        if (!doc.TryGetPropertyValue(key, out var node)) return true;
         if (node is JsonObject obj)
         {
             if (!ParseClause(obj, out var c, out var err)) { error = $"{key}: {err}"; return false; }
@@ -152,6 +153,7 @@ internal static class SkillsFileConditions
         }
 
         string? versionRaw = null;
+        CondRange? range = null;
         if (obj.TryGetPropertyValue("version", out var vn))
         {
             if (vn is not JsonValue v || !v.TryGetValue<string>(out var s) || string.IsNullOrEmpty(s))
@@ -159,14 +161,16 @@ internal static class SkillsFileConditions
                 error = "\"version\" must be a non-empty version range string";
                 return false;
             }
-            if (!TryParseRange(s, out _, out var rerr))
+            if (!CondRange.TryParse(s, out var parsedRange, out var rerr))
             {
                 error = $"invalid version range \"{s}\": {rerr}";
                 return false;
             }
             versionRaw = s;
+            range = parsedRange;
         }
 
+        var hasInstalledField = false;
         var installedOnly = false;
         if (obj.TryGetPropertyValue("installed", out var ins))
         {
@@ -175,6 +179,7 @@ internal static class SkillsFileConditions
                 error = "\"installed\" must be true or false";
                 return false;
             }
+            hasInstalledField = true;
             installedOnly = b;
         }
 
@@ -195,12 +200,12 @@ internal static class SkillsFileConditions
             error = "condition must specify a mod (\"mod\", \"shroudforgeMod\", ...) or \"side\"";
             return false;
         }
-        if (modId is null && (loader is not null || versionRaw is not null || installedOnly))
+        if (modId is null && (loader is not null || versionRaw is not null || hasInstalledField))
         {
             error = "\"loader\", \"version\", and \"installed\" require a mod id";
             return false;
         }
-        clause = new Clause(modId, loader, versionRaw, installedOnly, side);
+        clause = new Clause(modId, loader, versionRaw, range, installedOnly, side);
         return true;
     }
 
@@ -221,10 +226,17 @@ internal static class SkillsFileConditions
             detail = "side=" + c.Side;
             return true;
         }
-        TryParseRange(c.VersionRaw ?? "*", out var range, out _);
+
+        bool VersionMatches(KnownModInfo m)
+        {
+            if (c.Range is null || c.Range.IsAny) return true;
+            return !string.IsNullOrEmpty(m.Version) && CondSemVer.TryParse(m.Version, out var mv) && c.Range.Satisfies(mv);
+        }
 
         KnownModInfo? bestInstalled = null;
+        KnownModInfo? bestInstalledMatch = null;
         KnownModInfo? bestEnabled = null;
+        KnownModInfo? bestEnabledMatch = null;
         foreach (var m in mods)
         {
             if (c.Loader is not null)
@@ -234,20 +246,27 @@ internal static class SkillsFileConditions
                 if (!loaderMatch) continue;
             }
             if (!ModLoaderNames.MatchesId(m, c.ModId)) continue;
-            if (m.IsInstalled && bestInstalled is null) bestInstalled = m;
+            var vm = VersionMatches(m);
+            if (m.IsInstalled)
+            {
+                bestInstalled ??= m;
+                if (vm && bestInstalledMatch is null) bestInstalledMatch = m;
+            }
             if (m.IsInstalled && m.IsEnabled)
             {
-                if (c.VersionRaw is null || (TryParseVersion(m.Version, out var mv) && MatchesRange(range, mv)))
+                bestEnabled ??= m;
+                if (vm && bestEnabledMatch is null)
                 {
-                    bestEnabled = m;
+                    bestEnabledMatch = m;
                     break;
                 }
-                bestEnabled ??= m;
             }
         }
 
         var target = (string.IsNullOrEmpty(c.Loader) ? "" : c.Loader + ":") + c.ModId;
-        var chosen = c.InstalledOnly ? (bestEnabled ?? bestInstalled) : bestEnabled;
+        var chosen = c.InstalledOnly
+            ? (bestEnabledMatch ?? bestInstalledMatch ?? bestEnabled ?? bestInstalled)
+            : (bestEnabledMatch ?? bestEnabled);
         if (chosen is null)
         {
             detail = !c.InstalledOnly && bestInstalled is not null
@@ -255,14 +274,14 @@ internal static class SkillsFileConditions
                 : $"{target} is not {(c.InstalledOnly ? "installed" : "enabled")}";
             return false;
         }
-        if (c.VersionRaw is not null)
+        if (c.Range is not null && !c.Range.IsAny)
         {
-            if (string.IsNullOrEmpty(chosen.Version) || !TryParseVersion(chosen.Version, out var mv))
+            if (string.IsNullOrEmpty(chosen.Version) || !CondSemVer.TryParse(chosen.Version, out var mv))
             {
                 detail = $"{target} has version \"{chosen.Version}\", which does not match {c.VersionRaw}";
                 return false;
             }
-            if (!MatchesRange(range, mv))
+            if (!c.Range.Satisfies(mv))
             {
                 detail = $"{target} is version {chosen.Version}, does not match {c.VersionRaw}";
                 return false;
@@ -274,141 +293,335 @@ internal static class SkillsFileConditions
         return true;
     }
 
-    // ---- Lightweight SemVer + range matcher matching Kiln's manifest grammar ----
-    private readonly record struct SemVer(int Major, int Minor, int Patch, string[] Pre) : IComparable<SemVer>
+    // ---- Exact mirror of managed/Kiln.Host/SemVer.cs & native/core/src/native_mods_semver.h ----
+    private readonly struct CondSemVer : IComparable<CondSemVer>
     {
-        public int CompareTo(SemVer o)
+        private static readonly string[] NoPre = [];
+        private readonly string[]? _pre;
+
+        public CondSemVer(int major, int minor, int patch, string[]? pre = null)
         {
-            var c = Major.CompareTo(o.Major);
-            if (c != 0) return c;
-            c = Minor.CompareTo(o.Minor);
-            if (c != 0) return c;
-            c = Patch.CompareTo(o.Patch);
-            if (c != 0) return c;
-            if (Pre.Length == 0 && o.Pre.Length == 0) return 0;
-            if (Pre.Length == 0) return 1;
-            if (o.Pre.Length == 0) return -1;
-            for (var i = 0; i < Math.Min(Pre.Length, o.Pre.Length); i++)
+            Major = major;
+            Minor = minor;
+            Patch = patch;
+            _pre = pre ?? NoPre;
+        }
+
+        public int Major { get; }
+        public int Minor { get; }
+        public int Patch { get; }
+        public string[] Pre => _pre ?? NoPre;
+        public bool IsPrerelease => Pre.Length > 0;
+        public CondSemVer Lowest => new(Major, Minor, Patch, ["0"]);
+
+        public static bool TryParse(string? text, out CondSemVer version)
+        {
+            version = default;
+            if (!TryParsePartial(text, out var parts, out var count, out var pre, out var wildcard) || count == 0 || wildcard)
+                return false;
+            version = new CondSemVer(parts[0], count > 1 ? parts[1] : 0, count > 2 ? parts[2] : 0, pre);
+            return true;
+        }
+
+        public static bool TryParsePartial(string? text, out int[] parts, out int count, out string[] pre, out bool wildcard)
+        {
+            parts = [0, 0, 0];
+            count = 0;
+            pre = NoPre;
+            wildcard = false;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var s = text.Trim();
+            if (s[0] is 'v' or 'V') s = s[1..];
+            var plus = s.IndexOf('+');
+            if (plus >= 0)
             {
-                var an = long.TryParse(Pre[i], NumberStyles.None, CultureInfo.InvariantCulture, out var ai);
-                var bn = long.TryParse(o.Pre[i], NumberStyles.None, CultureInfo.InvariantCulture, out var bi);
-                c = an && bn ? ai.CompareTo(bi) : an ? -1 : bn ? 1 : string.CompareOrdinal(Pre[i], o.Pre[i]);
+                var build = s[(plus + 1)..];
+                if (build.Length == 0 || !build.Split('.').All(IsIdentifier)) return false;
+                s = s[..plus];
+            }
+            var dash = s.IndexOf('-');
+            if (dash >= 0)
+            {
+                var p = s[(dash + 1)..].Split('.');
+                if (p.Length == 0 || !p.All(IsIdentifier)) return false;
+                if (p.Any(x => x.Length > 1 && x[0] == '0' && x.All(char.IsAsciiDigit))) return false;
+                pre = p;
+                s = s[..dash];
+            }
+            var nums = s.Split('.');
+            if (nums.Length is 0 or > 3) return false;
+            for (var i = 0; i < nums.Length; i++)
+            {
+                var n = nums[i];
+                if (n is "x" or "X" or "*") { wildcard = true; continue; }
+                if (wildcard) return false;
+                if (n.Length == 0 || !n.All(char.IsAsciiDigit) || (n.Length > 1 && n[0] == '0')) return false;
+                if (!int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out parts[i])) return false;
+                count = i + 1;
+            }
+            if (wildcard && pre.Length > 0) return false;
+            return true;
+        }
+
+        private static bool IsIdentifier(string s) => s.Length > 0 && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
+        private static bool IsNumeric(string s) => s.Length > 0 && s.All(char.IsAsciiDigit);
+
+        private static int CompareNumeric(string a, string b)
+        {
+            a = a.TrimStart('0');
+            b = b.TrimStart('0');
+            var c = a.Length.CompareTo(b.Length);
+            return c != 0 ? c : string.CompareOrdinal(a, b);
+        }
+
+        public int CompareTo(CondSemVer other)
+        {
+            var c = Major.CompareTo(other.Major);
+            if (c == 0) c = Minor.CompareTo(other.Minor);
+            if (c == 0) c = Patch.CompareTo(other.Patch);
+            if (c != 0) return c;
+            var a = Pre;
+            var b = other.Pre;
+            if (a.Length == 0 || b.Length == 0) return b.Length.CompareTo(a.Length);
+            for (var i = 0; i < Math.Min(a.Length, b.Length); i++)
+            {
+                var an = IsNumeric(a[i]);
+                var bn = IsNumeric(b[i]);
+                c = an && bn ? CompareNumeric(a[i], b[i]) : an ? -1 : bn ? 1 : string.CompareOrdinal(a[i], b[i]);
                 if (c != 0) return c;
             }
-            return Pre.Length.CompareTo(o.Pre.Length);
+            return a.Length.CompareTo(b.Length);
         }
     }
 
-    private readonly record struct Comparator(string Op, SemVer V);
-
-    private static bool TryParseVersion(string text, out SemVer v)
+    private sealed class CondRange
     {
-        v = default;
-        if (!TryParsePartial(text, out var parts, out var count, out var pre, out var wild) || count == 0 || wild) return false;
-        v = new SemVer(parts[0], count > 1 ? parts[1] : 0, count > 2 ? parts[2] : 0, pre);
-        return true;
-    }
+        private enum Op { Eq, Gt, Ge, Lt, Le }
 
-    private static bool TryParsePartial(string text, out int[] parts, out int count, out string[] pre, out bool wild)
-    {
-        parts = [0, 0, 0];
-        count = 0;
-        pre = [];
-        wild = false;
-        var s = text.Trim();
-        if (s.Length == 0) return false;
-        if (s[0] is 'v' or 'V') s = s[1..];
-        var plus = s.IndexOf('+');
-        if (plus >= 0) s = s[..plus];
-        var dash = s.IndexOf('-');
-        if (dash >= 0)
+        private readonly record struct Comparator(Op Op, CondSemVer Version)
         {
-            pre = s[(dash + 1)..].Split('.');
-            if (pre.Any(string.IsNullOrEmpty)) return false;
-            s = s[..dash];
-        }
-        var segs = s.Split('.');
-        if (segs.Length is 0 or > 3) return false;
-        for (var i = 0; i < segs.Length; i++)
-        {
-            if (segs[i] is "x" or "X" or "*") { wild = true; continue; }
-            if (wild) return false;
-            if (!int.TryParse(segs[i], NumberStyles.None, CultureInfo.InvariantCulture, out parts[i])) return false;
-            count = i + 1;
-        }
-        return !(wild && pre.Length > 0);
-    }
-
-    private static bool TryParseRange(string text, out List<List<Comparator>> sets, out string error)
-    {
-        sets = [];
-        error = "";
-        var trimmed = text.Trim();
-        if (trimmed.Length == 0 || trimmed == "*") { sets.Add([]); return true; }
-        foreach (var rawOr in trimmed.Split("||"))
-        {
-            var set = new List<Comparator>();
-            var tokens = rawOr.Trim().Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries);
-            if (tokens.Length == 0) { error = "empty range clause"; return false; }
-            foreach (var tok in tokens)
+            public bool Test(CondSemVer v) => Op switch
             {
-                if (tok == "*") continue;
-                string op;
-                string rest;
-                if (tok.StartsWith(">=", StringComparison.Ordinal) || tok.StartsWith("<=", StringComparison.Ordinal))
-                { op = tok[..2]; rest = tok[2..]; }
-                else if (tok[0] is '>' or '<' or '=' or '^' or '~')
-                { op = tok[..1]; rest = tok[1..]; }
-                else { op = "="; rest = tok; }
-                if (!TryParsePartial(rest, out var p, out var count, out var pre, out var wild) || (count == 0 && !wild))
-                { error = $"invalid version \"{tok}\""; return false; }
-                var v = new SemVer(p[0], count > 1 ? p[1] : 0, count > 2 ? p[2] : 0, pre);
-                switch (op)
+                Op.Eq => v.CompareTo(Version) == 0,
+                Op.Gt => v.CompareTo(Version) > 0,
+                Op.Ge => v.CompareTo(Version) >= 0,
+                Op.Lt => v.CompareTo(Version) < 0,
+                _ => v.CompareTo(Version) <= 0,
+            };
+        }
+
+        private readonly record struct PartialVersion(int Major, int Minor, int Patch, int Count, string[] Pre, bool Wildcard)
+        {
+            public CondSemVer Floor => new(Major, Minor, Patch, Pre);
+            public CondSemVer Next => Count switch
+            {
+                1 => new CondSemVer(Major + 1, 0, 0),
+                2 => new CondSemVer(Major, Minor + 1, 0),
+                _ => new CondSemVer(Major, Minor, Patch + 1),
+            };
+        }
+
+        private readonly List<List<Comparator>> _sets;
+        private CondRange(List<List<Comparator>> sets) => _sets = sets;
+
+        public static CondRange Any { get; } = new([[]]);
+        public bool IsAny => _sets.Exists(s => s.Count == 0);
+        public bool Satisfies(CondSemVer v) => _sets.Exists(set => set.TrueForAll(c => c.Test(v)));
+
+        public static bool TryParse(string? text, out CondRange range, out string error)
+        {
+            range = Any;
+            error = "";
+            var s = (text ?? "").Trim();
+            if (s.Length == 0 || s == "*") return true;
+            var sets = new List<List<Comparator>>();
+            foreach (var alt in s.Split("||"))
+            {
+                var part = alt.Trim();
+                if (part.Length == 0)
                 {
-                    case "^":
-                        set.Add(new(">=", v));
-                        set.Add(new("<", p[0] > 0 ? new SemVer(p[0] + 1, 0, 0, [])
-                            : p[1] > 0 ? new SemVer(0, p[1] + 1, 0, [])
-                            : new SemVer(0, 0, p[2] + 1, [])));
-                        break;
-                    case "~":
-                        set.Add(new(">=", v));
-                        set.Add(new("<", count == 1 ? new SemVer(p[0] + 1, 0, 0, []) : new SemVer(p[0], p[1] + 1, 0, [])));
-                        break;
-                    case "=" when wild || count < 3:
-                        set.Add(new(">=", v));
-                        set.Add(new("<", count == 1 ? new SemVer(p[0] + 1, 0, 0, []) : new SemVer(p[0], p[1] + 1, 0, [])));
-                        break;
-                    default:
-                        set.Add(new(op, v));
-                        break;
+                    error = $"version range '{s}': empty alternative";
+                    return false;
                 }
-            }
-            sets.Add(set);
-        }
-        return true;
-    }
-
-    private static bool MatchesRange(List<List<Comparator>> sets, SemVer v)
-    {
-        foreach (var set in sets)
-        {
-            var ok = true;
-            foreach (var c in set)
-            {
-                var cmp = v.CompareTo(c.V);
-                ok &= c.Op switch
+                if (part[0] is '[' or '(')
                 {
-                    ">=" => cmp >= 0,
-                    "<=" => cmp <= 0,
-                    ">" => cmp > 0,
-                    "<" => cmp < 0,
-                    _ => cmp == 0,
-                };
-                if (!ok) break;
+                    if (!ParseIntervals(part, sets, out error)) return false;
+                    continue;
+                }
+                var set = new List<Comparator>();
+                if (!ParseComparators(part, set, out error))
+                {
+                    error = $"version range '{s}': {error}";
+                    return false;
+                }
+                sets.Add(set);
             }
-            if (ok) return true;
+            range = new CondRange(sets);
+            return true;
         }
-        return false;
+
+        private static bool ParseComparators(string part, List<Comparator> set, out string error)
+        {
+            error = "";
+            var tokens = part.Replace(",", " ").Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+            for (var i = 0; i < tokens.Count - 1; i++)
+                if (tokens[i] is ">=" or "<=" or ">" or "<" or "=" or "^" or "~")
+                {
+                    tokens[i] += tokens[i + 1];
+                    tokens.RemoveAt(i + 1);
+                }
+            for (var i = 0; i < tokens.Count; i++)
+            {
+                if (i + 2 < tokens.Count && tokens[i + 1] == "-")
+                {
+                    if (!Partial(tokens[i], out var lo) || !Partial(tokens[i + 2], out var hi))
+                    {
+                        error = $"bad hyphen range '{tokens[i]} - {tokens[i + 2]}'";
+                        return false;
+                    }
+                    set.Add(new Comparator(Op.Ge, lo.Floor));
+                    set.Add(hi.Count == 3 ? new Comparator(Op.Le, hi.Floor) : new Comparator(Op.Lt, hi.Next.Lowest));
+                    i += 2;
+                    continue;
+                }
+                if (!ParseOne(tokens[i], set, out error)) return false;
+            }
+            return true;
+        }
+
+        private static bool ParseOne(string token, List<Comparator> set, out string error)
+        {
+            error = "";
+            var op = token.StartsWith(">=", StringComparison.Ordinal) || token.StartsWith("<=", StringComparison.Ordinal) ? token[..2]
+                : token.Length > 0 && token[0] is '>' or '<' or '=' or '^' or '~' ? token[..1] : "";
+            var rest = token[op.Length..];
+            if (op == "~" && rest.StartsWith('>')) rest = rest[1..];
+            if (!Partial(rest, out var p))
+            {
+                error = $"'{token}' is not a version or comparator";
+                return false;
+            }
+            if (p.Count == 0)
+            {
+                if (op is "<" or ">") set.Add(new Comparator(Op.Lt, new CondSemVer(0, 0, 0).Lowest));
+                return true;
+            }
+            if (op == "" && p.Wildcard) op = "=";
+            switch (op)
+            {
+                case "" or "^":
+                {
+                    set.Add(new Comparator(Op.Ge, p.Floor));
+                    CondSemVer upper;
+                    if (p.Major > 0 || p.Count == 1) upper = new CondSemVer(p.Major + 1, 0, 0);
+                    else if (p.Minor > 0 || p.Count == 2) upper = new CondSemVer(0, p.Minor + 1, 0);
+                    else upper = new CondSemVer(0, 0, p.Patch + 1);
+                    set.Add(new Comparator(Op.Lt, upper.Lowest));
+                    break;
+                }
+                case "~":
+                    set.Add(new Comparator(Op.Ge, p.Floor));
+                    set.Add(new Comparator(Op.Lt, (p.Count == 1 ? new CondSemVer(p.Major + 1, 0, 0) : new CondSemVer(p.Major, p.Minor + 1, 0)).Lowest));
+                    break;
+                case "=":
+                    if (p.Count == 3) set.Add(new Comparator(Op.Eq, p.Floor));
+                    else
+                    {
+                        set.Add(new Comparator(Op.Ge, p.Floor));
+                        set.Add(new Comparator(Op.Lt, p.Next.Lowest));
+                    }
+                    break;
+                case ">=":
+                    set.Add(new Comparator(Op.Ge, p.Floor));
+                    break;
+                case ">":
+                    set.Add(p.Count == 3 ? new Comparator(Op.Gt, p.Floor) : new Comparator(Op.Ge, p.Next.Lowest));
+                    break;
+                case "<":
+                    set.Add(new Comparator(Op.Lt, p.Floor.IsPrerelease ? p.Floor : p.Floor.Lowest));
+                    break;
+                case "<=":
+                    set.Add(p.Count == 3 ? new Comparator(Op.Le, p.Floor) : new Comparator(Op.Lt, p.Next.Lowest));
+                    break;
+            }
+            return true;
+        }
+
+        private static bool ParseIntervals(string text, List<List<Comparator>> sets, out string error)
+        {
+            error = "";
+            var i = 0;
+            var added = 0;
+            while (i < text.Length)
+            {
+                while (i < text.Length && (text[i] == ',' || char.IsWhiteSpace(text[i]))) i++;
+                if (i >= text.Length) break;
+                if (text[i] is not ('[' or '('))
+                {
+                    error = $"version range '{text}': expected '[' or '(' at {i}";
+                    return false;
+                }
+                var close = text.IndexOfAny([']', ')'], i);
+                if (close < 0)
+                {
+                    error = $"version range '{text}': unclosed interval";
+                    return false;
+                }
+                var lowerInclusive = text[i] == '[';
+                var upperInclusive = text[close] == ']';
+                var body = text[(i + 1)..close];
+                var comma = body.IndexOf(',');
+                var set = new List<Comparator>();
+                if (comma < 0)
+                {
+                    if (!lowerInclusive || !upperInclusive || !CondSemVer.TryParse(body, out var exact))
+                    {
+                        error = $"version range '{text}': '[{body}]' must be an exact version in square brackets";
+                        return false;
+                    }
+                    set.Add(new Comparator(Op.Eq, exact));
+                }
+                else
+                {
+                    var lo = body[..comma].Trim();
+                    var hi = body[(comma + 1)..].Trim();
+                    if (lo.Length > 0)
+                    {
+                        if (!CondSemVer.TryParse(lo, out var l))
+                        {
+                            error = $"version range '{text}': bad lower bound '{lo}'";
+                            return false;
+                        }
+                        set.Add(new Comparator(lowerInclusive ? Op.Ge : Op.Gt, l));
+                    }
+                    if (hi.Length > 0)
+                    {
+                        if (!CondSemVer.TryParse(hi, out var h))
+                        {
+                            error = $"version range '{text}': bad upper bound '{hi}'";
+                            return false;
+                        }
+                        set.Add(upperInclusive ? new Comparator(Op.Le, h) : new Comparator(Op.Lt, h.IsPrerelease ? h : h.Lowest));
+                    }
+                }
+                sets.Add(set);
+                added++;
+                i = close + 1;
+            }
+            if (added == 0)
+            {
+                error = $"version range '{text}': no interval";
+                return false;
+            }
+            return true;
+        }
+
+        private static bool Partial(string text, out PartialVersion p)
+        {
+            p = default;
+            if (!CondSemVer.TryParsePartial(text, out var parts, out var count, out var pre, out var wildcard)) return false;
+            p = new PartialVersion(parts[0], parts[1], parts[2], count, pre, wildcard);
+            return true;
+        }
     }
 }

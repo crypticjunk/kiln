@@ -177,11 +177,13 @@ inline bool parse_clause(const nlohmann::json& o, Clause* out, std::string* err)
         c.has_range = true;
     }
 
+    bool has_installed_field = false;
     if (o.contains("installed")) {
         if (!o["installed"].is_boolean()) {
             *err = "\"installed\" must be true or false";
             return false;
         }
+        has_installed_field = true;
         c.installed_only = o["installed"].get<bool>();
     }
 
@@ -201,7 +203,7 @@ inline bool parse_clause(const nlohmann::json& o, Clause* out, std::string* err)
         *err = "condition must specify a mod (\"mod\", \"shroudforgeMod\", ...) or \"side\"";
         return false;
     }
-    if (c.mod_id.empty() && (!c.loader.empty() || c.has_range || c.installed_only)) {
+    if (c.mod_id.empty() && (!c.loader.empty() || c.has_range || has_installed_field)) {
         *err = "\"loader\", \"version\", and \"installed\" require a mod id";
         return false;
     }
@@ -222,28 +224,40 @@ inline bool eval_clause(const Clause& c, const std::vector<ModRecord>& mods, boo
         return true;
     }
 
+    auto version_matches = [&](const ModRecord& m) -> bool {
+        if (!c.has_range || c.range.any()) return true;
+        kiln::semver::Version v;
+        return !m.version.empty() && kiln::semver::parse(m.version, &v) && c.range.satisfies(v);
+    };
+
     const ModRecord* best_installed = nullptr;
+    const ModRecord* best_installed_match = nullptr;
     const ModRecord* best_enabled = nullptr;
+    const ModRecord* best_enabled_match = nullptr;
     for (const auto& m : mods) {
         if (!c.loader.empty() && !iequals(m.loader, c.loader)) continue;
         if (!matches_mod_id(m, c.mod_id)) continue;
-        if (m.installed && !best_installed) best_installed = &m;
+        const bool vm = version_matches(m);
+        if (m.installed) {
+            if (!best_installed) best_installed = &m;
+            if (vm && !best_installed_match) best_installed_match = &m;
+        }
         if (m.installed && m.enabled) {
-            if (!c.has_range || c.range.any()) {
-                best_enabled = &m;
-                break;
-            }
-            kiln::semver::Version v;
-            if (kiln::semver::parse(m.version, &v) && c.range.satisfies(v)) {
-                best_enabled = &m;
-                break;
-            }
             if (!best_enabled) best_enabled = &m;
+            if (vm && !best_enabled_match) {
+                best_enabled_match = &m;
+                break;
+            }
         }
     }
 
     const std::string target = (c.loader.empty() ? std::string{} : (c.loader + ":")) + c.mod_id;
-    const ModRecord* chosen = c.installed_only ? (best_enabled ? best_enabled : best_installed) : best_enabled;
+    const ModRecord* chosen = c.installed_only
+        ? (best_enabled_match ? best_enabled_match
+           : best_installed_match ? best_installed_match
+           : best_enabled ? best_enabled
+           : best_installed)
+        : (best_enabled_match ? best_enabled_match : best_enabled);
     if (!chosen) {
         if (!c.installed_only && best_installed) {
             *detail_out = target + " is installed (" + (best_installed->version.empty() ? "no version" : best_installed->version) +
