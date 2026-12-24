@@ -169,6 +169,7 @@ struct Request {
     KilnOwner owner = 0;
     KilnGemRequest r{};
     uint64_t submitted = 0;
+    uint64_t at_ms = 0;  // kiln::play_clock when it was submitted
     bool session = false;
     uint32_t handle = 0;
     uint64_t verified_step = 0;
