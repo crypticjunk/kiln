@@ -401,10 +401,14 @@ bool add_health_noted(uint32_t entity, uint8_t* comp, int32_t delta) {
 }
 bool is_player_id(uint32_t e) { return e >= 1 && e <= 1023; }
 
+bool god_listed(uint32_t e) {  // g_mu held
+    return g_god.count(e) != 0 && (g_god_off_count.load(std::memory_order_relaxed) == 0 || !g_god_off.count(e));
+}
+
 bool god_has(uint32_t e) {
     if (g_god_count.load(std::memory_order_relaxed) == 0) return false;
     std::lock_guard lock(g_mu);
-    return g_god.count(e) != 0 && (g_god_off_count.load(std::memory_order_relaxed) == 0 || !g_god_off.count(e));
+    return god_listed(e);
 }
 
 // A villager with a combat body: the game's villager component and Health (no vanilla villager has Health). Any thread
@@ -687,6 +691,30 @@ void on_conclusion_after(gf::combat::hitConclusion::AfterEvent&) {
     void* sys = d < 8 ? t_conclusion_sys[d] : nullptr;
     if (d < 8) t_conclusion_sys[d] = nullptr;
     if (sys) after_conclusion();
+}
+
+// A held hit and the game's "already hit?" (since 0.2.0-dev.33.31). An attack that hits each target once asks, in each
+// step it touches the target, whether its impact already hit it (filterConsecutiveHits, isConsecutiveHit;
+// docs/re/combat.md "A held hit and the programs' own filter"). The game records a hit when it applies it, and a hit held
+// for its handlers is applied a step late: without this answer the attack makes the same hit again in that step, and
+// both land. A canceled hit is in neither list, so it is offered again as before.
+bool hit_waiting(uint32_t impact, uint32_t entity) {  // g_mu held
+    for (const auto* list : {&g_held_new, &g_release})
+        for (const Held& h : *list) {
+            const uint32_t t = get<uint32_t>(h.rec.b, H.target), rt = get<uint32_t>(h.rec.b, H.root_target);
+            if ((entity != t && entity != rt) || get<uint32_t>(h.rec.b, H.impact) != impact) continue;
+            // god mode drops damage as it is applied: the game records nothing, and it is offered in each step
+            if (get<int32_t>(h.rec.b, H.health_change) < 0 && god_listed(t)) continue;
+            return true;
+        }
+    return false;
+}
+
+void on_already_hit_after(gf::combat::alreadyHit::AfterEvent& ev) {
+    // Inside the conclusion the game and kiln.combat (g_mu held) ask about the very records being put back: unchanged.
+    if (t_conclusion_depth || ev.unwinding() || ev.result() || !ev.target) return;
+    std::lock_guard lock(g_mu);
+    if (hit_waiting(ev.impactId, ev.target)) ev.set_result(true);
 }
 
 // kiln.creature_control's retired-root deny (19d §4.4, §5.2): a hit whose root is a quarantined or retired controlled
@@ -3774,6 +3802,11 @@ bool install_hooks() {
     c_after.detach();
     a_before.detach();
     a_after.detach();
+    auto hit_after = gf::combat::alreadyHit::after<&on_already_hit_after>(g_owner, 0, 0, "combat/AlreadyHit");
+    if (hit_after)
+        hit_after.detach();
+    else
+        LOGE("hooking alreadyHit failed (%d): with a hit handler, one blow of an attack that hits once can land twice", hit_after.status());
     return true;
 }
 
