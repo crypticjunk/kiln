@@ -14,6 +14,8 @@ Kiln.ControlledTargetInfo.Pending.init -> void
 Kiln.ControlledTargetInfo.Target.get -> Kiln.EntityId
 Kiln.ControlledTargetInfo.Target.init -> void
 Kiln.CreatureRef.ControlledTarget.get -> Kiln.ControlledTargetInfo?
+Kiln.CreatureRef.VisibilityRange.get -> float
+Kiln.CreatureRef.VisibilityRangeInfo.get -> Kiln.CreatureVisibilityRange?
 override Kiln.ControlledTargetInfo.Equals(object? obj) -> bool
 override Kiln.ControlledTargetInfo.GetHashCode() -> int
 override Kiln.ControlledTargetInfo.ToString() -> string!
