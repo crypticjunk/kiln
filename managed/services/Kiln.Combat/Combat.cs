@@ -643,6 +643,7 @@ public static unsafe partial class Combat
     {
         try
         {
+            if (count > 0 && events == null) return 0;
             uint stride = count > 0 ? events[0].Size : (uint)sizeof(CombatNative.Event);
             if (count > 0 && (stride < CombatNative.MinEventSize || stride > 65536))
             {

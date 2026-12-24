@@ -15,12 +15,14 @@ namespace kc::hitshape {
 
 // Minimum valid KilnCombatEvent prefix size (original v1 struct before `direction`).
 inline constexpr uint32_t kMinCombatEventSize = static_cast<uint32_t>(offsetof(KilnCombatEvent, direction));
+// Maximum plausible KilnCombatEvent size (matches managed Kiln.Combat upper bound; rejects uninitialized stack fills).
+inline constexpr uint32_t kMaxCombatEventSize = 65536u;
 // Legacy 0.2.0-dev.32.37..33.27 KilnCombatEvent size (used when a pre-1.0 drop_claim caller passes size == 0).
 inline constexpr uint32_t kLegacyDropClaimEventSize = static_cast<uint32_t>(offsetof(KilnCombatEvent, material_a));
 
 // Validates a caller-supplied KilnCombatEvent output buffer size (0 = legacy 32.37 drop_claim caller).
 inline bool valid_event_out_size(uint32_t caller_size) {
-    return caller_size == 0 || caller_size >= kMinCombatEventSize;
+    return caller_size == 0 || (caller_size >= kMinCombatEventSize && caller_size <= kMaxCombatEventSize);
 }
 
 // Copies `src` into a caller-supplied buffer of size `caller_size` without overflowing smaller pre-1.0 structs.
