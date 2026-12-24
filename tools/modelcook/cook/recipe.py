@@ -469,10 +469,15 @@ def _rel(f, base):
     return Path(os.path.relpath(f, base)).as_posix()
 
 
-def _names(files, base):
-    """A report's {file: hash} with the names _rel gives. A cook on Windows before 0.2.0-dev.33.30 wrote "..\\blocks\\a.json"; elsewhere
+def _name(f, base):
+    """A file's name as _rel gives it. A recipe written on Windows may say "src\\a.glb", and the steps the blocks ask for do so there; elsewhere
     that is only changed when no file has this very name."""
-    return {f.replace("\\", "/") if "\\" in f and (os.sep == "\\" or not (base / f).exists()) else f: h for f, h in files.items()}
+    return f.replace("\\", "/") if "\\" in f and (os.sep == "\\" or not (base / f).exists()) else f
+
+
+def _names(files, base):
+    """A report's {file: hash} with the names _rel gives. A cook on Windows before 0.2.0-dev.33.30 wrote "..\\blocks\\a.json"."""
+    return {_name(f, base): h for f, h in files.items()}
 
 
 def sources_of(doc, path=None):
@@ -506,13 +511,14 @@ def sources_of(doc, path=None):
         base = Path(path).resolve().parent
         for f in [f for f in out if f.lower().endswith((".gltf", ".glb"))]:
             out.update(external_buffers(base, f))
+        out = {_name(f, base) for f in out}  # as needs_cook reads them out of a report: another spelling would be a new file at every start
     return sorted(out)
 
 
 def _blocks_made(doc, path):
     """The blocks files the steps make from their glTF (mod_files in run), named as sources_of names them."""
     base = Path(path).resolve().parent
-    return {_rel(_mod_dir(path) / "blocks" / f"{st.get('stem') or st.get('name') or Path(st['gltf']).stem}.materials.json", base)
+    return {_rel(_mod_dir(path) / "blocks" / f"{st.get('stem') or st.get('name') or Path(_name(st['gltf'], base)).stem}.materials.json", base)
             for _, st in own_steps(doc) if st.get("materials") == "gltf" and st.get("gltf")}
 
 
