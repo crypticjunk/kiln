@@ -1965,3 +1965,33 @@ fn a_world_in_or_with_a_link_gets_its_records_back_too() {
         assert!(s.replaced().is_empty(), "{case}: {:?}", s.replaced());
     }
 }
+
+/// The power goes while a cut restore is taken back, and the server's exe runs without Kiln before the next start. At no
+/// step is one world's save beside the other's records, and the old world is whole: in its place, or on the Backups list.
+#[test]
+fn a_second_cut_never_mixes_two_worlds() {
+    for cross_disk in [false, true] {
+        for at in 1.. {
+            let s = Server::new();
+            let name = s.backup();
+            s.play_on();
+            cut_when(&s, &name, || std::fs::read(s.dir.join(ADMIN)).is_ok_and(|b| b == b"admin settings of the backup"));
+            CROSS_DISK.set(cross_disk);
+            if !cut(at, || { s.start().unwrap(); }) {
+                assert!(at > 6, "{at}");
+                break;
+            }
+            let step = format!("step {at}, across disks: {cross_disk}");
+            let (save, world) = (std::fs::read(s.dir.join(SAVE)).ok(), std::fs::read(s.dir.join(WORLD)).ok());
+            if let (Some(save), Some(world)) = (&save, &world) {
+                assert_eq!(save == b"world of today", world == b"records of today", "{step}");
+            }
+            s.put(SAVE, b"played since");
+            let said = s.start().unwrap().unwrap_or_default();
+            let whole = |save: &Path, world: &Path| std::fs::read(world).is_ok_and(|b| b == b"records of today")
+                && std::fs::read(save).is_ok_and(|b| b == b"world of today" || b == b"played since");
+            assert!(whole(&s.dir.join(SAVE), &s.dir.join(WORLD))
+                || s.kept().iter().any(|k| whole(&k.join(SAVE), &k.join("kiln-data/worlds/3ad85aea/7/world.json"))), "{step}: {said}");
+        }
+    }
+}

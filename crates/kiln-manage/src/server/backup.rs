@@ -1328,10 +1328,12 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
             }
         }
     }
-    // the ones that were not there before go first: they are only told apart as long as something is aside
+    // Two rounds, so that the power going again leaves no world beside another's records: first everything there now
+    // leaves, then what was there comes back, the save before its records. In the first the ones that were not there before
+    // go first: they are only told apart as long as something is aside.
     paths.sort_by_key(|(_, was, _)| *was);
     let mut newer = false;
-    let mut restored_any = false;
+    let mut stays: Vec<&Path> = Vec::new();
     for (at, was, live) in &paths {
         let kept = &aside.join(at);
         // copies and remains of what is whole under its own name (always safe to remove before skipping `live`)
@@ -1341,6 +1343,7 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
         // records Kiln made for the world while it was played: those of a new kind, or of more than its first minutes
         if played && there(live) && (!was || (there(kept) && played_records(live, marker.began))) {
             newer |= there(kept);
+            stays.push(at);
             continue;
         }
         if begun && there(live) && (there(kept) || !was) {
@@ -1355,7 +1358,12 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
                 let _ = crate::util::write_json_atomic(&dir.join(REPLACED), marker);
             }
         }
-        if there(kept) {
+    }
+    let mut restored_any = false;
+    let (of_the_save, others): (Vec<_>, Vec<_>) = paths.iter().partition(|(at, ..)| of_save(at));
+    for (at, _, live) in of_the_save.into_iter().chain(others) {
+        let kept = &aside.join(at);
+        if there(kept) && !stays.contains(&at.as_path()) {
             make_parents(live, &mut Vec::new())?;
             move_entry(kept, live).map_err(failed)?;
             restored_any = true;
