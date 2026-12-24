@@ -10,7 +10,7 @@ namespace Kiln;
 public static class RideSeats
 {
     private static readonly RiderSizes Sizes = new(SizeOf, WriteSize, line => Backend.Current.Log(0, LogLevel.Info, line));
-    private static readonly RideSeatCoordinator Seats = new(line => Backend.Current.Log(0, LogLevel.Info, line), RiderViews.Tell, RiderViews.Tell, RiderViews.Tell, Sizes);
+    private static readonly RideSeatCoordinator Seats = new(line => Backend.Current.Log(0, LogLevel.Info, line), RiderViews.Tell, RiderViews.Tell, RiderViews.Tell, Sizes, RiderViews.Tell);
     private static readonly Dictionary<ModContext, Func<string?>> Owners = [];
     private static IDisposable? _tick;
     private static int _tickGeneration = -1;
