@@ -60,8 +60,9 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     running(instance)?;
     let save = save_dir(instance)?;
     let backups = instance.backups().ok_or_else(|| Error::new(ErrorCode::Unsupported, "this server has no backup folder"))?;
+    let stopped = || running(instance);
     // else the backup would hold half a world, and the next start would bring the old one back
-    if let Some(line) = super::backup::settle_restore(&server, &backups, super::backup::mods_off_id(instance))? {
+    if let Some(line) = super::backup::settle_restore_checked(&server, &backups, super::backup::mods_off_id(instance), &stopped)? {
         progress.report(None, &line);
     }
     check_save_dir(&server, &save, &backups)?;
@@ -69,6 +70,9 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     check_links(&server, &dirs)?;
     std::fs::create_dir_all(&backups).map_err(crate::util::io_at(&backups, "creating"))?;
     let _lock = crate::saves::server_lock(&backups, super::backup::mods_off_id(instance))?;
+    let _core = crate::saves::new_build_lock(&server)?;
+    running(instance)?;
+    super::backup::check_no_native_restore_active(&server)?;
     clear_leftovers(&backups, progress);
     let files = snapshot(&dirs)?;
     let entries = |label: &str| files.iter().find(|(l, _)| l == label).map(|(_, f)| f.len()).unwrap_or(0);

@@ -1957,7 +1957,7 @@ fn server_store<'a>(backup_dir: &Path, server_id: &'a str) -> Store<'a> {
 }
 
 /// One backup, restore or (0.2.0-dev.32.37) world reset of a server's save at a time (server::reset takes it too).
-pub(crate) fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
+pub fn server_lock(backup_dir: &Path, server_id: &str) -> Result<crate::state::HeldLock> {
     crate::state::lock_file(&server_store_dir(backup_dir, server_id).join(".lock"), std::time::Duration::ZERO, &|| false,
         "a backup or restore of this server's save is already in progress; wait for it to finish")
 }
@@ -2074,6 +2074,12 @@ pub fn restore_server_outcome(backup_dir: &Path, server_id: &str, saves: &[SaveD
         return Err(Error::not_found(format!("no save backup {backup_id} for {server_id}")));
     }
     let _lock = server_lock(backup_dir, server_id)?;
+    let server_dir = saves.iter().find(|d| d.label == "kiln-worlds")
+        .and_then(|d| d.path.parent()?.parent()?.parent());
+    let _core = match server_dir {
+        Some(s) => new_build_lock(s)?,
+        None => None,
+    };
     stopped()?;
     restore_in(&server_store(backup_dir, server_id), saves, backup_id)
 }
@@ -2096,7 +2102,7 @@ pub fn new_build_dir(game: &Path) -> PathBuf {
 /// backs up nothing while it is held (a game started meanwhile backs up at its next start), and holds it itself from listing
 /// the saves to the finished copy (native/core/src/save_backup.cpp FolderLock: the whole file, as `File::try_lock`). Busy:
 /// refused. None for a game folder without Kiln, or one where the lock file cannot be made (no core backup there either).
-pub(super) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLock>> {
+pub(crate) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLock>> {
     if !game.join(crate::paths::game::KILN).is_dir() {
         return Ok(None);
     }
