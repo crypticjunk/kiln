@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The `detail.kind` of a cook canceled while it waited for another: the window ends the start it belonged to
 /// (launcher/src/shell/cook.ts).
@@ -84,7 +84,9 @@ pub fn take(game_dir: &Path, who: For<'_>, heard: &mut dyn FnMut(Option<&Step>),
     let game = crate::util::lasting_path(game_dir);
     let start = matches!(who, For::Start);
     let mut turn = Turn { game: game.clone(), before: Vec::new(), identities: Default::default(), released: true };
-    let (mut counted, mut said) = (false, false);
+    // dropped after `all` below: it takes the same lock
+    let mut in_line: Option<InLine> = None;
+    let mut said = false;
     loop {
         let held_back = match &who {
             For::Start => false,
@@ -95,13 +97,12 @@ pub fn take(game_dir: &Path, who: For<'_>, heard: &mut dyn FnMut(Option<&Step>),
             let g = all.entry(game.clone()).or_default();
             if !g.held && !held_back && (start || g.starts == 0) {
                 g.held = true;
-                g.starts -= usize::from(counted);
                 turn.released = false;
                 return Ok(turn);
             }
-            if start && !counted {
+            if start && in_line.is_none() {
                 g.starts += 1;
-                counted = true;
+                in_line = Some(InLine(game.clone()));
             }
             g.held.then(|| {
                 let (tx, rx) = channel();
@@ -132,10 +133,19 @@ pub fn take(game_dir: &Path, who: For<'_>, heard: &mut dyn FnMut(Option<&Step>),
             None => std::thread::sleep(LOOK),
         }
         if canceled() {
-            if counted && let Some(g) = games().get_mut(&game) {
-                g.starts -= 1;
-            }
             return Err(canceled_waiting());
+        }
+    }
+}
+
+/// A start counted in [`Game::starts`] until it has the turn or gives up, however it ends (a panic in `heard` too:
+/// "Cook again" would wait for it for ever).
+struct InLine(PathBuf);
+
+impl Drop for InLine {
+    fn drop(&mut self) {
+        if let Some(g) = games().get_mut(&self.0) {
+            g.starts = g.starts.saturating_sub(1);
         }
     }
 }
@@ -211,25 +221,45 @@ impl Drop for Turn {
     }
 }
 
+/// The longest pause between two tries of [`past_busy`].
+const TRY_AGAIN_MAX: Duration = Duration::from_secs(1);
+
 /// Runs `cook` until it no longer finds the game's lock, or what else it needs, held by another program: a cook asked
-/// for is never answered with `busy`. `waiting` is called after each refusal; `canceled` ends it ([`WAITING_KIND`]).
-pub fn past_busy<T>(cook: &mut dyn FnMut() -> Result<T>, waiting: &mut dyn FnMut(), canceled: &dyn Fn() -> bool) -> Result<T> {
+/// for is never answered with `busy`. `waiting` is called after each refusal; `canceled` ends the wait
+/// ([`WAITING_KIND`]). A Cancel once the cook itself `began` is the cook's own: its error stays as it is.
+pub fn past_busy<T>(cook: &mut dyn FnMut() -> Result<T>, waiting: &mut dyn FnMut(), began: &dyn Fn() -> bool, canceled: &dyn Fn() -> bool) -> Result<T> {
     let mut waited = false;
+    let mut pause = LOOK;
     loop {
         match cook() {
             Err(e) if e.code == ErrorCode::Busy => {
                 waiting();
                 waited = true;
-                std::thread::sleep(LOOK);
-                if canceled() {
-                    return Err(canceled_waiting());
+                let until = Instant::now() + pause;
+                pause = (pause * 2).min(TRY_AGAIN_MAX);
+                loop {
+                    if canceled() {
+                        return Err(canceled_waiting());
+                    }
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(LOOK));
                 }
             }
             // canceled inside the lock's own wait, after a refusal: a wait that was canceled all the same
-            Err(e) if waited && e.code == ErrorCode::Canceled => return Err(canceled_waiting()),
+            Err(e) if waited && e.code == ErrorCode::Canceled && !began() => return Err(canceled_waiting()),
             other => return other,
         }
     }
+}
+
+/// Waits until no other program holds the lock of the game in `game_dir` ([`crate::state::lock_game`]), as
+/// [`past_busy`] does: `waiting` is told at once, not after the lock's own wait of ten seconds. A background cook of the
+/// game is asked to stop, so Play joins it first.
+pub fn free(game_dir: &Path, waiting: &mut dyn FnMut(), canceled: &dyn Fn() -> bool) -> Result<()> {
+    past_busy(&mut || crate::state::lock_game(game_dir, Duration::ZERO, &|| false).map(drop), waiting, &|| false, canceled)
 }
 
 #[cfg(test)]
@@ -404,7 +434,7 @@ mod tests {
             drop(held);
         });
         let mut waits = 0;
-        let got = past_busy(&mut || crate::state::lock_game(&dir, Duration::from_millis(100), NEVER).map(|l| l.is_some()), &mut || waits += 1, NEVER);
+        let got = past_busy(&mut || crate::state::lock_game(&dir, Duration::from_millis(100), NEVER).map(|l| l.is_some()), &mut || waits += 1, NEVER, NEVER);
         other.join().unwrap();
         assert!(got.unwrap());
         assert!(waits > 0);
@@ -412,9 +442,60 @@ mod tests {
         let _held = crate::state::lock_game(&dir, Duration::ZERO, NEVER).unwrap().unwrap();
         let stop = AtomicBool::new(false);
         let e = past_busy(&mut || crate::state::lock_game(&dir, Duration::from_millis(50), NEVER).map(|_| ()),
-                          &mut || stop.store(true, Ordering::SeqCst), &|| stop.load(Ordering::SeqCst)).unwrap_err();
+                          &mut || stop.store(true, Ordering::SeqCst), NEVER, &|| stop.load(Ordering::SeqCst)).unwrap_err();
         assert_eq!(e.code, ErrorCode::Canceled);
         assert_eq!(e.detail.unwrap()["kind"], WAITING_KIND);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wait is said at once (the lock's own wait is ten seconds long), and a Cancel in it is one of the wait.
+    #[test]
+    fn a_game_another_program_holds_is_waited_for_and_said_at_once() {
+        let dir = game("free");
+        std::fs::create_dir_all(dir.join(crate::paths::game::KILN)).unwrap();
+        let held = crate::state::lock_game(&dir, Duration::ZERO, NEVER).unwrap().unwrap();
+        let (stop, asked) = (AtomicBool::new(false), Instant::now());
+        let e = free(&dir, &mut || stop.store(true, Ordering::SeqCst), &|| stop.load(Ordering::SeqCst)).expect_err("held");
+        assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
+        assert_eq!((e.code, e.detail.unwrap()["kind"].clone()), (ErrorCode::Canceled, WAITING_KIND.into()));
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(held);
+        });
+        let mut waits = 0;
+        free(&dir, &mut || waits += 1, NEVER).unwrap();
+        assert!(waits > 0);
+        other.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Cancel of the cook itself, after it had waited for the lock, is that cook's: the start goes on without it.
+    #[test]
+    fn a_cancel_of_a_cook_that_had_waited_is_no_canceled_wait() {
+        for (began, kind) in [(true, None), (false, Some(WAITING_KIND))] {
+            let mut tries = 0;
+            let e = past_busy::<()>(&mut || {
+                tries += 1;
+                Err(Error::new(if tries == 1 { ErrorCode::Busy } else { ErrorCode::Canceled }, "x"))
+            }, &mut || {}, &|| began, NEVER).unwrap_err();
+            assert_eq!(e.code, ErrorCode::Canceled);
+            assert_eq!(e.detail.as_ref().and_then(|d| d["kind"].as_str()), kind, "began: {began}");
+        }
+    }
+
+    /// A start whose progress panicked while it waited is no longer in line: "Cook again" does not wait for it for ever.
+    #[test]
+    fn a_start_that_panicked_in_its_wait_is_out_of_the_line() {
+        let dir = game("panicked");
+        let first = take(&dir, For::Start, &mut |_| {}, NEVER).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = take(&dir, For::Start, &mut |_| panic!("a bug in the progress"), NEVER);
+        }));
+        assert!(panicked.is_err());
+        first.finish(&[]);
+        let again = second(&dir, false, nobody());
+        again.got.recv_timeout(Duration::from_secs(3)).expect("nobody is before it");
+        drop(again.done);
+        again.thread.join().unwrap();
     }
 }

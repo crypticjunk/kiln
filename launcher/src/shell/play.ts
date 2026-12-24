@@ -18,7 +18,7 @@ import * as api from "../api/commands";
 import type { GameInstall, LaunchMode, StartTimeline } from "../api/commands";
 import { acceptStatus, invalidateGame, qk, useActiveProfile, useGame, useGameSel, useGameStatus, useLaunchState, useProfiles, useRuntimeChanges, useStartTimeline } from "../api/hooks";
 import { runTask, toast } from "../ui";
-import { bootSnapshotBeforeOnce, cookBeforePlay, cookingNotice } from "./cook";
+import { bootSnapshotBeforeOnce, canceledWaiting, cookBeforePlay, cookingNotice } from "./cook";
 import { notifyLibraryChanged } from "./libraryChanged";
 import { notifyRuntimeRepair } from "./runtimeChange";
 import { activationBusy } from "../api/oneActivation";
@@ -413,7 +413,7 @@ export async function switchBackFirst(gameId: string, req: api.LaunchRequest): P
   if (!back) return false;
   if (!(await confirmRollbackVoxelSafety(gameId, back.to))) throw canceledStart();
   try {
-    const r = await runTask<api.InstallResult>(() => api.runtimeInstall(gameId, back.to, {}), {
+    const r = await runTask<api.InstallResult>(() => api.runtimeInstall(gameId, back.to, {}, true), {
       done: t("shell.play.kilnInstalled", { version: back.to }), detail: () => t("shell.play.switchBackDetail", { from: back.from }), quiet: true,
     });
     notifyInstall(r);
@@ -421,6 +421,7 @@ export async function switchBackFirst(gameId: string, req: api.LaunchRequest): P
   } catch (e) {
     // a DLL Windows refused (an antivirus, inbox 92): its plain words before the raw error
     const err = api.toKilnError(e), blocked = blockedLine(err, undefined);
+    if (canceledWaiting(err)) throw canceledStart();
     toast.error(blocked ? { ...err, message: `${blocked} ${err.message}` } : e, t("shell.play.switchBackFailed", { to: back.to, from: back.from }));
     return false;
   }
@@ -446,13 +447,14 @@ export async function partsFirst(gameId: string, req: api.LaunchRequest): Promis
   const version = receipt.runtime.version;
   const notice = toast.info(t("shell.play.partsAdding", { parts: names }), t("shell.play.partsAddedDetail"), { ms: 0 });
   try {
-    const r = await runTask<api.InstallResult>(() => api.runtimeInstall(gameId, version, { add: parts }), {
+    const r = await runTask<api.InstallResult>(() => api.runtimeInstall(gameId, version, { add: parts }, true), {
       done: t("shell.play.partsAdded", { parts: names }), detail: () => t("shell.play.partsAddedDetail"), quiet: true,
     });
     notifyInstall(r);
     return true;
   } catch (e) {
     const err = api.toKilnError(e), blocked = blockedLine(err, undefined);
+    if (canceledWaiting(err)) throw canceledStart();
     toast.error(blocked ? { ...err, message: `${blocked} ${err.message}` } : e, t("shell.play.partsFailed", { parts: names }));
     // the start ends here, said once (the canceled start is not toasted again)
     throw canceledStart();

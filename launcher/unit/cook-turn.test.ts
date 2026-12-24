@@ -5,6 +5,7 @@ import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import type { Task } from "../src/api/commands";
 
 const invoked: string[] = [];
+const installs: Record<string, unknown>[] = [];
 let due = false;
 // (distribution.test.ts) bun keeps a replaced module for the whole test process: the stand-in answers only while this
 // file's tests run, and hands every call to the real mock afterwards
@@ -19,10 +20,14 @@ mock.module("../src/api/mock", () => ({
     if (command === "cook_plan") return [{ id: "a", name: "A", folder: "f", identity: "i", ...(due ? { reason: "modChanged" } : {}) }];
     if (command === "cook_run") return "t-cook";
     if (command === "boot_snapshot_run") return "t-boot";
+    if (command === "runtime_install") { installs.push(args); return "t-install"; }
+    if (command === "game_status") return { activeProfile: "p", runtime: { receipt: { side: "client", runtime: { version: "v1" } }, switchBack: { from: "v2", to: "v1" } } };
+    if (command === "profile_resolve") return { runtimeParts: ["admin"] };
     return {};
   },
 }));
 const { cookAgain, cookBeforePlay, bootSnapshotBeforeOnce } = await import("../src/shell/cook");
+const { partsFirst, switchBackFirst } = await import("../src/shell/play");
 const { isCanceledStart } = await import("../src/shell/sfiWarnings");
 const { useTasks } = await import("../src/ui/TaskProgress");
 const { useToasts } = await import("../src/ui/Toast");
@@ -33,6 +38,7 @@ const end = (task: Task) => useTasks.setState({ tasks: { [task.id]: task } });
 
 beforeEach(() => {
   invoked.length = 0;
+  installs.length = 0;
   due = false;
   useTasks.setState({ tasks: {}, order: [] });
   useToasts.setState({ items: [] });
@@ -67,4 +73,23 @@ test("Cook again on a mod that is due cooks it at once", async () => {
   end(ended("t-cook", { result: { mods: [{ id: "a", name: "A", reason: "asked", ok: true }] } }));
   await expect(cookAgain("g", "a", "A")).resolves.toMatchObject({ mods: [{ id: "a", ok: true }] });
   expect(invoked.filter((c) => c === "cook_run")).toEqual(["cook_run"]);
+});
+
+// A start that has to add a Kiln part first, or put the launcher's own Kiln back after a test build, waits for a cook
+// that runs instead of being refused; a Cancel of that wait ends the start, without a word about a failed install.
+test("the install before a start's cook waits for a cook; a cancel of the wait cancels the start quietly", async () => {
+  const req = { mode: "profile" as const, profileId: "p" };
+  for (const first of [partsFirst, switchBackFirst]) {
+    end(canceled("t-install", { kind: "waiting_for_cook" }));
+    expect(isCanceledStart(await first("g", req).catch((e: unknown) => e))).toBe(true);
+    expect(useToasts.getState().items).toEqual([]);
+  }
+  expect(installs.map((a) => [a.version, a.options, a.forStart])).toEqual([["v1", { add: ["admin"] }, true], ["v1", {}, true]]);
+});
+
+test("an install that is canceled itself still says so", async () => {
+  const req = { mode: "profile" as const, profileId: "p" };
+  end(canceled("t-install"));
+  expect(isCanceledStart(await partsFirst("g", req).catch((e: unknown) => e))).toBe(true);
+  expect(useToasts.getState().items.map((i) => i.title)).toHaveLength(1);
 });

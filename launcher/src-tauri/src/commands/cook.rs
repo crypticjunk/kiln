@@ -16,6 +16,9 @@ use kiln_manage::paths::DataDirs;
 use kiln_manage::task::Progress;
 use tauri::{AppHandle, Manager};
 
+/// What a task says while it waits for somebody else's cook, or for the game's lock (the window has it in every language).
+const WAITING: &str = "Waiting for the launcher's other work";
+
 /// The Python the Windows bundle carries (`<resources>/python/python.exe`, tools/launcher/build-windows.sh). None on
 /// Linux and in a development build: the cook tools then run on the system's python3 (or `$KILN_PYTHON`).
 pub(crate) fn bundled_python(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -109,7 +112,7 @@ pub(super) fn run(dirs: &DataDirs, g: &GameInstall, mod_id: Option<&str>, locate
         turn.said(cook_turn::Step { active, done, total, failed, job: job.clone(), line: line.map(str::to_owned), ended });
         report(active, done, total, failed, job, line, ended);
     };
-    let waiting = || p.borrow_mut().report(None, "Waiting for the launcher's other work");
+    let waiting = || p.borrow_mut().report(None, WAITING);
     // A cook of this game that runs (Play's, "Cook again") is waited for, its progress shown as this one's. "Cook
     // again" lets a start go first, up to Steam asked: it takes the game's lock next.
     let start_coming = || super::launch::start_coming(&g.id);
@@ -157,21 +160,36 @@ pub(super) fn run(dirs: &DataDirs, g: &GameInstall, mod_id: Option<&str>, locate
     if let Some(j) = &joined {
         turn.joined(&j.cooked);
     }
-    let before = turn.before().to_vec();
+    // what another cook did is said by that cook: "Cook again" answers with its own mod only
+    let before = if play { turn.before().to_vec() } else { Vec::new() };
     let waited = before.len();
     let waited_failed = before.iter().filter(|(m, _)| !m.ok).count();
-    let run = cook_turn::past_busy(&mut || cook::cook_due_after_events(dirs, g, mod_id, &before, locate,
-        &mut |ev| match ev {
-            cook::CookProgress::Start { total, active, done, failed, job, .. } => {
-                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, false);
+    // Another program holds the game: said at once, and a Cancel of it ends the start. After the join above: whoever
+    // comes to the lock stops the background cook.
+    let free = cook_turn::free(&g.path, &mut || waiting(), &canceled);
+    // the wait can be long: a game updated meanwhile is cooked for the build it has now
+    let fresh = kiln_manage::game::refresh_build(dirs, g).unwrap_or_else(|_| g.clone());
+    let g = &fresh;
+    // this cook itself began (since the last refusal): a Cancel now is its own, the start goes on without it
+    let began = std::cell::Cell::new(false);
+    let run = free.and_then(|()| cook_turn::past_busy(&mut || cook::cook_due_after_events(dirs, g, mod_id, &before, locate,
+        &mut |ev| {
+            began.set(true);
+            match ev {
+                cook::CookProgress::Start { total, active, done, failed, job, .. } => {
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, false);
+                }
+                cook::CookProgress::Line { total, active, done, failed, job, line, .. } => {
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
+                }
+                cook::CookProgress::End { total, active, done, failed, job, .. } => {
+                    say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, true);
+                }
             }
-            cook::CookProgress::Line { total, active, done, failed, job, line, .. } => {
-                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, Some(line), false);
-            }
-            cook::CookProgress::End { total, active, done, failed, job, .. } => {
-                say(&turn, active, waited + done, waited + total, waited_failed + failed, job, None, true);
-            }
-        }, &canceled), &mut || waiting(), &canceled);
+        }, &canceled), &mut || {
+            began.set(false);
+            waiting();
+        }, &|| began.get(), &canceled));
     if play {
         super::launch::track(&g.id, |t| t.cook_done(super::launch::now_ms()));
     }
@@ -195,6 +213,19 @@ pub(super) fn run(dirs: &DataDirs, g: &GameInstall, mod_id: Option<&str>, locate
         o.insert("bootSnapshot".into(), to_value(s)?);
     }
     Ok(v)
+}
+
+/// The turn of a step a start needs before its cook (Play once's game data, a Kiln part that has to be added first):
+/// a cook of the game that runs is waited for, its progress shown as this step's, and so is another program that holds
+/// the game's lock. No other cook asked for here runs while the turn is held.
+pub(super) fn turn_of(g: &GameInstall, p: &mut dyn Progress) -> Result<Turn, Error> {
+    let p = std::cell::RefCell::new(p);
+    let turn = cook_turn::take(&g.path, cook_turn::For::Start, &mut |s| match s {
+        Some(s) => p.borrow_mut().report(None, &format!("Cooking {} ({} of {})", s.job.name, (s.done + 1).min(s.total), s.total)),
+        None => p.borrow_mut().report(None, WAITING),
+    }, &|| p.borrow().canceled())?;
+    cook_turn::free(&g.path, &mut || p.borrow_mut().report(None, WAITING), &|| p.borrow().canceled())?;
+    Ok(turn)
 }
 
 /// The boot game-data step of a start (kiln_manage::boot_snapshot): made, or found, when one of `mods` (the start's
@@ -238,11 +269,8 @@ pub async fn boot_snapshot_run(app: AppHandle, game_id: String, profile_id: Stri
         let dirs = dirs()?;
         let mods = kiln_manage::boot_snapshot::boot_mods_once(&dirs, &g, &profile_id)?;
         let locate = Locate::from_process(None, Some(dirs.root.join("cooktools")), python);
+        drop(turn_of(&g, p)?);
         let p = std::cell::RefCell::new(p);
-        drop(cook_turn::take(&g.path, cook_turn::For::Start, &mut |s| match s {
-            Some(s) => p.borrow_mut().report(None, &format!("Cooking {} ({} of {})", s.job.name, (s.done + 1).min(s.total), s.total)),
-            None => p.borrow_mut().report(None, "Waiting for the launcher's other work"),
-        }, &|| p.borrow().canceled())?);
         to_value(boot_snapshot_step(&g, &mods, &locate, &p))
     }))
 }

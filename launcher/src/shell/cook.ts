@@ -53,7 +53,7 @@ export const cookingNotice = (jobs: CookJob[]) =>
 
 /** A task canceled while it waited for another cook of the game (kiln_manage::cook_turn::WAITING_KIND): that cook goes
  *  on and writes its mods' files, so the start cannot go on to the game: it ends as a canceled one (no notice). */
-const canceledWaiting = (e: api.KilnError) => e.code === "canceled" && (e.detail as { kind?: string } | null | undefined)?.kind === "waiting_for_cook";
+export const canceledWaiting = (e: api.KilnError) => e.code === "canceled" && (e.detail as { kind?: string } | null | undefined)?.kind === "waiting_for_cook";
 
 /** Cooks what needs a cook before the game starts. Resolves when it is done, whatever happened: a cook never stops a
  *  start (only a Cancel while it waits for another cook does: the start is canceled with it). The cook runs always: it applies the active profile first when it changed (kilnctl, another window), so the
