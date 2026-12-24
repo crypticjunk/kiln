@@ -1228,7 +1228,7 @@ inline CallResult<void*> invoke_for_test(void* block, void* storage, uint8_t sim
 namespace world::relevanceScalar {
 
 inline constexpr const char* kId = "world.relevanceScalar";
-inline constexpr uint32_t kStableId = 0x003602a3u;
+inline constexpr uint32_t kStableId = 0x003602a5u;
 inline constexpr const char* kSymbol = "world/RelevanceScalar";
 inline constexpr uint32_t kSide = KILN_GF_SIDE_BOTH;
 inline constexpr uint32_t kThread = KILN_GF_THREAD_JOB_WORKER;
@@ -1374,7 +1374,7 @@ inline CallResult<void> invoke_for_test(const void* track, void* masks, const vo
 namespace world::relevanceAvx2 {
 
 inline constexpr const char* kId = "world.relevanceAvx2";
-inline constexpr uint32_t kStableId = 0x003602a4u;
+inline constexpr uint32_t kStableId = 0x003602a6u;
 inline constexpr const char* kSymbol = "world/RelevanceAvx2";
 inline constexpr uint32_t kSide = KILN_GF_SIDE_BOTH;
 inline constexpr uint32_t kThread = KILN_GF_THREAD_JOB_WORKER;

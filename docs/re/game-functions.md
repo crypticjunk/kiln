@@ -3048,7 +3048,7 @@ Builds per-player streaming observer points once per world step (native/services
 
 Evaluates per-player replication relevance masks for one entity on the scalar path (native/services/world/relevance_range.cpp). Hooked lazily only when a mod sets a custom creature visibility range.
 
-- Stable id: `0x003602a3`
+- Stable id: `0x003602a5`
 - Symbol: `world/RelevanceScalar` (both, jobWorker, win64)
 - Stability: internal; capability: `world.relevance_range`
 - Parameters: track: constOpaquePtr (rcx), masks: opaquePtr (rdx), position: constOpaquePtr (r8), thresholds: constOpaquePtr (r9), observers: constOpaquePtr (stack0)
@@ -3058,7 +3058,7 @@ Evaluates per-player replication relevance masks for one entity on the scalar pa
 
 Evaluates per-player replication relevance masks for one entity on the AVX2 path (native/services/world/relevance_range.cpp). Hooked lazily only when a mod sets a custom creature visibility range.
 
-- Stable id: `0x003602a4`
+- Stable id: `0x003602a6`
 - Symbol: `world/RelevanceAvx2` (both, jobWorker, win64)
 - Stability: internal; capability: `world.relevance_range`
 - Parameters: track: constOpaquePtr (rcx), masks: opaquePtr (rdx), position: constOpaquePtr (r8), thresholds: constOpaquePtr (r9), observers: constOpaquePtr (stack0)
