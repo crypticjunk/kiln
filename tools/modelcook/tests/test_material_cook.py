@@ -145,6 +145,25 @@ class ByName(Base):
         blocks.write_text(blocks.read_text() + "\n")
         self.assertTrue(recipe.needs_cook(p))
 
+    def test_a_recipe_written_with_backslashes_is_up_to_date_after_its_cook(self):
+        """On Windows a recipe may say "src\\a.gltf", and the steps of the models the blocks place do. The report names the files with "/": the same
+        files, not new ones, there and where a mod shipped with its cooked files runs."""
+        p = self.mod("backslashes", [dict(self.STEP, materials="gltf", materialMap={"blade": "steel"})], {"steel": {}})
+        doc = json.loads(p.read_text())
+        doc["steps"][0].pop("stem")
+        p.write_text(json.dumps(doc))
+        self.run_recipe(p)
+        self.assertTrue((p.parent.parent / "blocks/frost_sword.materials.json").is_file())
+        self.assertFalse(recipe.needs_cook(p))
+        doc["steps"][0]["gltf"] = doc["steps"][0]["gltf"].replace("/", "\\")
+        p.write_text(json.dumps(doc))
+        file = next((p.parent.parent / "assets/cooked").rglob("cook-report.json"))
+        report = json.loads(file.read_text())
+        self.assertIn("src/frost_sword.gltf", report["sources"])
+        file.write_text(json.dumps(dict(report, recipe_sha256=steps.sha256(p.read_bytes()))))
+        self.assertEqual(recipe.sources_of(recipe.load(p), p), sorted([*report["sources"], "../blocks/frost_sword.materials.json"]))
+        self.assertFalse(recipe.needs_cook(p))
+
     def test_a_game_material_still_works_and_reads_no_blocks(self):
         p = self.mod("g", [dict(self.STEP, material="@mat")])
         self.run_recipe(p)
@@ -282,6 +301,22 @@ class Mapping(unittest.TestCase):
         b, w = self.block({"name": "x", "alphaMode": "BLEND"})
         self.assertEqual(b["kind"], "dithered")
         self.assertIn("BLEND", w[0])
+
+    def test_large_png_warns_up_to_16384_and_refuses_above(self):
+        def png_header(w, h):
+            def chunk(t, d):
+                return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IEND", b"")
+
+        mat = {"name": "x", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+        for side in (8192, 16384):
+            with self.subTest(side=side):
+                b, w = self.block(mat, [self.data_image(png_header(side, 4))])
+                self.assertEqual(b["albedo"], "assets/cooked/materials/m/i.png")
+                self.assertTrue(any(f"{side}x4" in msg for msg in w), w)
+        for bad in ((32768, 4), (6, 8), (2, 4)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(MB.MaterialError, "power of two"):
+                self.block(mat, [self.data_image(png_header(*bad))])
 
     def test_double_sided_and_uv_scale(self):
         images = [self.data_image()]

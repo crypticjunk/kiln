@@ -963,14 +963,18 @@ void test_sleep_check_runs_once_per_decision() {
 }
 
 void test_sleep_check_is_the_games_where_it_should_be() {
-    // not owned, suspended, not decided yet, the game's own choice, Sleep: the game's check, exactly once, nothing else
+    // not owned, suspended, not decided yet when the current window wants Vanilla or Sleep, the game's own choice,
+    // Sleep: the game's check, exactly once, nothing else
     struct Case {
         const char* name;
         Kind window;
         bool active, bound, decide;
     };
-    const Case cases[] = {{"unowned", Kind::Idle, true, false, false},  {"suspended", Kind::Idle, false, true, true},
-                          {"not decided", Kind::Idle, true, true, false}, {"vanilla", Kind::Vanilla, true, true, true},
+    const Case cases[] = {{"unowned", Kind::Idle, true, false, false},
+                          {"suspended", Kind::Idle, false, true, true},
+                          {"not decided (vanilla)", Kind::Vanilla, true, true, false},
+                          {"not decided (sleep)", Kind::Sleep, true, true, false},
+                          {"vanilla", Kind::Vanilla, true, true, true},
                           {"sleep", Kind::Sleep, true, true, true}};
     for (const Case& c : cases) {
         World w;
@@ -1349,7 +1353,7 @@ void test_get_up_hold_finishes_sleep_the_games_way() {
     Villager v(7), plain(8), routine(9);
     w.hold(v, false, 1, KILN_ROUTINES_HOLD_GET_UP);
     w.hold(plain);
-    w.bind(routine, wire("t:idle", Kind::Idle, {all_day(Kind::Idle)}));
+    w.bind(routine, wire("t:sleep", Kind::Idle, {all_day(Kind::Sleep)}));
     w.pre();
     for (Villager* x : {&v, &plain, &routine}) {
         x->state() = native::Sleep;
@@ -1369,7 +1373,7 @@ void test_get_up_hold_finishes_sleep_the_games_way() {
     // FinishTask ends in DecideTask: the hold stands him in Idle
     w.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
     CHECK(v.state() == native::Idle && v.vanilla == 0);
-    // a hold without the flag, and a routine's villager: their Sleep stays the game's
+    // a hold without the flag, and a routine whose window is Sleep: their Sleep stays the game's
     w.run(plain, &interrupt_pass);
     CHECK(plain.state() == native::Sleep && count(plain.calls, 'F') == 0);
     w.run(routine, &interrupt_pass);
@@ -2507,7 +2511,355 @@ void test_keep_home_flags_in_the_book() {
     CHECK_EQ(off.book.hold(1, 7, KILN_ROUTINES_HOLD_GET_UP), KILN_OK);
 }
 
+void test_routine_starts_from_sleep_and_reports_live_state() {
+    // 1. Assigned while he is already in Sleep (a fresh 07:10 server, wake hour 8.5): Inspect reports his real NativeState
+    // on any worker update, and the first interrupt pass wakes him the game's way, so the plan starts at once.
+    {
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 8.5f);
+        v.now(7, 10);
+        v.state() = native::Sleep;
+        v.decision() = native::WantsSleep;
+        v.sleep_allowed = true;
+        s.where[7] = v.dynamic();
+        s.assign(1, 7, wire("a:go", Kind::Idle, {all_day(Kind::Roam)}));
+        s.pre();
+        s.world.run(v, [](Villager&) {});  // no interrupt pass, no state change
+        s.post();
+        CHECK(has(s.inspect(7), "\"assignment\":\"Assigned\"") && has(s.inspect(7), "\"taskState\":\"None\"") &&
+              has(s.inspect(7), "\"nativeState\":8"));
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(t_answer == 0 && count(v.calls, 'Z') == 0 && v.calls == calls({{'F', 0}, {'S', native::FinishTask}}));
+        CHECK_EQ(v.state(), native::FinishTask);
+        CHECK_EQ(s.world.engine.stats.got_up.load(), 1u);
+        CHECK(has(s.inspect(7), "\"nativeState\":17"));
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);  // still getting up: no second FinishState
+        s.post();
+        CHECK(t_answer == 0 && v.calls.empty() && v.state() == native::FinishTask);
+        CHECK_EQ(s.world.engine.stats.got_up.load(), 1u);
+        s.pre();
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
+        s.post();
+        CHECK_EQ(v.state(), native::Roam);
+        CHECK(has(s.inspect(7), "\"task\":\"roam\"") && has(s.inspect(7), "\"taskState\":\"Started\"") &&
+              has(s.inspect(7), "\"nativeState\":7"));
+    }
+
+    // 2. A trip to bed under way (FindBed, or GoToTarget with WantsSleep) ends through DecideTask (not FinishTask, which
+    // only follows Sleep, Sitting and Interacting); another GoToTarget is left to finish, kept awake.
+    for (uint8_t st : {uint8_t{native::FindBed}, uint8_t{native::GoToTarget}}) {
+        World w;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 8.5f);
+        v.now(7, 10);
+        v.sleep_allowed = true;
+        v.state() = st;
+        v.decision() = native::WantsSleep;
+        w.bind(v, wire("a:idle", Kind::Idle, {all_day(Kind::Idle)}));
+        w.pre();
+        v.calls.clear();
+        w.run(v, &interrupt_pass);
+        CHECK(t_answer == 0 && count(v.calls, 'Z') == 0 &&
+              v.calls == calls({{'S', native::DecideTask}, {'D', native::WantsIdle}, {'S', native::Idle}}));
+        CHECK_EQ(v.state(), native::Idle);
+        CHECK_EQ(v.failures(), 0);
+        CHECK_EQ(w.engine.stats.got_up.load(), 1u);
+        v.calls.clear();
+        w.run(v, &interrupt_pass);
+        CHECK(t_answer == 0 && v.calls.empty() && v.state() == native::Idle);
+        CHECK_EQ(w.engine.stats.got_up.load(), 1u);
+    }
+    {
+        World w;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 8.5f);
+        v.now(7, 10);
+        v.sleep_allowed = true;
+        v.state() = native::GoToTarget;
+        v.decision() = native::WantsSit;
+        w.bind(v, wire("a:idle", Kind::Idle, {all_day(Kind::Idle)}));
+        w.pre();
+        v.calls.clear();
+        w.run(v, &interrupt_pass);
+        CHECK(t_answer == 0 && v.calls.empty() && v.state() == native::GoToTarget);
+        CHECK_EQ(w.engine.stats.got_up.load(), 0u);
+    }
+
+    // 3. Already up in his sleep hours, nothing decided yet: kept awake.
+    for (uint8_t st : {uint8_t{native::Idle}, uint8_t{native::Roam}}) {
+        World w;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 8.5f);
+        v.now(23, 0);
+        v.sleep_allowed = true;
+        v.state() = st;
+        v.decision() = st == native::Roam ? native::WantsRoam : native::WantsIdle;
+        w.bind(v, wire("a:idle", Kind::Idle, {all_day(Kind::Idle)}));
+        w.pre();
+        v.calls.clear();
+        t_marks.clear();
+        w.run(v, &interrupt_pass);
+        CHECK(t_answer == 0 && v.calls.empty() && v.state() == st && !t_marks.empty());
+    }
+
+    // 4. The window wants Sleep: a sleeper stays asleep; when an awake window starts before any decision, he gets up.
+    {
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 9.0f);
+        v.now(22, 0);
+        v.sleep_allowed = false;  // the game's check answers no to one already in Sleep
+        v.state() = native::Sleep;
+        v.decision() = native::WantsSleep;
+        s.where[7] = v.dynamic();
+        s.assign(1, 7, wire("a:sched", Kind::Vanilla, {Window{1260, 360, false, 0, Kind::Sleep}, Window{360, 1260, false, 0, Kind::Idle}}));
+        s.pre();
+        v.calls.clear();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(count(v.calls, 'Z') == 1 && count(v.calls, 'F') == 0 && v.state() == native::Sleep);
+        CHECK(has(s.inspect(7), "\"nativeState\":8"));
+        v.now(6, 0);
+        v.sleep_allowed = true;
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(t_answer == 0 && count(v.calls, 'Z') == 0 && v.calls == calls({{'F', 0}, {'S', native::FinishTask}}));
+        CHECK_EQ(v.state(), native::FinishTask);
+        s.pre();
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
+        s.post();
+        CHECK(v.state() == native::Idle && has(s.inspect(7), "\"task\":\"idle\"") && has(s.inspect(7), "\"taskState\":\"Started\""));
+    }
+
+    // 5. After a restart (Book::restore): an active routine wakes its sleeper; a suspended one leaves Sleep to the game and
+    // still reports the live state.
+    {
+        Service s;
+        Villager active(7), held(8);
+        for (Villager* x : {&active, &held}) {
+            x->trackers(true);
+            x->hours(20.0f, 8.5f);
+            x->now(7, 10);
+            x->state() = native::Sleep;
+            x->decision() = native::WantsSleep;
+        }
+        active.sleep_allowed = true;
+        held.sleep_allowed = false;
+        s.where[7] = active.dynamic();
+        s.where[8] = held.dynamic();
+        uint64_t t1 = 0, t2 = 0;
+        const std::string plan = wire("a:day", Kind::Idle, {all_day(Kind::Roam)});
+        CHECK_EQ(s.book.restore(1, 7, plan, 5, false, "", &done, nullptr, &t1), KILN_OK);
+        CHECK_EQ(s.book.restore(1, 8, plan, 6, true, "", &done, nullptr, &t2), KILN_OK);
+        s.pre();
+        active.calls.clear();
+        held.calls.clear();
+        s.world.run(active, &interrupt_pass);
+        s.world.run(held, &interrupt_pass);
+        s.post();
+        CHECK(count(active.calls, 'Z') == 0 && active.calls == calls({{'F', 0}, {'S', native::FinishTask}}));
+        CHECK_EQ(active.state(), native::FinishTask);
+        CHECK(has(s.inspect(7), "\"nativeState\":17"));
+        CHECK(count(held.calls, 'Z') == 1 && count(held.calls, 'F') == 0 && held.state() == native::Sleep);
+        CHECK(has(s.inspect(8), "\"assignment\":\"ManualSuspended\"") && has(s.inspect(8), "\"nativeState\":8"));
+        s.pre();
+        s.world.run(active, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
+        s.post();
+        CHECK(active.state() == native::Roam && has(s.inspect(7), "\"task\":\"roam\"") && has(s.inspect(7), "\"taskState\":\"Started\""));
+    }
+
+    // 6. A Sleep plan replaced by an awake one while he sleeps, and a Resume after he fell asleep: both get him up.
+    {
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 8.5f);
+        v.now(23, 0);
+        v.sleep_allowed = true;
+        s.where[7] = v.dynamic();
+        s.assign(1, 7, wire("a:sleep", Kind::Idle, {all_day(Kind::Sleep)}));
+        s.pre();
+        s.world.update(v);  // takes Sleep -> FindBed
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });  // GoToTarget
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });  // Sleep
+        s.post();
+        CHECK_EQ(v.state(), native::Sleep);
+        s.assign(1, 7, wire("a:awake", Kind::Idle, {all_day(Kind::Idle)}));
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(v.calls == calls({{'F', 0}, {'S', native::FinishTask}}) && v.state() == native::FinishTask);
+        s.pre();
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
+        s.post();
+        CHECK_EQ(v.state(), native::Idle);
+        v.command_state = native::Roam;  // a manual command suspends; he later sleeps; the owner resumes
+        s.pre();
+        s.world.run(v, [](Villager& x) { entry_commands(x.ctx); });
+        s.post();
+        v.command_state = 0;
+        v.state() = native::Sleep;
+        uint64_t t = 0;
+        CHECK_EQ(s.book.resume(1, 7, &done, nullptr, &t), KILN_OK);
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(v.calls == calls({{'F', 0}, {'S', native::FinishTask}}) && v.state() == native::FinishTask);
+    }
+
+    // 7. No wake and sleep loop: a refused task with a Vanilla fallback lets the game put him back, and he stays there.
+    {
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 9.0f);
+        v.now(23, 0);
+        v.state() = native::Sleep;
+        v.decision() = native::WantsSleep;
+        v.sleep_allowed = true;
+        v.vanilla_checks_sleep = true;
+        v.finish_from_decide = false;  // the Sit is refused (no transition)
+        s.where[7] = v.dynamic();
+        s.assign(1, 7, wire("a:miss", Kind::Vanilla, {all_day(Kind::Sit)}));
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK_EQ(v.state(), native::FinishTask);
+        s.pre();
+        s.world.run(v, [](Villager& x) { g_engine->game.finish_state(x.ctx, 0); });
+        s.post();
+        CHECK_EQ(v.state(), native::DecideTask);
+        CHECK(has(s.inspect(7), "\"taskState\":\"Refused\""));
+        s.pre();
+        s.world.update(v);  // the Vanilla fallback: the game's check sends him to bed
+        s.post();
+        CHECK_EQ(v.state(), native::FindBed);
+        v.state() = native::Sleep;
+        v.sleep_allowed = false;
+        for (int i = 0; i < 5; ++i) {
+            v.calls.clear();
+            s.pre();
+            s.world.run(v, &interrupt_pass);
+            s.post();
+            CHECK(count(v.calls, 'Z') == 1 && count(v.calls, 'F') == 0 && v.state() == native::Sleep);
+        }
+        CHECK_EQ(s.world.engine.stats.got_up.load(), 1u);
+    }
+    {
+        // replacing a manually suspended plan while he sleeps does not wake him; removing right after waking hands him back
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.hours(20.0f, 9.0f);
+        v.now(23, 0);
+        v.state() = native::Sleep;
+        v.decision() = native::WantsSleep;
+        v.sleep_allowed = false;
+        s.where[7] = v.dynamic();
+        uint64_t t = 0;
+        CHECK_EQ(s.book.restore(1, 7, wire("a:one", Kind::Idle, {all_day(Kind::Sleep)}), 2, true, "", &done, nullptr, &t), KILN_OK);
+        s.pre();
+        s.post();
+        s.assign(1, 7, wire("a:two", Kind::Idle, {all_day(Kind::Idle)}));
+        v.calls.clear();
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK(count(v.calls, 'Z') == 1 && count(v.calls, 'F') == 0 && v.state() == native::Sleep);
+        CHECK(has(s.inspect(7), "\"assignment\":\"ManualSuspended\""));
+        CHECK_EQ(s.book.resume(1, 7, &done, nullptr, &t), KILN_OK);
+        v.sleep_allowed = true;
+        s.pre();
+        s.world.run(v, &interrupt_pass);
+        s.post();
+        CHECK_EQ(v.state(), native::FinishTask);
+        CHECK_EQ(s.book.remove(1, 7, &done, nullptr, &t), KILN_OK);
+        v.calls.clear();
+        v.sleep_allowed = false;
+        s.pre();
+        s.world.run(v, [](Villager& x) {
+            interrupt_pass(x);
+            g_engine->game.finish_state(x.ctx, 0);  // FinishTask -> DecideTask, the game's own
+        });
+        s.post();
+        CHECK(s.inspect(7).empty() && v.vanilla == 1 && v.state() == native::Idle);
+    }
+
+    // 8. NativeState stays current while he is held (a plain hold, SKIP_WORKER), is not left over after the hold, and
+    // clears when he leaves the world.
+    {
+        Service s;
+        Villager v(7);
+        v.trackers(true);
+        v.state() = native::Sleep;
+        s.where[7] = v.dynamic();
+        s.assign(1, 7, wire("a:day", Kind::Idle, {all_day(Kind::Idle)}));
+        CHECK_EQ(s.book.hold(2, 7, 0), KILN_OK);  // before the routine's worker ever ran
+        s.pre();
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"assignment\":\"ManualSuspended\"") && has(s.inspect(7), "\"nativeState\":8"));
+        v.state() = native::Roam;
+        s.pre();
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"nativeState\":7"));
+        CHECK_EQ(s.book.hold(2, 7, KILN_ROUTINES_HOLD_SKIP_WORKER), KILN_OK);
+        v.state() = native::Idle;
+        s.pre();
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"nativeState\":3"));
+        s.where.erase(7);
+        s.pre();
+        s.post();
+        CHECK(has(s.inspect(7), "\"nativeState\":0"));
+        v.state() = native::Start;
+        s.where[7] = v.dynamic();
+        s.pre();  // before any worker ran for the new spawn
+        CHECK(has(s.inspect(7), "\"nativeState\":0"));
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"nativeState\":1"));
+        CHECK_EQ(s.book.release(2, 7), KILN_OK);
+        uint64_t t = 0;
+        CHECK_EQ(s.book.resume(1, 7, &done, nullptr, &t), KILN_OK);
+        v.state() = native::Sitting;
+        s.pre();
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"assignment\":\"Assigned\"") && has(s.inspect(7), "\"nativeState\":9"));
+        s.where.erase(7);
+        s.pre();
+        s.post();
+        CHECK(has(s.inspect(7), "\"assignment\":\"PendingSpawn\"") && has(s.inspect(7), "\"nativeState\":0"));
+        v.state() = native::Start;
+        s.where[7] = v.dynamic();
+        s.pre();
+        CHECK(has(s.inspect(7), "\"assignment\":\"Assigned\"") && has(s.inspect(7), "\"nativeState\":0"));
+        s.world.run(v, [](Villager&) {});
+        s.post();
+        CHECK(has(s.inspect(7), "\"nativeState\":1"));
+    }
+}
+
 void test_state() {
+    test_routine_starts_from_sleep_and_reports_live_state();
     test_keep_home_holds_in_the_book();
     test_keep_home_flags_in_the_book();
     test_get_up_holds_in_the_book();

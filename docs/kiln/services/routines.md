@@ -110,9 +110,11 @@ later version (`goTo` and `job` name `routines.anchors` / `routines.jobs`).
 - **Beds.** `SleepTask` uses the villager's bed through the game's own FindBed (its assigned bed, or a free one in
   range). Routines never assign beds: assign a bed with `Survivors.AssignBed` (package 18).
 - **Keep-awake.** While the plan's task is Idle, Roam, Sit or Inspect, the game's own "go to bed" check answers no for
-  that villager: it stays up until its next decision, at night too. Vanilla and Sleep tasks leave the game's check
-  alone. The game's sleep check runs at most once per decision (a refused Sleep followed by a vanilla fallback does not
-  ask twice).
+  that villager: it stays up until its next decision, at night too. When a routine starts, changes, resumes, or returns
+  after a restart while the current window is an awake task, Kiln wakes a sleeping villager (or one on the way to bed)
+  so the routine starts right away instead of waiting for the game's wake-up hour. Vanilla and Sleep tasks (and windows
+  wanting them before the first decision) leave the game's check alone. The game's sleep check runs at most once per
+  decision (a refused Sleep followed by a vanilla fallback does not ask twice).
 
 ## Calls
 
@@ -135,7 +137,8 @@ the start of the next step and the task completes on that step's Post. What the 
 `PlanVersion`, `Revision`, `Assignment` (`RoutineAssignmentState`: `Assigned`, `ManualSuspended`, `PendingSpawn`,
 `VersionMismatch`, `Removed`), `WindowIndex` (-1: the fallback or no task), `Invocation` (the task's serial),
 `Task`, `TaskState` (`RoutineTaskState`: `None`, `Chosen`, `Started`, `Completed`, `Refused`, `Suspended`),
-`NativeState` (the game's `VillagerState`), `LastReason`.
+`NativeState` (the game's live `VillagerState`, updated on every worker step including before the first decision
+and while suspended), `LastReason`.
 
 ## Rules
 

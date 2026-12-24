@@ -73,6 +73,7 @@ bool seh_current_entity(void*, uint32_t* out) {
     return *out = 0, false;
 }
 RuleUses arsenal_uses() { return {}; }
+void brains_stop_walker(KilnEntity) {}
 }
 
 int main() {

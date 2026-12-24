@@ -87,6 +87,7 @@ from kfc.adding import sum  # match Python 3.14 float rounding across 3.10+
 from kfc.archive import ResourceKey
 
 from . import cookpaths as CP, features as FT, material as MB, physics as PH, pool, reuse as RU, shared as SH, steps as S, worn as W
+from .gltf import external_buffers
 
 OPS = ("model", "visual", "worn")
 TOOL = "modelcook"
@@ -300,8 +301,11 @@ def needs_cook(path, given=None):
     rep = CP.fs_path(p.parent / doc.get("out", "cooked") / report_name(doc))
     if not rep.exists():
         return True
-    r = json.loads(rep.read_text())
-    if r.get("recipe_sha256") != S.sha256(_recipe_bytes(p, given)) or not r.get("ok"):
+    try:
+        r = json.loads(rep.read_text())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(r, dict) or r.get("recipe_sha256") != S.sha256(_recipe_bytes(p, given)) or not r.get("ok"):
         return True
     if _legacy_server_report(r):
         # a server's cook of 0.2.0-dev.26: it marked the models' entries in assets.json, which made the server's copy another mod than the
@@ -315,7 +319,26 @@ def needs_cook(path, given=None):
     # a step that report knows nothing of: a worn look of the blocks in a recipe of another tool's, which its cook left to the looks run before
     if {i for i, _ in own_steps(doc)} - {st.get("step") for st in r.get("steps", [])}:
         return True
-    for src, h in _names(r.get("sources", {}), p.parent).items():
+    had = r.get("sources", {})
+    if not isinstance(had, dict):
+        return True
+    had = _names(had, p.parent)
+    # a file a cook reads now that the last one did not: a new assets/physics.json or blocks/*.json, a glTF's .bin. The blocks a
+    # step makes from its glTF are that cook's outputs, never its sources
+    if set(sources_of(doc, p)) - set(had) - _blocks_made(doc, p):
+        return True
+    try:
+        from anicook import blocks as AB
+    except ImportError:
+        AB = None
+    if AB is not None:
+        try:
+            mod_dir = _mod_dir(p)
+            if AB.npc_bodies(mod_dir) and not CP.fs_path(mod_dir / "assets/cooked/npc-bodies.v1.json").is_file():
+                return True
+        except AB.BlocksError:
+            return True
+    for src, h in had.items():
         f = p.parent / src
         if not f.exists() or S.sha256(f.read_bytes()) != h:
             return True
@@ -446,10 +469,15 @@ def _rel(f, base):
     return Path(os.path.relpath(f, base)).as_posix()
 
 
-def _names(files, base):
-    """A report's {file: hash} with the names _rel gives. A cook on Windows before 0.2.0-dev.33.30 wrote "..\\blocks\\a.json"; elsewhere
+def _name(f, base):
+    """A file's name as _rel gives it. A recipe written on Windows may say "src\\a.glb", and the steps the blocks ask for do so there; elsewhere
     that is only changed when no file has this very name."""
-    return {f.replace("\\", "/") if "\\" in f and (os.sep == "\\" or not (base / f).exists()) else f: h for f, h in files.items()}
+    return f.replace("\\", "/") if "\\" in f and (os.sep == "\\" or not (base / f).exists()) else f
+
+
+def _names(files, base):
+    """A report's {file: hash} with the names _rel gives. A cook on Windows before 0.2.0-dev.33.30 wrote "..\\blocks\\a.json"."""
+    return {_name(f, base): h for f, h in files.items()}
 
 
 def sources_of(doc, path=None):
@@ -479,7 +507,25 @@ def sources_of(doc, path=None):
         ph = _mod_dir(path).joinpath(*PHYSICS)
         if ph.is_file():
             out.add(_rel(ph, Path(path).resolve().parent))
+    if path is not None:
+        base = Path(path).resolve().parent
+        for f in [f for f in out if f.lower().endswith((".gltf", ".glb"))]:
+            out.update(external_buffers(base, f))
+        out = {_name(f, base) for f in out}  # as needs_cook reads them out of a report: another spelling would be a new file at every start
     return sorted(out)
+
+
+def _blocks_made(doc, path):
+    """The blocks files the steps make from their glTF (mod_files in run), named as sources_of names them. A worn step is made a model step only
+    when it runs (cook/worn.py), and says there whether it makes one: here its file counts as made either way."""
+    base, mod_dir = Path(path).resolve().parent, _mod_dir(path)
+    stems = set()
+    for _, st in own_steps(doc):
+        if st.get("op") == "worn":
+            stems.add(W.stem_of(_name(st["model"], mod_dir)))
+        elif st.get("materials") == "gltf" and st.get("gltf"):
+            stems.add(st.get("stem") or st.get("name") or Path(_name(st["gltf"], base)).stem)
+    return {_rel(mod_dir / "blocks" / f"{stem}.materials.json", base) for stem in stems}
 
 
 def _legacy_server_report(r):

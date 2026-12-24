@@ -763,6 +763,53 @@ void test_hold_over_cap() {
     f.g->release(m, hh, 0);
 }
 
+// Non-dyadic float rule values (0.4) round to float32 in KilnRulesPlayer. out->after must report the stored float32 value so
+// compare-before-write matches k_read on release(REVERT) and mod removal.
+void test_rules_float_revert() {
+    Fixture f;
+    const KilnOwner m = f.mod("m");
+    for (const char* field : {"rules.buildCost", "rules.buildRefund", "rules.digDamage"})
+        f.g->set_mapping(gp::field(field), KILN_REGISTRY_MAPPED, ks(""));
+    const auto get_field = [&](const char* field) -> float {
+        const auto& r = f.game.players[1].rules;
+        if (std::string_view(field) == "rules.buildCost") return r.build_cost;
+        if (std::string_view(field) == "rules.buildRefund") return r.build_refund;
+        return r.dig_damage;
+    };
+    for (const char* field : {"rules.buildCost", "rules.buildRefund", "rules.digDamage"}) {
+        const std::string r = ref(field);
+        KilnGateHold h = hd(0, KilnGateKey{}, KILN_GATE_MAX, KilnContentValue{}, vf(0.4));
+        h.ref = ks(r);
+        KilnHandle hh = 0;
+        uint64_t th = 0;
+        check(f.g->hold(m, &h, &hh, &th) == KILN_OK && hh, std::string(field) + ": max hold 0.4 queued");
+        f.turn();
+        const KilnGateResult rh = res(*f.g, th);
+        check(rh.outcome == KILN_GATE_APPLIED && get_field(field) == 0.4f && rh.after.f == static_cast<double>(0.4f),
+              std::string(field) + ": hold applied as float32 (" + std::to_string(get_field(field)) + ", after " + std::to_string(rh.after.f) + ")");
+        const int sets_before = f.game.rules_sets;
+        const auto st0 = f.g->stats(KILN_WORLD_SERVER);
+        for (int i = 0; i < 5; ++i) f.turn();
+        const auto st1 = f.g->stats(KILN_WORLD_SERVER);
+        check(st1.game_changes == st0.game_changes && f.game.rules_sets == sets_before,
+              std::string(field) + ": float32 hold causes no spurious game_change or re-writes (" +
+                  std::to_string(st1.game_changes - st0.game_changes) + " changes, " + std::to_string(f.game.rules_sets - sets_before) + " sets)");
+        check(f.g->release(m, hh, KILN_GATE_REMOVAL_REVERT) == KILN_OK, std::string(field) + ": release(REVERT)");
+        f.turn();
+        check(get_field(field) == 1.0f, std::string(field) + ": release(REVERT) restored 1.0 (got " + std::to_string(get_field(field)) + ")");
+    }
+    const uint64_t tw = f.put(m, ref("rules.buildCost"), vf(0.4));
+    f.turn();
+    check(res(*f.g, tw).outcome == KILN_GATE_APPLIED && f.game.players[1].rules.build_cost == 0.4f &&
+              res(*f.g, tw).after.f == static_cast<double>(0.4f),
+          "rules.buildCost ONCE 0.4 applied with float32 after");
+    f.core.revoke(m);
+    f.turn();
+    f.turn();
+    check(f.game.players[1].rules.build_cost == 1.0f,
+          "rules.buildCost ONCE 0.4 reverted on owner removal (got " + std::to_string(f.game.players[1].rules.build_cost) + ")");
+}
+
 }  // namespace
 
 int main() {
@@ -770,6 +817,7 @@ int main() {
     test_values();
     test_lists_and_revert();
     test_rules_and_actions();
+    test_rules_float_revert();
     test_claim();
     test_creature_values_like_creature_state();
     test_claim_generation();

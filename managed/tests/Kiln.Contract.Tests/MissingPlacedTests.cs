@@ -989,6 +989,55 @@ public sealed unsafe class MissingPlacedTests : FakeTableTest
     }
 
     [Fact]
+    public void Hosted_late_stand_ins_do_not_leak_into_another_hosted_world()
+    {
+        WorldWithItems(WorldA, 4, new Item(Arrow, "sword"));
+        WorldWithItems(WorldB, 2, StarGem);
+        var folder = Path.Combine(_dataDir, WorldA.ToString("D"));
+        Directory.Move(folder, folder + ".away");
+        StartClient();
+        Host(WorldA, 5, loads: false);
+        Directory.Move(folder + ".away", folder);  // its Kiln data is there only now: the stand-in comes with the load
+        _state = 2;
+        Loaded(WorldA, 5);
+        Run(120);
+        Assert.True(Sent(Arrow));
+        Leave();
+
+        Host(WorldB, 3);
+        Assert.True(Sent(Gem));
+        Assert.False(Sent(Arrow));
+        Leave();
+
+        Host(WorldA, 5);  // its own world again
+        Assert.True(Sent(Arrow));
+        Assert.False(Sent(Gem));
+    }
+
+    [Fact]
+    public void Hosted_brand_new_world_does_not_take_earlier_worlds_stand_ins_as_its_own()
+    {
+        WorldWithItems(WorldA, 4, StarGem);
+        StartClient();
+        Host(WorldA, 5);
+        Leave();
+
+        Host(WorldB, 0);
+        Assert.False(Sent(Gem));
+        Run(120);
+        Save();  // the first save gives the world its id and its record
+        Run(120);
+        Assert.False(Sent(Gem));
+        Leave();
+
+        Host(WorldA, 5);
+        Assert.True(Sent(Gem));
+    }
+
+    /// <summary>A joined player is sent the item's definition.</summary>
+    private static bool Sent(Guid item) => MissingContent.ForThisWorld(NewContent.Definitions().Single(d => d.Guid == item));
+
+    [Fact]
     public void An_item_that_gets_no_stand_in_counts_on_a_dedicated_server_too()
     {
         Items.Add(new Item(Gem, "star_gem", Mod: "gemmod"));

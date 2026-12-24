@@ -169,8 +169,11 @@ def needs_cook(path):
     rep = CP.fs_path(out / report_name(doc))
     if not rep.exists():
         return True
-    r = json.loads(rep.read_text())
-    if r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
+    try:
+        r = json.loads(rep.read_text())
+    except (OSError, ValueError):
+        return True
+    if not isinstance(r, dict) or r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
         return True
     for s in r.get("sources", []):
         f = p.parent / s["file"]

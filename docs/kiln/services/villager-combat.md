@@ -90,6 +90,12 @@ walk back after a fight also stopped `Leash` m short of the post, because the po
   walks him back.
 - **Another order ends the walk.** A new order, `Stand`, a calm `Watch` or a downing ends a walk to the post at once
   (his brain back in `Idle`), so an `Escort` does not first finish the walk to the old post.
+- **Senses and hits from behind.** The game spots an unspotted hostile only inside a 90° forward view cone (`Radius` keeps an
+  alarmed target in range once seen; it does not spot behind him). A hit from outside that cone sends him to investigate the
+  attacker's position (`Investigate` on, with `Awareness`, `investigateSetup.useSuspiciousSequence` and
+  `awarenessSetup.checkFriendHitDistance` off so neither noises nor nearby friend hits pull him off post), turning him around
+  to engage, however far away the hit came from. An `Escort` keeps `GuardOptions.Focus` (`Awareness` and `Investigate` off
+  while following a player).
 - **`Leash` holds no one.** The game's chase leash is a template setting (`EnemySettings.maxTargetDistanceToHomeZone`)
   that villager bodies do not have, and the post's radius only ends the walk home. So `Leash` (checked: at least
   `Radius`, at most 200) limits nothing.

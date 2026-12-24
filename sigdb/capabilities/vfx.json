@@ -254,7 +254,7 @@
         },
         {
           "what": "the VfxResource names the model through a `models` patch point (VfxModelPatchPoint at 0x3c), the game's own model-particle route; never a null GUID",
-          "at": "native/services/vfx/cook/build.cpp:442-451"
+          "at": "native/services/vfx/cook/build.cpp:448-457"
         }
       ],
       "api": [

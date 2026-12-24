@@ -25,6 +25,7 @@ import math
 from pathlib import Path
 
 from cook import pool  # tools/modelcook
+from cook.gltf import external_buffers
 from kfc import anim
 from kfc.adding import sum  # match Python 3.14 float rounding across 3.10+
 from kfc.archive import ResourceKey
@@ -153,7 +154,17 @@ def sources_of(doc, base):
         for k in ("gltf", "raw"):
             if k in st:
                 out.append(str(st[k]))
+        if "gltf" in st:  # and the .bin files its buffers are in
+            out += external_buffers(base, str(st["gltf"]))
     return sorted(set(out))
+
+
+def _only_materials(f):
+    """A blocks/<stem>.materials.json as modelcook makes it from a glTF: no step of this tool comes from it."""
+    try:
+        return f.name.endswith(".materials.json") and not set(B.J.read(f)) - {"format", "comment", "materials"}
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def needs_cook(path):
@@ -165,10 +176,28 @@ def needs_cook(path):
     rep = CP.fs_path(p.parent / doc.get("out", "cooked") / report_name(doc))
     if not rep.exists():
         return True
-    r = json.loads(rep.read_text())
-    if r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
+    try:
+        r = json.loads(rep.read_text())
+    except (OSError, ValueError):
         return True
-    for src, h in r.get("sources", {}).items():
+    if not isinstance(r, dict) or r.get("recipe_sha256") != sha256(p.read_bytes()) or not r.get("ok"):
+        return True
+    had = r.get("sources", {})
+    if not isinstance(had, dict):
+        return True
+    mod_dir = B.mod_dir_of(p) or p.parent.parent
+    try:
+        bodies = B.npc_bodies(mod_dir)
+    except B.BlocksError:
+        return True
+    if bodies and not CP.fs_path(mod_dir / "assets/cooked/npc-bodies.v1.json").is_file():
+        return True
+    # a file a cook reads now that the last one did not: a new blocks/*.json, a glTF's .bin. Not the material blocks modelcook made after that
+    # cook's steps, but for an NPC body, whose rows count them (animcook.py cooks those again in the same run)
+    named = {s.replace("\\", "/") for s in had}
+    if any(s.replace("\\", "/") not in named and (bodies or not _only_materials(p.parent / s)) for s in sources_of(doc, p.parent)):
+        return True
+    for src, h in had.items():
         f = p.parent / src
         if not f.exists() or sha256(f.read_bytes()) != h:
             return True

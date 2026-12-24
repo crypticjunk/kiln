@@ -50,7 +50,7 @@ internal static unsafe class MissingContent
     private static Task<LocalItems>? _reading;  // the menu's look at the local worlds
     private static Queue<(Guid Guid, SeenItem Item)>? _due;  // what of it still gets a stand-in
     private static readonly List<string> _duePlaced = new();
-    private static readonly HashSet<Guid> _ahead = new();  // items with a stand-in from the local worlds' records
+    private static readonly HashSet<Guid> _ahead = new();  // a client: items with a stand-in from a local world's record
     private static HashSet<Guid>? _needed;  // the items this world's record names; null: not read
     private static EventSubscription? _saving, _loaded;
     private static readonly List<SavedItem> _atLastSave = new();
@@ -91,7 +91,7 @@ internal static unsafe class MissingContent
             Log(LogLevel.Warn, $"no owner for placeholders: {e.Message}");
         }
         AsKiln(() => _saving ??= Events.On<WorldSavingEvent>(_ => Snapshot(), EventPriority.Lowest));
-        AsKiln(() => _loaded ??= Events.On<WorldLoadedEvent>(_ => OnWorldLoaded(), EventPriority.Highest));
+        AsKiln(() => _loaded ??= Events.On<WorldLoadedEvent>(e => OnWorldLoaded(e.NewWorld), EventPriority.Highest));
         return true;
     }
 
@@ -121,18 +121,30 @@ internal static unsafe class MissingContent
 
     /// <summary>The game has loaded the world: a hosted world's record can be read only now, so stand-ins placed here come
     /// after the game has read its chests (<see cref="SavedItem.Lost"/>).</summary>
-    internal static void WorldLoaded()
+    internal static void WorldLoaded(bool newWorld = false)
     {
         if (!Ensure()) return;
         if (Kiln.Client.IsClient) _world = null;  // a hosted world's record opens with every load, the same world's again too
-        OnWorldLoaded();
+        OnWorldLoaded(newWorld);
     }
 
-    private static void OnWorldLoaded()
+    private static void OnWorldLoaded(bool newWorld = false)
     {
         try
         {
-            if (_ctx is null || !HasServerWorld || !Content.Ready || !Saves.WorldDataReady) return;
+            if (_ctx is null || !HasServerWorld || !Content.Ready) return;
+            if (newWorld && Kiln.Client.IsClient && Saves.WorldId is null)
+            {
+                // a brand-new hosted world has no id and no record before its first save: no earlier world's stand-in is its own
+                _world = null;
+                _stalled = false;
+                _seen = null;
+                _placed.Clear();
+                _atLastSave.Clear();
+                _needed = [];
+                return;
+            }
+            if (!Saves.WorldDataReady) return;
             if (Saves.WorldId is not null && Saves.WorldId != _world) OnReady(false, late: true);
         }
         catch (Exception e) { Log(LogLevel.Warn, $"world load placeholder check failed: {e.Message}"); }
@@ -220,9 +232,15 @@ internal static unsafe class MissingContent
                         Places(aheadPlaces, seen);
                         continue;
                     }
+                    var before = placed.Count;
                     var standIn = Place(guid, seen, placed);
                     Keep(guid, seen, lost: !standIn || late);
-                    if (standIn) Places(places, seen);
+                    if (standIn)
+                    {
+                        // one that only this world's record brought: the next hosted world does not count it as its own
+                        if (Kiln.Client.IsClient && placed.Count > before) _ahead.Add(guid);
+                        Places(places, seen);
+                    }
                 }
                 _placed.AddRange(ahead);
                 _placed.AddRange(placed);
@@ -286,7 +304,8 @@ internal static unsafe class MissingContent
         var start = Stopwatch.GetTimestamp();
         while (due.TryDequeue(out var next))
         {
-            if (Place(next.Guid, next.Item, placed)) _ahead.Add(next.Guid);
+            var before = placed.Count;
+            if (Place(next.Guid, next.Item, placed) && placed.Count > before) _ahead.Add(next.Guid);
             if (Stopwatch.GetElapsedTime(start) >= budget) return;
         }
     }

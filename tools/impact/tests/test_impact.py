@@ -480,6 +480,12 @@ class PrivacyTests(unittest.TestCase):
             rep["sources"] = {f.replace("/", "\\"): h for f, h in rep["sources"].items()}
             report.write_text(json.dumps(rep, indent=2) + "\n")
             self.assertFalse(cook.needs_cook(rp))
+            # a report that does not read is a cook owed, not an error that ends the whole check
+            good = report.read_text()
+            for broken in ("{", "[]"):
+                report.write_text(broken)
+                self.assertTrue(cook.needs_cook(rp), broken)
+            report.write_text(good)
             # a step that fails says why without saying where the mod is
             doc["steps"].append({"op": "assemble", "src": "gone.kimp", "stem": "gone"})
             rp.write_text(json.dumps(doc))
