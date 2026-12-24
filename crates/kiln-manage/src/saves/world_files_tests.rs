@@ -566,10 +566,16 @@ fn verify_transient_pairs_allows_static_torn_generations_and_catches_real_compan
         .expect("backup must succeed even when live disk already has a torn transient pair");
     restore_to_outcome(&fx.dirs, &fx.install, &fx.save_dirs(), &b.id)
         .expect("restore (including pre-restore safety backup) must succeed with torn live transient pair");
-    assert!(
-        snapshot_transient_files(&fx.install.path).is_ok(),
-        "server transient snapshot must not refuse statically torn .bin(1)/.log(2)"
-    );
+    let state_before = transient_state(&fx.install.path)
+        .expect("server transient state must not refuse statically torn .bin(1)/.log(2)");
+    // Appending a record to the log does not change transient_state; rewriting .bin or the log header does.
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut f, b"appended-record").unwrap();
+    }
+    assert_eq!(transient_state(&fx.install.path).as_ref(), Some(&state_before));
+    fx.put(&bin, &make_tj_snap_bytes(2));
+    assert_ne!(transient_state(&fx.install.path).as_ref(), Some(&state_before));
 
     // 2. Uppercase regular-file companion .LOG appearing beside copied uppercase .BIN on case-sensitive FS
     //    must still be detected, while a stray directory of that name must not falsely fail backup.

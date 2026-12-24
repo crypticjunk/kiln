@@ -33,6 +33,12 @@ thread_local! {
     /// After the failure of [`FAIL_PLACING`] no rename works any more.
     static THEN_STUCK: Cell<bool> = const { Cell::new(false) };
     static STUCK: Cell<bool> = const { Cell::new(false) };
+    /// Runs after each tar of a backup, before what it read is looked at again.
+    static AFTER_TAR: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn after_tar() {
+    AFTER_TAR.with_borrow_mut(|f| if let Some(f) = f { f() });
 }
 
 fn fault_error(kind: FaultKind, what: &str) -> Error {
@@ -131,6 +137,7 @@ impl Drop for Server {
         CROSS_DISK.set(false);
         THEN_STUCK.set(false);
         STUCK.set(false);
+        AFTER_TAR.set(None);
         let _ = crate::util::make_tree_writable(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -1038,4 +1045,64 @@ fn tarball_succeeds_with_statically_torn_transient_pair() {
     // Statically torn pair on disk must not block scheduled server tarball backups or spin through 3 tar runs.
     let name = s.backup();
     assert!(s.backups().join(&name).is_file(), "tarball backup should succeed: {name}");
+}
+
+const JOURNAL: &str = "kiln/data/kiln.build/transient/3ad85aea.bin";
+
+/// The journal of temporary blocks replaces its files by rename, which tar does not notice.
+#[test]
+fn a_backup_made_while_the_journal_is_rewritten_is_made_again() {
+    let s = Server::new();
+    s.put(JOURNAL, b"generation 1");
+    let journal = s.dir.join(JOURNAL);
+    let mut once = true;
+    AFTER_TAR.set(Some(Box::new(move || if std::mem::take(&mut once) {
+        std::fs::write(&journal, b"generation 2").unwrap();
+    })));
+    let mut lines = Lines::default();
+    let made = create(&s.instance, &mut lines).unwrap();
+    assert!(lines.0.iter().any(|l| l.contains("retrying")), "{:?}", lines.0);
+    let out = crate::hostenv::command("tar").arg("-xzOf").arg(s.backups().join(&made.name)).arg(JOURNAL).output().unwrap();
+    assert_eq!(out.stdout, b"generation 2");
+}
+
+/// The server reads a journal in two states (transient_journal.cpp), and a busy server needs its backup most.
+#[test]
+fn a_backup_is_kept_although_the_journal_is_rewritten_every_time() {
+    let s = Server::new();
+    s.put(JOURNAL, b"generation 1");
+    let journal = s.dir.join(JOURNAL);
+    let mut n = 1;
+    AFTER_TAR.set(Some(Box::new(move || {
+        n += 1;
+        std::fs::write(&journal, format!("generation {n}")).unwrap();
+    })));
+    let mut lines = Lines::default();
+    let made = create(&s.instance, &mut lines).unwrap();
+    assert!(lines.0.iter().any(|l| l == crate::saves::TRANSIENT_KEPT_CHANGING), "{:?}", lines.0);
+    AFTER_TAR.set(None);
+    s.play_on();
+    s.restore(&made.name).0.unwrap();
+    s.assert_restored();
+}
+
+/// A busy server adds a record to the log all the time.
+#[test]
+fn a_backup_is_made_in_one_try_while_the_journals_log_grows() {
+    let s = Server::new();
+    let log = "kiln/data/kiln.build/transient/3ad85aea.log";
+    s.put(log, b"KLNTRL02generatichecksum");
+    let path = s.dir.join(log);
+    AFTER_TAR.set(Some(Box::new(move || {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut f, b"one more record").unwrap();
+    })));
+    let mut lines = Lines::default();
+    let (made, events) = crate::durable::recording(|| create(&s.instance, &mut lines).unwrap());
+    assert!(!lines.0.iter().any(|l| l.contains("journal")), "{:?}", lines.0);
+    // and it is on the disk itself before anything counts on it
+    use crate::durable::Event;
+    let file = s.backups().join(&made.name);
+    let flushed = events.iter().position(|e| *e == Event::File(file.clone())).unwrap_or_else(|| panic!("{events:?}"));
+    assert!(events[flushed..].contains(&Event::Dir(s.backups())), "{events:?}");
 }
