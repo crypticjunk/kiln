@@ -1223,7 +1223,7 @@
           "via": [
             "playerHolds/Frame"
           ],
-          "at": "native/services/players/action_holds.cpp:273",
+          "at": "native/services/players/action_holds.cpp:394",
           "constants": [
             "playerHolds/frame.raw_slot",
             "playerHolds/frame.consumed_slot",
@@ -1249,7 +1249,7 @@
         }
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_sigdb_test.py:87-178"
+        "native/services/players/tests/action_holds_sigdb_test.py:104-195"
       ],
       "confidence": "checked"
     },
@@ -1267,11 +1267,11 @@
           "via": [
             "playerHolds/Movement"
           ],
-          "at": "native/services/players/action_holds.cpp:304"
+          "at": "native/services/players/action_holds.cpp:429"
         }
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_sigdb_test.py:87-178"
+        "native/services/players/tests/action_holds_sigdb_test.py:104-195"
       ],
       "confidence": "checked"
     },
@@ -1289,14 +1289,14 @@
           "via": [
             "playerHolds/Frame"
           ],
-          "at": "native/services/players/action_holds.cpp:261-263",
+          "at": "native/services/players/action_holds.cpp:382-384",
           "enums": [
             "keen::ecs::PlayerInputType.Evade"
           ]
         }
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_sigdb_test.py:135-163"
+        "native/services/players/tests/action_holds_sigdb_test.py:185-213"
       ],
       "confidence": "checked"
     },
@@ -1340,11 +1340,11 @@
             "playerHolds/BuildDismantle",
             "playerHolds/BuildUndo"
           ],
-          "at": "native/services/players/action_holds.cpp:329"
+          "at": "native/services/players/action_holds.cpp:454"
         }
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_sigdb_test.py:77-161",
+        "native/services/players/tests/action_holds_sigdb_test.py:83-167",
         "mods/tests/action-holds-test/ActionHoldsTestMod.cs:342-471"
       ],
       "confidence": "checked"
@@ -1363,11 +1363,11 @@
           "via": [
             "playerHolds/GliderHint"
           ],
-          "at": "native/services/players/action_holds.cpp:314"
+          "at": "native/services/players/action_holds.cpp:439"
         }
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_sigdb_test.py:87-178"
+        "native/services/players/tests/action_holds_sigdb_test.py:104-195"
       ],
       "confidence": "checked",
       "note": "This row identifies the hint hook; logical Glider input suppression in playerHolds/Frame prevents deployment and stamina cost (verified by mods/tests/action-holds-test)."
@@ -1569,7 +1569,7 @@
         "PlayerActionHold.IsInstalled"
       ],
       "evidence": [
-        "native/services/players/tests/action_holds_test.cpp:8-180"
+        "native/services/players/tests/action_holds_test.cpp:8-183"
       ],
       "confidence": "checked"
     },
