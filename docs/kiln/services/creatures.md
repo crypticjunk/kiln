@@ -100,7 +100,7 @@ Since 0.2.0-dev.32.16, `Faction` keeps its public Kiln numbers, but reads and wr
 | `Level` | `Level.dataStorage[0]` (clamped 1..`Level_Max`) + `DynamicEnemyScaling.nextUpdateTime = 0` | the game's `enemy_scaling` re-scales health (and damage) within a step: 119 → 417 at 10 (`NetworkLevel` follows), 1031 at 20, back to 119 on revert |
 | `Faction` | `Faction.faction` (keen::FactionType) | PlayerAlly (11) = fights on the players' side |
 | `Scale` | `ScaleComponent.uniformScale` + `CurrentTransform.scale` | both read back; how a client draws it: client checklist |
-| `XpFactor` | `ExperienceSource.xpMod` | |
+| `XpFactor` | `ExperienceSource.xpMod` | since 0.2.0-dev.33.31 held between 0 and 10,000,000 (past it the experience of a kill does not fit the game's number), with one warning per mod |
 | `SpeedFactor` | `Movement` speed slots (sneak, walk, run, sprint, combat, custom, patrol, flee, swim/dive) × factor of the values before the first change | walk 2.4 → 1.2 at 0.5 |
 | `DamageFactor` | `DamageMod_Multiplier`, `DamageMod` recomputed (base × multiplier + adder) | holds across `enemy_scaling` updates |
 | `Resistance[kind]` | `DamageSusceptibility` slot (19: Physical, Cut, Pierce, Blunt, …, Fire 15, Fog, Ice, Lightning) | Physical/Cut/Pierce/Blunt are clamped 0..100 by the attribute; Magical is computed from its base/multiplier/adder |
