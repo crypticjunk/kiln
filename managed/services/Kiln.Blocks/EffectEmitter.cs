@@ -15,8 +15,8 @@ namespace Kiln;
 internal sealed partial class EffectEmitter
 {
     private const uint CfgDamage = 0x72864524, CfgDamageScale = 0x5333fdf6;
-    private static readonly Guid MagicScale = new("461946f8-b443-4dec-8dfd-3f2b63e38a60"), PhysicalScale = new("6e45319c-b82d-45b3-84d8-119e61f4c46b"),
-        Health = new("61f22138-a061-4b3f-a15e-35953e731112"), Mana = new("9f15218b-a7d4-4589-8de1-d5ab745bf51a"), Stamina = new("0a0eabad-6094-4ba2-8dc5-614d500d0a34");
+    internal static readonly Guid MagicScale = new("461946f8-b443-4dec-8dfd-3f2b63e38a60"), PhysicalScale = new("6e45319c-b82d-45b3-84d8-119e61f4c46b");
+    private static readonly Guid Health = new("61f22138-a061-4b3f-a15e-35953e731112"), Mana = new("9f15218b-a7d4-4589-8de1-d5ab745bf51a"), Stamina = new("0a0eabad-6094-4ba2-8dc5-614d500d0a34");
     private const byte Melee = 1 << 0, Magic = 1 << 2, Other = 1 << 4, AoE = 1 << 5;
     // every faction but Environment (0) and HitAll (1); isEnemy / isFriend decide who counts
     private const ushort AllFactions = 0xFFFC;
@@ -200,11 +200,14 @@ internal sealed partial class EffectEmitter
     {
         var id = ++_n;
         var end = _b.NewLabel();
+        var outerPropHits = _collectPropHits;
+        var outerPropChance = _propChance;
         if (e.Chance is { } chance)
         {
             if (chance is < 0 or > 1) throw new BlockError(_ctx.Block, $"{path}.chance", $"{chance} is outside 0..1");
             _b.Call("randomBranchNode", null, _b.VFloat($"chance{id}", (float)chance));
             _b.IfFalse(end);
+            if (_collectPropHits is not null) _propChance = (_propChance ?? 1.0) * chance;
         }
         // where it happens, before "who it is for" (a teleport's and a dig's place)
         var hereTarget = target;
@@ -214,6 +217,7 @@ internal sealed partial class EffectEmitter
         {
             target = Caster;
             origin = null;
+            _collectPropHits = null;  // effects targeting the caster never damage props in the area
         }
         // a mod's [ImpactNative] first, with the trigger's variables; false skips the rest of this effect, Then included
         if (e.Run is { } run) RunNative(run, e, target, origin, id, end, path);
@@ -236,7 +240,12 @@ internal sealed partial class EffectEmitter
             if (area.Radius <= 0) throw new BlockError(_ctx.Block, $"{path}.area.radius", $"{area.Radius} must be more than 0");
             FirstRadius ??= area.Radius;
             if (area.Vfx is { } areaVfx) PlaceVfx(areaVfx, placeTarget, placeOrigin, $"Area{id}", $"{path}.area.vfx", area.Radius);
-            Area(area, placeOrigin ?? PlaceOf(placeTarget!.Value, id), id, $"{path}.area");
+            var savedPropHits = _collectPropHits;
+            var savedPropChance = _propChance;
+            _collectPropHits = null;
+            _propChance = null;
+            try { Area(area, placeOrigin ?? PlaceOf(placeTarget!.Value, id), id, $"{path}.area"); }
+            finally { _collectPropHits = savedPropHits; _propChance = savedPropChance; }
         }
         if (e.Spawns is { } spawns) Spawn(spawns, placeOrigin ?? PlaceOf(placeTarget!.Value, id), id, $"{path}.spawns");
         if (e.Vfx is { } vfx && !_vfxElsewhere.Contains(e)) PlaceVfx(vfx, placeTarget, placeOrigin, id.ToString(), $"{path}.vfx");
@@ -319,6 +328,8 @@ internal sealed partial class EffectEmitter
             if (target is { } t2) OnTarget(then, t2, $"{path}.then");
             else AtPoint(then, origin!.Value, _originPosition, $"{path}.then");
         }
+        _collectPropHits = outerPropHits;
+        _propChance = outerPropChance;
         _b.Mark(end);
     }
 
@@ -376,6 +387,8 @@ internal sealed partial class EffectEmitter
     private void Hit(EffectBlock e, int target, int id, string path)
     {
         var (damage, category, physical, primary) = DamagePart(e, id, path);
+        if (_collectPropHits is { } propHits && e.Damage != null)
+            propHits.Add(new PropHitRecord(damage, category, physical, e.Knockback, e.Flinch, primary, _propChance));
         damage = MaxHealthShare(e, damage, target, id, path);
         var pos = PositionOf(target, id);
         var one = HitAttackMod(id, _attackMods.TryGetValue(id, out var am) ? am : _b.VFloat("one", 1), primary);  // a Run native's attackMod, or 1; a share and overcharge
@@ -488,9 +501,80 @@ internal sealed partial class EffectEmitter
         return place;
     }
 
-    private void Area(AreaBlock area, int origin, int id, string path) =>
-        InRange(origin, area.Radius, area.Affects, id, null, (who, _, _) => OnTarget(area.Effects, who, $"{path}.effects"),
-            reviveFrom: area.Effects, revivePath: $"{path}.effects");
+    internal readonly record struct PropHitRecord(int DamageVar, byte Category, bool Physical, Knockback Push, Flinch Reaction, bool Primary, double? Chance);
+
+    private List<PropHitRecord>? _collectPropHits;
+    private double? _propChance;
+
+    internal void CheckPropTargets(PropTargets targets, string path)
+    {
+        if (!Enum.IsDefined(targets))
+            throw new BlockError(_ctx.Block, $"{path}.hitProps", $"{(int)targets} is not a prop target mode: none, props or propsAndPlants");
+    }
+
+    internal List<PropHitRecord>? BeginPropCollection(PropTargets targets)
+    {
+        if (targets == PropTargets.None) return null;
+        var list = new List<PropHitRecord>();
+        _collectPropHits = list;
+        _propChance = null;
+        return list;
+    }
+
+    internal void EndPropCollection(List<PropHitRecord>? previous, double? previousChance)
+    {
+        _collectPropHits = previous;
+        _propChance = previousChance;
+    }
+
+    /// <summary>Emits <c>kiln.AreaProps</c> calls after an area's creature loop so breakable props in the same shape
+    /// receive its damage through the game's own <c>applyDamage</c> path (since 1.0). Emits nothing when
+    /// <paramref name="targets"/> is <see cref="PropTargets.None"/> or when <paramref name="hits"/> is empty.</summary>
+    internal void EmitAreaProps(PropTargets targets, PropAreaKind kind, float radius, float inner, float angle, float length, float width,
+        bool across, bool grounded, float maxGroundOffset, int placeTransform, int id, List<PropHitRecord>? hits)
+    {
+        if (targets == PropTargets.None || hits is not { Count: > 0 }) return;
+        if (AreaPropRuntime.NativesOff())
+        {
+            AreaPropRuntime.Without(_ctx.Block);
+            return;
+        }
+        for (var i = 0; i < hits.Count; i++)
+        {
+            var h = hits[i];
+            var spec = new PropAreaSpec(kind, targets, radius, inner, angle, length, width, across, grounded, maxGroundOffset,
+                h.Category, h.Physical, h.Push, h.Reaction);
+            var specId = AreaPropRuntime.AddSpec(spec);
+            var hitShare = h.Primary && _hits.SparesMain ? 1f : _hits.Share;
+            var attackMod = hitShare == 1f ? _b.VFloat("one", 1) : _b.VFloat("hitShare", hitShare);
+            ProgramBuilder.Label? skip = null;
+            if (h.Chance is { } ch and < 1.0)
+            {
+                skip = _b.NewLabel();
+                _b.Call("randomBranchNode", null, _b.VFloat($"propChance{id}_{i}", (float)ch));
+                _b.IfFalse(skip);
+            }
+            _b.CallNative(AreaPropRuntime.QueueNativeName, AreaPropRuntime.QueueNativeHash, $"areaProps{id}_{i}",
+                [Caster, placeTransform, h.DamageVar, attackMod, _b.V($"propSpec{id}_{i}", ImpactType.Uint32, BitConverter.GetBytes(specId))]);
+            _b.Pop();
+            if (skip is { } end) _b.Mark(end);
+        }
+    }
+
+    private void Area(AreaBlock area, int origin, int id, string path)
+    {
+        CheckPropTargets(area.HitProps, path);
+        var prevHits = _collectPropHits;
+        var prevChance = _propChance;
+        var propHits = BeginPropCollection(area.HitProps);
+        try
+        {
+            InRange(origin, area.Radius, area.Affects, id, null, (who, _, _) => OnTarget(area.Effects, who, $"{path}.effects"),
+                reviveFrom: area.Effects, revivePath: $"{path}.effects");
+        }
+        finally { EndPropCollection(prevHits, prevChance); }
+        EmitAreaProps(area.HitProps, PropAreaKind.Circle, area.Radius, 0, 0, 0, 0, false, false, 0, origin, id, propHits);
+    }
 
     // InRange's body runs on living ones only (health above 0): an effect's revive is left to the downed branch
     private bool _livingTargets;

@@ -161,12 +161,14 @@ internal static partial class Compiler
                 break;
             case AroundBlock a:
                 Positive(a.Radius, "radius");
+                if (!Enum.IsDefined(a.HitProps)) throw new BlockError(ctx.Block, $"{path}.hitProps", $"{(int)a.HitProps} is not a prop target mode: none, props or propsAndPlants");
                 Does(a.Effects);
                 break;
             case ConeBlock c:
                 Positive(c.Range, "range");
                 // NaN fails every comparison: written this way it is refused, not taken for a full circle
                 if (!(c.Angle > 0 && c.Angle <= 360)) throw new BlockError(ctx.Block, $"{path}.angle", $"{c.Angle} must be more than 0 and at most 360 degrees");
+                if (!Enum.IsDefined(c.HitProps)) throw new BlockError(ctx.Block, $"{path}.hitProps", $"{(int)c.HitProps} is not a prop target mode: none, props or propsAndPlants");
                 Does(c.Effects);
                 break;
             case BeamBlock b:
@@ -174,9 +176,11 @@ internal static partial class Compiler
                 Positive(b.Width, "width");
                 if (b.Seconds < 0) throw new BlockError(ctx.Block, $"{path}.seconds", $"{b.Seconds} is less than 0");
                 Positive(b.TickEvery, "tickEvery");
+                if (!Enum.IsDefined(b.HitProps)) throw new BlockError(ctx.Block, $"{path}.hitProps", $"{(int)b.HitProps} is not a prop target mode: none, props or propsAndPlants");
                 Does(b.Effects);
                 break;
             case ZoneBlock z:
+                if (!Enum.IsDefined(z.HitProps)) throw new BlockError(ctx.Block, $"{path}.hitProps", $"{(int)z.HitProps} is not a prop target mode: none, props or propsAndPlants");
                 if (z.GroundAim && !z.CanGroundAim)
                     throw new BlockError(ctx.Block, $"{path}.groundAim", "groundAim requires at: aim on a stationary zone (no moves or followsCaster)");
                 if (!Enum.IsDefined(z.Shape)) throw new BlockError(ctx.Block, $"{path}.shape", $"{z.Shape} is not a shape: circle, line or ring");

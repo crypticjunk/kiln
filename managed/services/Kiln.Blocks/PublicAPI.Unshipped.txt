@@ -354,3 +354,19 @@ Kiln.LiveHitShape.Joint.get -> string?
 Kiln.LiveHitShape.JointIndex.get -> int
 Kiln.LiveHitShape.Name.get -> string?
 Kiln.LiveHitShape.PartEntity.get -> Kiln.EntityId
+Kiln.AreaBlock.HitProps.get -> Kiln.PropTargets
+Kiln.AreaBlock.HitProps.init -> void
+Kiln.AroundBlock.HitProps.get -> Kiln.PropTargets
+Kiln.AroundBlock.HitProps.init -> void
+Kiln.BeamBlock.HitProps.get -> Kiln.PropTargets
+Kiln.BeamBlock.HitProps.init -> void
+Kiln.ConeBlock.HitProps.get -> Kiln.PropTargets
+Kiln.ConeBlock.HitProps.init -> void
+Kiln.PropTargetNames
+Kiln.PropTargets
+Kiln.PropTargets.None = 0 -> Kiln.PropTargets
+Kiln.PropTargets.Props = 1 -> Kiln.PropTargets
+Kiln.PropTargets.PropsAndPlants = 2 -> Kiln.PropTargets
+Kiln.ZoneBlock.HitProps.get -> Kiln.PropTargets
+Kiln.ZoneBlock.HitProps.init -> void
+static Kiln.PropTargetNames.DisplayName(this Kiln.PropTargets targets) -> string!
