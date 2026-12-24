@@ -1,4 +1,9 @@
 #nullable enable
+Kiln.KnowledgeNpc.WorkshopLabel.get -> string?
+Kiln.KnowledgeNpc.WorkshopLabelIn(string? language) -> string?
+Kiln.KnowledgeNpc.WorkshopLabelSource.get -> Kiln.DisplayNameSource
+Kiln.KnowledgeNpc.WorkshopLabelTag.get -> uint
+Kiln.KnowledgeNpc.WorkshopLabelTag.init -> void
 Kiln.KnowledgeScope.WithheldExperience.get -> System.Collections.Generic.IReadOnlyCollection<uint>!
 static Kiln.Quests.Actions.get -> System.Collections.Generic.IReadOnlyList<Kiln.NamedCodeInfo!>!
 static Kiln.Quests.FindAction(string! name) -> Kiln.NamedCodeInfo?

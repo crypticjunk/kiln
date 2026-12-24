@@ -13,13 +13,14 @@ namespace Kiln.Contract.Tests;
 public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
 {
     private const uint Blacksmith = 0x51a0c001, Alchemist = 0x51a0c002, Forge = 0xf0e1d2c3, Lab = 0xa1b2c3d4;
+    private const uint BlacksmithLabel = 0x70010001, AlchemistLabel = 0x70010002;
     private const uint Sword = 0x1001, Bars = 0x1002, Potion = 0x2001;
 
-    private static readonly (string Name, uint Id, uint Workshop)[] Roster =
+    private static readonly (string Name, uint Id, uint Workshop, uint Label)[] Roster =
     [
-        ("NPC_Workshop_Blacksmith01", Blacksmith, Forge),
-        ("NPC_Workshop_Alchemist01", Alchemist, Lab),
-        ("NPC_Fireplace_Ghost", 0x51a0c003, 0),   // no workshop: 0
+        ("NPC_Workshop_Blacksmith01", Blacksmith, Forge, BlacksmithLabel),
+        ("NPC_Workshop_Alchemist01", Alchemist, Lab, AlchemistLabel),
+        ("NPC_Fireplace_Ghost", 0x51a0c003, 0, 0),   // no workshop: 0
     ];
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -29,7 +30,7 @@ public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
     private static int Npc(uint i, KnowledgeNative.Npc* n, byte* name, nuint cap, nuint* len)
     {
         if (i >= Roster.Length || n == null || n->Size < (uint)sizeof(KnowledgeNative.Npc)) return KnowledgeNative.InvalidArgument;
-        var (debug, id, workshop) = Roster[i];
+        var (debug, id, workshop, _) = Roster[i];
         n->NpcId = id;
         n->Workshop = workshop;
         n->Unlocked = 0xff;
@@ -37,6 +38,16 @@ public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
         bytes.AsSpan().CopyTo(new Span<byte>(name, (int)cap - 1));
         name[bytes.Length] = 0;
         *len = (nuint)bytes.Length;
+        return KnowledgeNative.Ok;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int NpcWorkshopLabel(uint i, uint* outLabel)
+    {
+        if (outLabel == null) return KnowledgeNative.InvalidArgument;
+        *outLabel = 0;
+        if (i >= Roster.Length) return KnowledgeNative.NotFound;
+        *outLabel = Roster[i].Label;
         return KnowledgeNative.Ok;
     }
 
@@ -113,5 +124,31 @@ public sealed unsafe class NpcWorkshopLinkTests : FakeTableTest
         Assert.Equal("NPC_Workshop_Alchemist01", Knowledge.Npcs.Single(n => n.Workshop == potion.Workshop).DebugName);
         // an NPC without a workshop says 0 (to the recipe reads, 0 is hand crafting, not this NPC)
         Assert.Equal(0u, Knowledge.FindNpc("NPC_Fireplace_Ghost")!.Workshop);
+        // older native table without npc_workshop_label: WorkshopLabelTag is 0 and WorkshopLabel is null
+        Assert.Equal(0u, smith.WorkshopLabelTag);
+        Assert.Null(smith.WorkshopLabel);
+        Assert.Null(smith.WorkshopLabelIn("de-de"));
+    }
+
+    [Fact]
+    public void An_npcs_workshop_label_reads_from_the_appended_native_slot()
+    {
+        var full = Alloc<KnowledgeNative.NpcLabelTable>();
+        full->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Header = new ServiceHeader { Size = (uint)sizeof(KnowledgeNative.NpcLabelTable), Version = 1 };
+        full->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.CatalogCount = &CatalogCount;
+        full->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1.Npc = &Npc;
+        full->NpcWorkshopLabel = &NpcWorkshopLabel;
+        Swap(typeof(KnowledgeNative), "_looked", false);
+        Serve("kiln.knowledge", &full->V10GuardGet.V3317.V3214.V3214.V3213.V29.V1, typeof(KnowledgeNative), "_table");
+
+        var smith = Knowledge.FindNpc("NPC_Workshop_Blacksmith01")!;
+        Assert.Equal(BlacksmithLabel, smith.WorkshopLabelTag);
+        Assert.False(string.IsNullOrWhiteSpace(smith.WorkshopLabel));
+        Assert.False(string.IsNullOrWhiteSpace(smith.WorkshopLabelIn("de-de")));
+
+        var ghost = Knowledge.FindNpc("NPC_Fireplace_Ghost")!;
+        Assert.Equal(0u, ghost.WorkshopLabelTag);
+        Assert.Null(ghost.WorkshopLabel);
+        Assert.Null(ghost.WorkshopLabelIn("en-us"));
     }
 }
