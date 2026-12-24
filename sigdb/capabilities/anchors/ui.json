@@ -181,6 +181,7 @@
     "native/services/ui/character_preview.cpp:1360-1368": "const bool work = g_preview_work",
     "native/services/ui/character_preview.cpp:1401-1435": "uint32_t before = 0;",
     "native/services/ui/character_preview.cpp:1452-1482": "const auto fn_ready =",
+    "native/services/ui/character_preview.cpp:729-730": "if (!seh_ptr(made + s.instance_scene",
     "native/services/ui/character_preview.cpp:1593-1612": {"text": "auto teardown = gf::", "offset": 1},
     "native/services/ui/character_preview.cpp:1594": "auto teardown = gf::",
     "native/services/ui/character_preview.cpp:1600": "auto record_hook = gf",
