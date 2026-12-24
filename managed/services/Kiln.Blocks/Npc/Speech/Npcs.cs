@@ -436,12 +436,12 @@ public static class Npcs
 
     private static CreatureTalkProbe ProbeCreature(EntityId entity)
     {
-        var exists = World.Exists(entity);
+        if (!World.Exists(entity)) return default;
         var isPlayer = entity.IsPlayer || World.Has(entity, "Player") || World.Has(entity, "ClientPlayer") ||
                        World.Has(entity, "LocalPlayer") || World.Has(entity, "PlayerInput");
-        var hasTransform = exists && (World.Has(entity, "CurrentTransform") || World.Has(entity, "RenderTransform"));
-        if (!exists || isPlayer || !hasTransform)
-            return new CreatureTalkProbe(exists, isPlayer, hasTransform, false, false, false, false, false, false, false,
+        var hasTransform = World.Has(entity, "CurrentTransform") || World.Has(entity, "RenderTransform");
+        if (isPlayer || !hasTransform)
+            return new CreatureTalkProbe(true, isPlayer, hasTransform, false, false, false, false, false, false, false,
                 Faction.None, EnemyState.Invalid, false, false);
 
         var isLootOrCorpse = World.Has(entity, "DestroyOnLoot") || World.Has(entity, "InventoryEmptyState");
@@ -512,7 +512,7 @@ public static class Npcs
             catch (Exception) { }
         }
 
-        return new CreatureTalkProbe(exists, isPlayer, hasTransform, isDead, isLootOrCorpse, isFarmAnimal,
+        return new CreatureTalkProbe(true, isPlayer, hasTransform, isDead, isLootOrCorpse, isFarmAnimal,
             isTameableWild, isPet, isRidden, hasOtherOffer, faction, enemyState, hasTarget, combatDisabled);
     }
 

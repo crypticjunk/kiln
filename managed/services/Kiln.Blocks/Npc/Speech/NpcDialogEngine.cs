@@ -811,11 +811,11 @@ internal static partial class NpcSpeechEngine
     }
 
     /// <summary>Runs a pick's OnPick on the tick thread, as the mod that set the topic.</summary>
-    private static void RunPick(uint npc, uint id, EntityId player)
+    private static void RunPick(uint npc, uint id, EntityId player, bool talking = true)
     {
         var e = Book.EffectiveTopics(npc, SpeechLayer.Local).FirstOrDefault(t => t.Wire == id);
         if (e is null) return;
-        if (!ValidateAndAdvanceCreaturePickOnTick(npc, player, e.Topic)) return;
+        if (talking && !ValidateAndAdvanceCreaturePickOnTick(npc, player, e.Topic)) return;
         if (e.Topic.OnPick is not { } onPick) return;
         var outer = ModAttribution.Capture();
         try
@@ -842,7 +842,7 @@ internal static partial class NpcSpeechEngine
     {
         var e = Book.EffectiveTopics(npc.Value, SpeechLayer.Local).FirstOrDefault(t => t.Topic.Id == topicId);
         if (e is null) return false;
-        RunPick(npc.Value, e.Wire, player);
+        RunPick(npc.Value, e.Wire, player, talking: false);  // the kit opens no talk window with a creature first
         return true;
     }
 

@@ -42,6 +42,7 @@ internal static partial class NpcSpeechEngine
     private const double CreatureTalkMaxAcceptDistanceMeters = 7.5;
     private const long CreatureTalkOfferBackoffMs = 2_000;
     private const int CreatureTalkSpeakerMaxBytes = 128;
+    private const long UnknownLookMs = 1_000;
 
     // Entities currently carrying a Kiln-owned creature Talk offer on the host.
     private static readonly HashSet<uint> CreatureTalkOffers = new();
@@ -53,6 +54,7 @@ internal static partial class NpcSpeechEngine
     // Entities touched off the tick thread on a live world before classification: 33.x peers wait until Tick classifies.
     private static readonly HashSet<uint> PendingClassify = new();
     private static readonly Dictionary<uint, SayMsg> PendingSay = new();
+    private static long _unknownLookAt;
     // Active host-side creature talk sessions per player (player entity id -> creature entity id, opened timestamp).
     private static readonly Dictionary<uint, (uint Creature, long OpenedAt)> ActiveCreatureTalks = new();
     // Per-(entity, kind, player) open counts for creature MenuLine/Farewell SpeechPick selection on the host.
@@ -104,22 +106,27 @@ internal static partial class NpcSpeechEngine
         RecordClassification(entity.Value, caps);
     }
 
+    // None tells nothing about who it is: not in the world (yet, or its area is unloaded), no body yet, a player, or dead.
+    // What is known stays; an entity nobody has seen gets its lines and topics as every NPC does, and TickCreatureTalk looks
+    // again. A creature that turns out to be a friendly NPC gets them then.
     private static void RecordClassification(uint entity, EntitySpeechCapabilities caps)
     {
+        var wasCreature = false;
         lock (Gate)
         {
             PendingClassify.Remove(entity);
             if (caps.HasFlag(EntitySpeechCapabilities.NativeNpcBubble))
             {
                 KnownNativeNpcs.Add(entity);
-                KnownCreatures.Remove(entity);
+                wasCreature = KnownCreatures.Remove(entity);
             }
-            else
+            else if (caps != EntitySpeechCapabilities.None)
             {
                 KnownCreatures.Add(entity);
                 KnownNativeNpcs.Remove(entity);
             }
         }
+        if (wasCreature) ChangedAll(entity);
     }
 
     private static void FlushPendingClassifications()
@@ -133,19 +140,19 @@ internal static partial class NpcSpeechEngine
         foreach (var id in pending)
         {
             ClassifyEntityIfOnTickThread(new EntityId(id));
-            bool isNative;
+            bool isCreature;
             SayMsg? deferredSay = null;
             lock (Gate)
             {
-                isNative = KnownNativeNpcs.Contains(id);
+                isCreature = KnownCreatures.Contains(id);
                 if (PendingSay.TryGetValue(id, out var s))
                 {
                     deferredSay = s;
                     PendingSay.Remove(id);
                 }
             }
-            if (!isNative) continue;
-            // Entity turned out to be a real friendly NPC: deliver any deferred Say and sync lines/topics to older peers.
+            if (isCreature) continue;
+            // A real friendly NPC, or nobody Kiln knows yet: deliver any deferred Say and sync lines/topics to older peers.
             if (deferredSay is not null)
             {
                 foreach (var peer in DialogPeers())
@@ -237,6 +244,7 @@ internal static partial class NpcSpeechEngine
         var now = Clock();
         var hasViewer = HasCreatureTalkViewer();
         HashSet<uint>? wanted = null;
+        var lookAtUnknown = now >= _unknownLookAt;  // whoever isn't in the world is looked for once a second, not every tick
 
         if (hasBookEntries)
         {
@@ -249,10 +257,13 @@ internal static partial class NpcSpeechEngine
                     var hasMenuLine = Book.Effective(id, NpcLineKind.MenuLine, now).Mode == SpeechMode.Replace;
                     if (!hasTopics && !hasMenuLine)
                     {
-                        // Still classify unknown entries once so Say/Farewell broadcasts know creature vs native NPC.
+                        // Classify unknown entries too, so Say/Farewell broadcasts know creature vs native NPC.
+                        if (!lookAtUnknown) continue;
                         bool classified;
                         lock (Gate) classified = KnownNativeNpcs.Contains(id) || KnownCreatures.Contains(id);
-                        if (!classified) ClassifyEntityIfOnTickThread(new EntityId(id));
+                        if (classified) continue;
+                        ClassifyEntityIfOnTickThread(new EntityId(id));
+                        _unknownLookAt = now + UnknownLookMs;
                         continue;
                     }
 
@@ -759,6 +770,7 @@ internal static partial class NpcSpeechEngine
             PendingSay.Clear();
             ActiveCreatureTalks.Clear();
             CreatureLineOpens.Clear();
+            _unknownLookAt = 0;
         }
         foreach (var id in offers) RemoveCreatureOffer(new EntityId(id));
         CreatureTalkWindow.CloseAll();
