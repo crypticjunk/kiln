@@ -2844,6 +2844,8 @@ mod tests {
     /// The steps of a restore or a save switch after which a test cuts the power: what is on disk stays as it is.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Step {
+        /// Every incoming file of a save switch is staged, no live file was touched.
+        Staged,
         /// The live file of entry `i` was made safe and its replacement is not yet under its name.
         Preserved(usize),
         /// The incoming file of entry `i` is under its name.

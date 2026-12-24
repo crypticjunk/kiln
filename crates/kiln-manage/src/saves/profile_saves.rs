@@ -646,12 +646,15 @@ struct RemovedLiveFile {
 /// has 0 entries). Stages and hashes all incoming files BEFORE renaming/moving any live file; rolls back on I/O error.
 /// An incoming file replaces the live one of its name in one rename, so that name holds a file at every moment.
 /// `rollback_failed` is set when not everything could be put back: the caller keeps the journal then.
+/// `before_first_change` runs once everything is staged, right before the first live file is touched: an error from it
+/// changes nothing.
 fn apply_set_to_live(
     install: &GameInstall,
     saves: &[SaveDir],
     to_stash_dir: Option<&Path>,
     to_manifest: Option<&SaveSetManifest>,
     rollback_failed: &mut bool,
+    before_first_change: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let mut plan: Vec<(PathBuf, PathBuf, String, u64)> = Vec::new();
     let mut target_keys = BTreeSet::new();
@@ -746,6 +749,10 @@ fn apply_set_to_live(
                 ));
             }
         }
+
+        #[cfg(test)]
+        super::tests::power(super::tests::Step::Staged)?;
+        before_first_change()?;
 
         // 2. Move aside outgoing-only live files.
         for (i, target) in to_remove.iter().enumerate() {
@@ -964,7 +971,7 @@ pub(super) fn recover_pending_locked(
         Some(backup_into(&store, &all_dirs, BackupReason::ProfileSwap, Some(note), None, None)?.id)
     };
 
-    apply_set_to_live(install, saves, chosen_dir.as_deref(), chosen_manifest.as_ref(), &mut false)?;
+    apply_set_to_live(install, saves, chosen_dir.as_deref(), chosen_manifest.as_ref(), &mut false, &|| Ok(()))?;
     cleanup_swap_temps(install, saves, false);
     if let Some(id) = &played {
         let _ = prune_in(&store, Some(id));
@@ -1128,6 +1135,8 @@ fn execute_swap_locked(
         ));
     }
     check_no_conflicting_install(dirs, install, saves, *to != SaveOwner::Shared)?;
+    // what a switch cut short before its journal left: copies of a set, the live files were not touched yet
+    cleanup_swap_temps(install, saves, true);
 
     let from_stash = stash_dir(dirs, &install.id, from);
     let to_stash = stash_dir(dirs, &install.id, to);
@@ -1159,7 +1168,9 @@ fn execute_swap_locked(
         ));
     }
 
-    // Phase 3: Write durable swap journal (from & to stashes + backup are all complete and verified on disk).
+    // Phase 3: The durable swap journal (from & to stashes + backup are all complete and verified on disk), written once
+    // the incoming files are staged and right before the first live file changes. A cut during the staging, which takes
+    // as long as the worlds are big, leaves nothing to recover: whoever plays on then keeps what they play.
     let mut journal = SwapJournal {
         format: 1,
         game_id: install.id.clone(),
@@ -1171,7 +1182,15 @@ fn execute_swap_locked(
         phase: SwapPhase::Swapping,
         started: rfc3339(SystemTime::now()),
     };
-    write_journal(dirs, &journal)?;
+    let first_change = || {
+        if running()? {
+            return Err(Error::new(
+                ErrorCode::GameRunning,
+                "Enshrouded started during profile save preparation; active saves were not changed.",
+            ));
+        }
+        write_journal(dirs, &journal)
+    };
 
     // Phase 4: Atomically apply incoming save set to live save folders.
     let mut rollback_failed = false;
@@ -1181,6 +1200,7 @@ fn execute_swap_locked(
         to_manifest.as_ref().map(|_| to_stash.as_path()),
         to_manifest.as_ref(),
         &mut rollback_failed,
+        &first_change,
     );
     if let Err(e) = apply_res {
         #[cfg(test)]
@@ -2313,6 +2333,37 @@ mod tests {
             .expect("the hours played are in a backup");
         assert!(said.contains(&kept.id), "{said}");
         assert!(found_in(&env.dirs.root, b"SV2C-hours-of-play"), "the hours played are on disk");
+    }
+
+    #[test]
+    fn a_power_cut_before_the_first_live_change_leaves_nothing_to_undo() {
+        let (env, own) = two_worlds("staged-cut");
+        cut_after(Step::Staged);
+        assert!(is_power_cut(&switch(&env, &own).unwrap_err()));
+        // the player starts the game without Kiln and plays on in their own world: it was never switched
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        assert_eq!(recover(&env).unwrap(), None);
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
+        // the next switch clears the half-made copies and takes the hours played along
+        switch(&env, &own).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+        let left: Vec<_> = std::fs::read_dir(&env.remote).unwrap().flatten().map(|e| e.file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".kiln-tmp")).collect();
+        assert!(left.is_empty(), "{left:?}");
+        switch(&env, &SaveOwner::Shared).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
+    }
+
+    #[test]
+    fn a_game_started_while_the_switch_was_staged_keeps_its_files() {
+        let (env, own) = two_worlds("started-meanwhile");
+        // asked at the start, after the set was stashed, and right before the first live file changes
+        let asked = Cell::new(0);
+        let running = || { asked.set(asked.get() + 1); Ok(asked.get() > 2) };
+        let refused = sync_for_owner_in(&env.dirs, &env.install, &env.saves, &own, &running).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::GameRunning, "{refused:?}");
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert!(!journal_path(&env.dirs, &env.install.id).is_file());
     }
 
     #[test]
