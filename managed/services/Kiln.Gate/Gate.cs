@@ -137,7 +137,8 @@ public static unsafe class Gate
             reference = field.RefOf(key);  // native admission must see this member even when resolution fails
         }
         var json = value is string s ? s : null;
-        var v = json == null ? GateValues.To(value) : default;
+        var unsignedInt32 = op == GateOp.Set && GateFieldSchema.IsUnsignedInt32(field.Registry, field.Name);
+        var v = json == null ? GateValues.To(value, unsignedInt32) : default;
         var args = new GateWriteArgs(GateNative.Once, handle, (uint)op, reference, binary, v, json, (uint)removal, 0, txn, source ?? field.ToString());
         return Queue(args);
     }
@@ -186,10 +187,28 @@ public static unsafe class Gate
         if (!Bind(field, key, out var handle, out var binary, out var why)) return new GateHold(0, 0, why);
         if (field.Info is { } info && (info.Flags & GateNative.FLayered) != 0)
             return new GateHold(0, 0, $"gate:use_a_layer: {field} is a definitions field; a registry edit already is a layer that stays");
+        GateNative.Value lo, hi;
         if (typeof(T) == typeof(string))
-            return new GateHold(0, 0, $"gate:range: {field}: a hold takes a number or true/false (a field read as JSON is written, not held)");
-        var lo = GateValues.To(value);
-        var hi = kind == GateHoldKind.Range ? GateValues.To(max!) : kind == GateHoldKind.Max ? lo : lo;
+        {
+            // an enum field is held by one of its schema's names; any other text is written, not held
+            if (GateFieldSchema.EnumValues(field.Registry, field.Name) is not { } names)
+                return new GateHold(0, 0, $"gate:range: {field}: a hold takes a number or true/false (a field read as JSON is written, not held)");
+            if (!GateValues.TryParseEnum(names, field.ToString(), value as string, out var low, out var badValue))
+                return new GateHold(0, 0, badValue);
+            lo = hi = GateValues.To(low);
+            if (kind == GateHoldKind.Range)
+            {
+                if (!GateValues.TryParseEnum(names, field.ToString(), max as string, out var high, out var badMax))
+                    return new GateHold(0, 0, badMax);
+                hi = GateValues.To(high);
+            }
+        }
+        else
+        {
+            var unsignedInt32 = GateFieldSchema.IsUnsignedInt32(field.Registry, field.Name);
+            lo = GateValues.To(value, unsignedInt32);
+            hi = kind == GateHoldKind.Range ? GateValues.To(max!, unsignedInt32) : lo;
+        }
         if (kind == GateHoldKind.Max) lo = default;
         var b = Backend!;
         GateNotices.Watch(Owner);
