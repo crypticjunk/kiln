@@ -138,6 +138,7 @@ public sealed partial class PlayerStorageStoreTests
     {
         Assert.Equal<double>([0, 3, 6, 9, 12], Hellos(serverOwned: true));
         Assert.Equal<double>([0], Hellos(serverOwned: true, imports: false));
+        Assert.Equal<double>([5, 8, 11, 14], Hellos(serverOwned: true, readyFrom: 5));  // a channel that opens late
         Assert.Equal<double>([20], Hellos(serverOwned: true, readyFrom: 20));
     }
 

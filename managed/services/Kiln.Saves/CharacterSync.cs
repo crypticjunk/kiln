@@ -314,9 +314,9 @@ internal static class CharacterSync
     }
 
     /// <summary>Says hello to a ready Kiln peer: without it the client offers nothing. While the offer window is open (a
-    /// character this server owns: for the same fifteen seconds after the join, its profile's kept mod data is asked for
-    /// at this one join only), a hello that did not go out is tried again at the next check, and one that asks for the
-    /// offer is sent again every <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and
+    /// character this server owns: for the fifteen seconds of its <see cref="Session.HelloWindow"/>, its profile's kept mod
+    /// data is asked for at this one join only), a hello that did not go out is tried again at the next check, and one that
+    /// asks for the offer is sent again every <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and
     /// still drop it. After the window a hello that asks for the offer goes on every <see cref="HelloLate"/>, at most
     /// <see cref="HelloLateTries"/> times: the offer comes too late to restore from, but it turns the updates on
     /// (<see cref="Decide"/>). Not for a character this server owns: it has no updates to send back.</summary>
