@@ -92,6 +92,24 @@ static void test_standing() {
     check(standing(json{{"plugin", "my-host"}}, "my-host", 77) == Standing::Host, "the host's own, unstamped");
     check(standing(json{{"plugin", "my-host"}, {"pid", 78}}, "my-host", 77) == Standing::None, "the host's, earlier start");
     check(standing(json{{"plugin", 3}, {"pid", "x"}, {"hostedBy", 4}}, "my-host", 77) == Standing::Host, "wrong types");
+    // Wine hands out the same pid from start to start: a file older than this process is the start before's.
+    const uint64_t began = 1'000'000;
+    const auto at = [](json doc, int64_t ms) {
+        doc["updatedUnixMs"] = ms;
+        return doc;
+    };
+    const json own = {{"plugin", "my-host"}, {"pid", 77}};
+    check(standing(at(aside, 940'000), "my-host", 77, began) == Standing::None, "same pid, stood aside a start before");
+    check(standing(at(plugin, 940'000), "my-host", 77, began) == Standing::None, "same pid, handled a start before");
+    check(standing(at(own, 940'000), "my-host", 77, began) == Standing::None, "same pid, the host's a start before");
+    check(standing(at(json{{"plugin", "my-host"}}, 940'000), "my-host", 77, began) == Standing::None,
+          "the host's, unstamped, a start before");
+    check(standing(at(aside, 1'000'500), "my-host", 77, began) == Standing::StoodAside, "stood aside in this start");
+    check(standing(at(plugin, 1'000'500), "my-host", 77, began) == Standing::Handled, "handled in this start");
+    check(standing(at(own, 1'000'000), "my-host", 77, began) == Standing::Host, "the host's, of this start");
+    check(standing(at(own, 999'100), "my-host", 77, began) == Standing::Host, "a time cut to whole seconds");
+    check(standing(own, "my-host", 77, began) == Standing::Host, "without a time the pid decides");
+    check(standing(at(aside, 940'000), "my-host", 77, 0) == Standing::StoodAside, "start time unknown: the pid decides");
 }
 
 int main() {
