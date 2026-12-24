@@ -749,10 +749,10 @@ std::string stamp_now() {
 void apply_staged_restore() {
     namespace restore = ksaves::restore;
     const auto req = g_backups / "restore.json";
+    const auto refused = g_backups / ("restore.refused-" + stamp_now() + ".json");
     std::error_code ec;
     if (g_client) {
         if (!std::filesystem::exists(req, ec)) return;
-        const auto refused = g_backups / ("restore.refused-" + stamp_now() + ".json");
         std::filesystem::rename(req, refused, ec);
         logf(KILN_LOG_WARN, "saves: refused dedicated restore on client (%s)", ec ? "request retained" : "request archived");
         return;
@@ -778,11 +778,11 @@ void apply_staged_restore() {
     } else {
         if (!std::filesystem::exists(req, ec)) return;
         const auto kiln_parent = g_backups.parent_path();
-        const auto server_root = kiln_parent.filename() == "kiln" ? kiln_parent.parent_path() : kiln_parent;
-        const auto server_marker = server_root / ".kiln-restore.json";
+        const auto server_marker = (kiln_parent.filename() == "kiln" ? kiln_parent.parent_path() : kiln_parent) / ".kiln-restore.json";
         if (std::filesystem::exists(server_marker, ec)) {
-            result["error"] = "interrupted launcher/kilnctl restore (.kiln-restore.json) is pending; staged restore refused";
-            logf(KILN_LOG_ERROR, "saves: refusing staged restore while .kiln-restore.json is pending");
+            std::filesystem::rename(req, refused, ec);  // kept as a request, it would replace days of play at a later start
+            result["error"] = "nothing was restored: a restore by the launcher or kilnctl was cut short (" + u8s(server_marker) + "). Start the server once with the launcher or kilnctl, which puts that right, then ask for this restore again";
+            logf(KILN_LOG_ERROR, "saves: %s", result["error"].get<std::string>().c_str());
         } else {
             try {
                 transaction.apply(result, stamp_now());
