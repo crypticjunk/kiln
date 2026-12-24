@@ -808,7 +808,7 @@ fn blocks_recipe_station_allows_npc_block_with_own_workshop() {
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
-        .map(|d| format!("{}: {} ({})", d.code, d.message, d.path))
+        .map(|d| format!("{}: {} ({})", d.code, d.message, d.file))
         .collect();
     assert!(errs.is_empty(), "expected no lint errors for NPC ownWorkshop recipe station, got: {errs:?}");
 }
