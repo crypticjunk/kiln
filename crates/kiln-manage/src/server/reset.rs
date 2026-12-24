@@ -70,6 +70,7 @@ pub fn reset_world(instance: &ServerInstance, progress: &mut dyn Progress) -> Re
     check_links(&server, &dirs)?;
     std::fs::create_dir_all(&backups).map_err(crate::util::io_at(&backups, "creating"))?;
     let _lock = crate::saves::server_lock(&backups, super::backup::mods_off_id(instance))?;
+    let _world = crate::saves::server_world_write_lock(&backups, super::backup::mods_off_id(instance))?;
     let _core = crate::saves::new_build_lock(&server)?;
     running(instance)?;
     super::backup::check_no_native_restore_active(&server)?;
