@@ -384,7 +384,7 @@ export default function Mods() {
             <Row id="sel-off" title={t("deck.mods.switchOff")} sub={selOff.left.length ? t("deck.mods.ofSkipped", { n: selOff.change.filter((c) => !c.companion).length, total: picked.length, skipped: selOff.left.length, why: selOff.left[0].why }) : t("deck.mods.of", { n: selOff.change.filter((c) => !c.companion).length, total: picked.length })} a={t("deck.mods.switchOff")}
               disabled={!loaded || !selOff.change.length} onClick={() => switchPicked(false)} />
             <Row id="sel-remove" title={t("deck.mods.removeEllipsis")} sub={running ? t("deck.shared.closeGameFirst") : picked.length > toRemove.length ? t("deck.mods.ofSkipped", { n: toRemove.length, total: picked.length, skipped: picked.length - toRemove.length, why: notRemovableText() }) : t("deck.mods.of", { n: toRemove.length, total: picked.length })} a={t("common.remove")}
-              disabled={running || !toRemove.length} onClick={() => { setSelMenu(false); setRemovingMany(expandPairedRemovals(toRemove)); }} />
+              disabled={running || !loaded || !toRemove.length} onClick={() => { setSelMenu(false); setRemovingMany(expandPairedRemovals(toRemove)); }} />
             <Row id="sel-clear" title={t("deck.mods.clear")} sub={t("deck.mods.unselectAll", { count: picked.length })} a={t("deck.mods.clear")} onClick={() => { setSelection(gid, owner, NONE); setSelMenu(false); }} />
           </div>
         </Dialog>
