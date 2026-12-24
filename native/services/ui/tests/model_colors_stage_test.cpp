@@ -9,12 +9,14 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 uint64_t g_ms = 1000;  // the clock the service reads
@@ -75,7 +77,7 @@ uint32_t tint_shown(uint32_t handle) {
 
 // ---- kiln.world ----
 constexpr const char* kPrograms[] = {"dynamic_render_model", "move_model", "pose_model_2"};
-constexpr int32_t kDynamic = 0, kMove = 1, kPose = 2;
+constexpr int32_t kDynamic = 0, kMove = 1, kPose = 2, kAll = 3;
 struct Wrap {
     KilnHandle handle;
     int32_t program, when, priority;
@@ -87,6 +89,9 @@ std::vector<Wrap>& g_wraps = *new std::vector<Wrap>;
 KilnHandle g_next_wrap = 1;
 int32_t g_refused = -1;  // the program whose wrap is refused
 bool g_on_thread = true, g_upload_reaches = true, g_tap_ready = true;
+bool g_reads_off = false;   // kiln.world reads no entities on this build
+bool g_slow_rows = false;   // a slice is walked slowly
+uint32_t g_rows = 0;        // rows the last walk came to
 uint64_t g_step_no = 0;
 KilnTickFn g_pre = nullptr;
 std::vector<std::string>& g_lines = *new std::vector<std::string>;
@@ -106,12 +111,14 @@ const std::vector<const char*>& declared(int32_t program, int32_t list) {
     return none;
 }
 
+void KILN_CALL swapper(KilnGameSlice* slice, void*);
 KilnWorldApi g_world{};
 void fake_world() {
     g_world.header = {sizeof g_world, KILN_WORLD_VERSION};
     g_world.game_world_session = [](uint32_t) { return uint64_t{5}; };
     g_world.entity_open = [](KilnOwner, uint64_t, uint32_t kind, uint64_t, KilnEntity e, KilnObjectRef* ref) -> KilnResult {
         assert(kind == KILN_WORLD_CLIENT);
+        if (g_reads_off) return KILN_ERR_UNAVAILABLE;
         const auto it = g_entities.find(e);
         if (it == g_entities.end() || !it->second.here) return KILN_ERR_NOT_FOUND;
         ref->entity = e;
@@ -130,7 +137,7 @@ void fake_world() {
     g_world.game_program_wrap = [](KilnOwner, uint32_t kind, int32_t program, int32_t when, int32_t priority,
                                    KilnWrapStageFn fn, void* user, KilnHandle* out) -> KilnResult {
         assert(kind == KILN_WORLD_CLIENT && program >= 0 && program < 3 && fn);
-        if (program == g_refused) return KILN_ERR_NOT_FOUND;
+        if (program == g_refused || (g_refused == kAll && fn != &swapper)) return KILN_ERR_NOT_FOUND;
         g_wraps.push_back({g_next_wrap, program, when, priority, fn, user, 0});
         *out = g_next_wrap++;
         return KILN_OK;
@@ -148,8 +155,11 @@ void fake_world() {
     };
     g_world.game_slice_iterate = [](KilnGameSlice* s, KilnSliceEntityFn each, void* user) -> KilnResult {
         const auto& slice = *static_cast<Slice*>(s->internal);
+        g_rows = 0;
         for (uint32_t row = 0; row < s->count; ++row) {
             uint64_t iter = row;
+            ++g_rows;
+            if (g_slow_rows) std::this_thread::sleep_for(std::chrono::microseconds(10));
             if (each(&iter, row, slice.ids[row][0], user)) break;
         }
         return KILN_OK;
@@ -443,7 +453,7 @@ int main(int argc, char** argv) {
     } else if (what == "prop") {
         creature.moves = creature.posed = false;  // no program here ever meets it
         red(kCreature);
-        one_line("no program that draws models has run over it");
+        one_line("in no program that draws models");
     } else if (what == "nobody") {
         creature.handle = 0;
         red(kCreature);
@@ -469,6 +479,60 @@ int main(int argc, char** argv) {
         step(3);
         assert(tint_shown(handle_of(kOther)) == kRedTint);  // the drawing program's stage still works
         one_line("move_model");
+    } else if (what == "drawing_refused") {  // the other two programs still reach a creature that moves
+        g_refused = kDynamic;
+        red(kCreature);
+        step(8);
+        assert(tint_shown(handle_of(kCreature)) == kRedTint);
+        assert(kui::mcolor::clear(kMod, kCreature, 0) == KILN_OK);  // and it still follows after the last try
+        step(2);
+        assert(tint_shown(handle_of(kCreature)) == kWhiteTint);
+    } else if (what == "none_in") {  // no program takes a stage: off, and it says so
+        g_refused = kAll;
+        red(kCreature);
+        step(8);
+        KilnRenderModelColorsStatus st{};
+        st.size = sizeof st;
+        assert(kui::mcolor::status(&st) == KILN_OK && !st.available && st.detail[0]);
+    } else if (what == "corpse") {  // coloured, then its body goes (dissolved, hidden): the colour did show
+        red(kCreature);
+        step(100);
+        assert(tint_shown(handle_of(kCreature)) == kRedTint);
+        destroy(creature.handle);
+        creature.handle = 0;
+        step(800);
+        assert(waiting_lines().empty());
+        creature.handle = create();  // and it is coloured again with its next one
+        step(2);
+        assert(tint_shown(handle_of(kCreature)) == kRedTint);
+    } else if (what == "gone_body") {  // the line says how it is now, not how it was
+        g_upload_reaches = false;
+        red(kCreature);
+        step(150);
+        creature.handle = 0;
+        step(300);
+        assert(waiting_lines().size() == 1 && has(waiting_lines()[0], "names no body"));
+    } else if (what == "unreadable") {  // whether it is here can't be asked: only what a program met is
+        g_reads_off = true;
+        creature.here = false;
+        red(kCreature);
+        step(800);
+        assert(waiting_lines().empty());
+        creature.here = true;
+        g_upload_reaches = false;
+        one_line("hasn't packed");
+    } else if (what == "crowd") {  // a slice too long to walk is left in time, and the line says so
+        for (KilnEntity e = 1000; e < 1500; ++e) g_entities[e].posed = false;
+        const KilnEntity last = 2000;
+        g_entities[last] = {};
+        g_entities[last].posed = false;
+        g_entities[last].handle = create();
+        g_slow_rows = true;
+        red(last);
+        step(3);
+        assert(g_rows <= 65);
+        step(400);
+        assert(waiting_lines().size() == 1 && has(waiting_lines()[0], "out of time"));
     } else if (what == "absent") {
         creature.here = false;
         red(kCreature);

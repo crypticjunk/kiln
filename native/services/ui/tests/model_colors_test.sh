@@ -18,7 +18,8 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=address,undefined -fno-s
     -I"$here/stubs" -I"$here/.." -I"$here/../../../core/abi" "$here/model_colors_stage_test.cpp" -o "$out/model_colors_stage_test"
 # a failing scenario doesn't hide the others
 failed=()
-for scenario in once still unposed dynamic swap swap_still swap_unposed swap_late together prop nobody unpacked blind no_tap refused absent; do
+for scenario in once still unposed dynamic swap swap_still swap_unposed swap_late together prop nobody unpacked blind no_tap refused absent \
+    drawing_refused none_in corpse gone_body unreadable crowd; do
     "$out/model_colors_stage_test" "$scenario" 2>"$out/$scenario.log" || { failed+=("$scenario"); tail -n 4 "$out/$scenario.log"; }
 done
 if ((${#failed[@]})); then echo "model colour stage: FAILED: ${failed[*]}"; exit 1; fi

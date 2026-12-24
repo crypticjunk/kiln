@@ -76,12 +76,13 @@ struct Stage {
     KilnHandle wrap = 0;
     const char* problem = nullptr;  // why it will never be in
     uint32_t tries = 0;
-    uint64_t no_scene = 0;  // slices that had no RenderScene or renderer
+    // slices that had no RenderScene or renderer, that ran out of time, that kiln.world didn't go through
+    uint64_t no_scene = 0, late = 0, not_through = 0;
 };
 Stage g_stages[3] = {{"dynamic_render_model", KILN_WRAP_AFTER, 0, KILN_GAME_LIST_WRITE},
                      {"move_model", KILN_WRAP_AFTER, 1, KILN_GAME_LIST_READ},
                      {"pose_model_2", KILN_WRAP_BEFORE, -1, KILN_GAME_LIST_READ}};
-std::atomic<bool> g_staged{false};  // the drawing program's is in: without it the service is off
+std::atomic<bool> g_staged{false};  // one of them is in: without any the service is off
 
 Table g_table;
 std::atomic<uintptr_t> g_renderer{0};  // the renderer g_table's indices are for
@@ -97,8 +98,8 @@ uint64_t g_stage_session = 0;
 enum : uint8_t { kMet = 1, kHasComponent = 2, kHasBody = 4 };
 struct Waiting {
     uint64_t since = 0;  // here and not shown since; 0: not waiting
-    uint8_t found = 0;
-    bool told = false;
+    uint8_t found = 0;   // since the last look
+    bool shown = false, told = false;
 };
 std::unordered_map<KilnEntity, Waiting> g_waiting;
 uint64_t g_looked = 0;
@@ -199,11 +200,15 @@ struct Pass {
 
 void mark(uintptr_t renderer, uint32_t handle) { g_marks.emplace_back(renderer, handle); }
 
-uint32_t KILN_CALL stage_one(uint64_t* iter, uint32_t, KilnEntity e, void* user) {
+uint32_t KILN_CALL stage_one(uint64_t* iter, uint32_t row, KilnEntity e, void* user) {
     auto& c = *static_cast<Pass*>(user);
     const auto want = g_now.find(e);
+    if (want == g_now.end() && row % 64) return 0;  // the walk itself takes time too
+    if (std::chrono::steady_clock::now() - c.began > kSliceTime) {  // its next program, or the next step
+        ++c.stage->late;
+        return 1;
+    }
     if (want == g_now.end()) return 0;
-    if (std::chrono::steady_clock::now() - c.began > kSliceTime) return 1;  // its next program, or the next step
     uint32_t size = 0;
     uint8_t writable = 0;
     if (!c.renderer) {
@@ -304,7 +309,7 @@ void KILN_CALL on_stage(KilnGameSlice* slice, void* user) {
     }
     if (mine) {
         Pass c{slice, static_cast<Stage*>(user), w, mine};
-        w->game_slice_iterate(slice, &stage_one, &c);
+        if (w->game_slice_iterate(slice, &stage_one, &c) != KILN_OK) ++c.stage->not_through;
     }
     send_marks();
 }
@@ -339,8 +344,8 @@ int32_t slot_of(int32_t program, int32_t list, const char* name) {
     return -1;
 }
 
-// Each program's stage, once the client world's program table has it. True once dynamic_render_model's is in; the other
-// two come as their programs do, and one that can't keeps its reason.
+// Each program's stage, once the client world's program table has it. True while one is in: each reaches what the
+// others don't, and one that can't keeps its reason.
 bool ensure_stages() {
     const KilnWorldApi* w = world();
     for (Stage& s : g_stages) {
@@ -355,19 +360,21 @@ bool ensure_stages() {
             const KilnResult rc =
                 w->game_program_wrap(g_owner, KILN_WORLD_CLIENT, p, s.when, s.priority, &on_stage, &s, &s.wrap);
             if (rc == KILN_ERR_UNAVAILABLE) {
-                s.problem = "kiln.world cannot wrap client programs here (systems.wraps.client off)";
-            } else if (rc != KILN_OK) {
+                fail("kiln.world cannot wrap client programs here (systems.wraps.client off)");
+                return false;
+            }
+            if (rc != KILN_OK) {
                 s.wrap = 0;
                 if (++s.tries >= 5) s.problem = "kiln.world refused the wrap";
             }
         }
         if (s.problem) logf(KILN_LOG_WARN, "render: model colours: nothing on %s: %s", s.program, s.problem);
     }
-    if (g_stages[0].problem) {
+    if (std::ranges::all_of(g_stages, [](const Stage& s) { return s.problem != nullptr; })) {
         fail(std::string(g_stages[0].program) + ": " + g_stages[0].problem);
         return false;
     }
-    if (!g_stages[0].wrap) return false;
+    if (std::ranges::none_of(g_stages, [](const Stage& s) { return s.wrap != 0; })) return false;
     g_staged.store(true, std::memory_order_release);
     return true;
 }
@@ -381,12 +388,8 @@ void check_wraps() {
         info.size = sizeof info;
         if (w->game_wrap_info(s.wrap, &info) != KILN_OK) continue;
         if (info.state != KILN_WRAP_REFUSED && info.state != KILN_WRAP_REMOVED && info.disabled == KILN_WRAP_OK) continue;
-        const std::string why = info.detail[0] ? info.detail : "refused or disabled";
-        if (&s == &g_stages[0]) {
-            fail(std::string("the stage on dynamic_render_model stopped: ") + why);
-            return;
-        }
-        logf(KILN_LOG_WARN, "render: model colours: the stage on %s stopped: %s", s.program, why.c_str());
+        logf(KILN_LOG_WARN, "render: model colours: the stage on %s stopped: %s", s.program,
+             info.detail[0] ? info.detail : "refused or disabled");
         w->game_program_unwrap(s.wrap);
         s.wrap = 0;
         s.problem = "it was stopped (refused or disabled)";
@@ -401,7 +404,13 @@ std::string state_of(const Stage& s) {
     info.size = sizeof info;
     if (world()->game_wrap_info(s.wrap, &info) != KILN_OK) return "in";
     std::string out = info.calls ? "ran " + std::to_string(info.calls) + " times" : std::string("hasn't run");
-    if (s.no_scene) out += ", without a renderer " + std::to_string(s.no_scene) + " times";
+    const auto add = [&](const char* words, uint64_t n) {
+        if (n) out += std::string(", ") + words + " " + std::to_string(n);
+    };
+    add("without a renderer", s.no_scene);
+    add("out of time", s.late);
+    add("couldn't go through its entities", s.not_through);
+    if (info.detail[0]) out += std::string(" (") + info.detail + ")";
     return out;
 }
 
@@ -410,17 +419,18 @@ std::string what_stops(const Waiting& x) {
     if (!(x.found & kMet)) {
         if (g_off_thread.load(std::memory_order_relaxed))
             return "the game ran the programs that draw it off the world's thread, where Kiln changes nothing";
-        std::string out = "no program that draws models has run over it (a plain prop or a voxel build has none)";
+        std::string out = "Kiln has met it in no program that draws models (a plain prop or a voxel build is in none)";
         for (const Stage& s : g_stages) out += std::string("; ") + s.program + ": " + state_of(s);
         return out;
     }
     if (!(x.found & kHasComponent)) return "it has no ModelComponent";
-    if (!(x.found & kHasBody)) return "its ModelComponent names no body (model handle 0)";
+    if (!(x.found & kHasBody)) return "its ModelComponent names no body (hidden, or not made yet)";
     return "the game hasn't packed its body since Kiln marked it";
 }
 
 // Never silent, as creature models: an entity that has been in this client's world for a while and doesn't show its colour
-// says once what stops it.
+// says once what stops it. Not one that has shown it and has no body any more (hidden, dissolved). Where kiln.world can't
+// say whether it is here, a program that met it does.
 void tell_waiting(uint64_t now) {
     if (now - g_looked < kLookMs) return;
     g_looked = now;
@@ -435,11 +445,18 @@ void tell_waiting(uint64_t now) {
     for (const KilnEntity e : wanted) {
         Waiting& x = g_waiting[e];
         if (x.told) continue;
-        KilnObjectRef ref{};
-        ref.size = sizeof ref;
-        const KilnResult rc = g_drawn.shows(e) ? KILN_ERR_NOT_FOUND
-                                               : w->entity_open(g_owner, kEpoch, KILN_WORLD_CLIENT, 0, e, &ref);
-        if (rc != KILN_OK && rc != KILN_ERR_UNAVAILABLE) {  // shown, or not streamed to this client (yet)
+        const auto waits = [&] {
+            if (g_drawn.shows(e)) {
+                x.shown = true;
+                return false;
+            }
+            if (x.shown && !(x.found & kHasBody)) return false;
+            KilnObjectRef ref{};
+            ref.size = sizeof ref;
+            const KilnResult rc = w->entity_open(g_owner, kEpoch, KILN_WORLD_CLIENT, 0, e, &ref);
+            return rc == KILN_OK || (rc == KILN_ERR_UNAVAILABLE && (x.found & kMet));
+        };
+        if (!waits()) {  // it shows, or it isn't here (yet)
             x.since = 0;
         } else if (!x.since) {
             x.since = now;
@@ -449,6 +466,7 @@ void tell_waiting(uint64_t now) {
             logf(KILN_LOG_WARN, "render: model colours: entity %llu has been here for 5 s and its colour hasn't shown: %s",
                  static_cast<unsigned long long>(e), what_stops(x).c_str());
         }
+        x.found = 0;
     }
 }
 
