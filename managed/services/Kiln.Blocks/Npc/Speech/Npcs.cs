@@ -10,6 +10,26 @@
 // hooks the game's bubble, kiln.content's loca hooks answer Kiln's texts. Docs: docs/kiln/services/npc-speech.md.
 namespace Kiln;
 
+/// <summary>What speech bubbles and talk menus an entity supports (<see cref="Npcs.SpeechCapabilitiesOf"/>).
+/// Since 1.0.</summary>
+[Flags]
+public enum EntitySpeechCapabilities : byte
+{
+    /// <summary>Entity does not exist, is a player, or has no body or dialogue support.</summary>
+    None = 0,
+    /// <summary>Friendly NPC using the game's own speech bubble (<see cref="Npcs.Say(EntityId, string, TimeSpan, SayOptions?)"/>,
+    /// <see cref="Npcs.Speech"/>).</summary>
+    NativeNpcBubble = 1,
+    /// <summary>Friendly NPC using the game's own dialogue menu (<see cref="Npcs.Topics"/>, <see cref="Npcs.MenuLine"/>,
+    /// <see cref="Npcs.Farewells"/>).</summary>
+    NativeNpcMenu = 2,
+    /// <summary>Non-NPC creature or entity using Kiln's overlay speech bubble (<see cref="Npcs.Say(EntityId, string, TimeSpan, SayOptions?)"/>).</summary>
+    CreatureBubble = 4,
+    /// <summary>Non-NPC creature or entity using Kiln's talk window (<see cref="Npcs.Topics"/>, <see cref="Npcs.MenuLine"/>,
+    /// <see cref="Npcs.Farewells"/>).</summary>
+    CreatureTalkMenu = 8,
+}
+
 /// <summary>The answer to a speech call.</summary>
 /// <param name="Ok">True when it was accepted.</param>
 /// <param name="Reason">Why not (null when <paramref name="Ok"/>), or, when accepted, a note on where it cannot show
@@ -373,4 +393,26 @@ public static class Npcs
     /// (client). Tick thread.</summary>
     [TickThreadOnly]
     public static bool CanSpeak(EntityId npc) => !npc.IsNone && (World.Has(npc, "DynamicNpcState") || World.Has(npc, "DynamicNpcDialog"));
+
+    /// <summary>Test seam for <see cref="SpeechCapabilitiesOf"/>.</summary>
+    internal static Func<EntityId, EntitySpeechCapabilities>? CapabilitiesHook;
+
+    /// <summary>Reports which speech bubbles and talk menus <paramref name="entity"/> supports: friendly NPCs
+    /// (matching <see cref="CanSpeak"/>) return <see cref="EntitySpeechCapabilities.NativeNpcBubble"/> and
+    /// <see cref="EntitySpeechCapabilities.NativeNpcMenu"/>; other non-player entities with a world transform
+    /// (hostile or calm creatures) return <see cref="EntitySpeechCapabilities.CreatureBubble"/> and
+    /// <see cref="EntitySpeechCapabilities.CreatureTalkMenu"/>. Tick thread. Since 1.0.</summary>
+    [TickThreadOnly]
+    public static EntitySpeechCapabilities SpeechCapabilitiesOf(EntityId entity)
+    {
+        if (CapabilitiesHook is { } hook) return hook(entity);
+        if (entity.IsNone) return EntitySpeechCapabilities.None;
+        if (CanSpeak(entity)) return EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
+        if (entity.IsPlayer || World.Has(entity, "Player") || World.Has(entity, "ClientPlayer") ||
+            World.Has(entity, "LocalPlayer"))
+            return EntitySpeechCapabilities.None;
+        if (World.Has(entity, "CurrentTransform") || World.Has(entity, "RenderTransform"))
+            return EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
+        return EntitySpeechCapabilities.None;
+    }
 }

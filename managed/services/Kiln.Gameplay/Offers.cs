@@ -391,7 +391,7 @@ public static class Offers
         if (owner != null && !Watched.Contains(owner) && owner.TryOnRetiring(() => Retire(owner))) Watched.Add(owner);
     }
 
-    private static bool RemoveAs(uint entity, ModContext? owner)
+    internal static bool RemoveAs(uint entity, ModContext? owner)
     {
         SyncWorld();
         if (!Entries.TryGetValue(entity, out var e)) return false;

@@ -34,8 +34,8 @@ internal sealed record SnapshotAckMsg(uint Seq);
 
 /// <summary>A Kiln client as the host sees it: its peer id, its player, whether it has kiln:npcdialog (Local: this
 /// process's own player, whose picks go to kiln.npcspeech here). Confirms: its game confirms snapshot rounds (SnapshotAck,
-/// since 0.2.0-dev.33.4).</summary>
-internal sealed record SpeechPeer(uint Id, EntityId Player, bool Dialog, object? Net = null, bool Local = false, bool Confirms = false);
+/// since 0.2.0-dev.33.4). CreatureTalk: 1.0 client supporting creature speech bubbles and creature talk windows.</summary>
+internal sealed record SpeechPeer(uint Id, EntityId Player, bool Dialog, object? Net = null, bool Local = false, bool Confirms = false, bool CreatureTalk = false);
 
 internal static partial class NpcSpeechEngine
 {
@@ -186,7 +186,9 @@ internal static partial class NpcSpeechEngine
     internal static SpeechPeer PeerOf(NetPeer p)
     {
         var dialog = p.HasChannel(DialogChannel);
-        return new(p.Id, p.Player, dialog, p, Confirms: dialog && p.Properties.GetValueOrDefault(SnapshotAckProperty) == "1");
+        return new(p.Id, p.Player, dialog, p,
+            Confirms: dialog && p.Properties.GetValueOrDefault(SnapshotAckProperty) == "1",
+            CreatureTalk: dialog && p.Properties.GetValueOrDefault(CreatureTalkProperty) == "1");
     }
 
     /// <summary>The peer's player now (EntityId.None until its character exists, and for a lab peer); this game's own
@@ -200,7 +202,14 @@ internal static partial class NpcSpeechEngine
         get { lock (Gate) return Waiting.Count; }
     }
 
-    private static NetChannel? RegisterDialog() =>
+    private static NetChannel? RegisterDialog()
+    {
+        var ch = RegisterDialogCore();
+        if (ch is not null) RegisterCreatureTalkMessages(ch);
+        return ch;
+    }
+
+    private static NetChannel? RegisterDialogCore() =>
         Network.Channel(DialogChannel, DialogVersion, required: false, maxMessageBytes: 96 * 1024)
             .Register<LinesMsg>(MsgLines, EncodeLines, DecodeLines, static (m, _) => Received(m), NetDirection.ToClient)
             .Register<NextMsg>(MsgNext, static (m, w) => w.UInt32(m.Npc).Byte((byte)m.Kind).Int32(m.Line),
@@ -399,6 +408,7 @@ internal static partial class NpcSpeechEngine
         }
         foreach (var d in due) ByWork.Enqueue((d.Npc, d.Kind, d.To));
         if (++_ticks % ResendEvery == 0) ResendSweep();
+        TickCreatureTalk();
         while (ByWork.TryDequeue(out var w)) Decide(w.Npc, w.Kind, w.To);
         while (PickWork.TryDequeue(out var p)) RunPick(p.Npc, p.Id, p.Player);
     }
@@ -441,7 +451,7 @@ internal static partial class NpcSpeechEngine
 
     private static void Resend(SpeechPeer peer)
     {
-        if (SendToHook is { } hook) SnapshotCore(m => hook(peer, m));
+        if (SendToHook is { } hook) SnapshotCore(m => hook(peer, m), creatureTalk: peer.CreatureTalk);
         else if (peer.Net is NetPeer np) Snapshot(np);
         if (peer.Dialog) DialogSnapshot(peer);
     }
@@ -457,7 +467,7 @@ internal static partial class NpcSpeechEngine
             return;
         }
         if (peer.Net is NetPeer np) Snapshot(np);
-        else if (SendToHook is { } hook) SnapshotCore(m => hook(peer, m));
+        else if (SendToHook is { } hook) SnapshotCore(m => hook(peer, m), creatureTalk: peer.CreatureTalk);
         if (peer.Dialog) DialogSnapshot(peer);
     }
 
@@ -501,7 +511,7 @@ internal static partial class NpcSpeechEngine
                 rec.Held = 0;
             }
             var tally = new Tally();
-            SnapshotCore(m => SendSpeechTo(peer, m), tally);
+            SnapshotCore(m => SendSpeechTo(peer, m), tally, creatureTalk: peer.CreatureTalk);
             DialogSnapshot(peer, tally);
             var ok = tally.Ok && SendToPeer(peer, new SnapshotEndMsg(seq, tally.Speech, tally.Dialog));
             long wait;
@@ -645,13 +655,17 @@ internal static partial class NpcSpeechEngine
             hook(npc.Value, player, text);
             return SpeechResult.Yes;
         }
-        if (SpeechNative.Loaded && LocalPlayer() is { IsNone: false } local && local == player)
+        if (LocalPlayer() is { IsNone: false } local && local == player)
         {
-            string? note = null;
-            if (Register(text, ref note) is not { } tag) return new SpeechResult(true, note);
-            return SpeechNative.MenuSay(npc.Value, tag) == SpeechNative.Ok
-                ? SpeechResult.Yes
-                : SpeechResult.No(Capabilities.Why(SpeechNative.MenuLineCapability) ?? "npcspeech.menu_line is off here");
+            if (CreatureTalkWindow.TryShowReply(npc.Value, text)) return SpeechResult.Yes;
+            if (SpeechNative.Loaded)
+            {
+                string? note = null;
+                if (Register(text, ref note) is not { } tag) return new SpeechResult(true, note);
+                return SpeechNative.MenuSay(npc.Value, tag) == SpeechNative.Ok
+                    ? SpeechResult.Yes
+                    : SpeechResult.No(Capabilities.Why(SpeechNative.MenuLineCapability) ?? "npcspeech.menu_line is off here");
+            }
         }
         if (!IsHost) return SpeechResult.No($"{player} is not this game's player: a joined client's reply shows on its own screen only");
         var peer = DialogPeers().FirstOrDefault(p => p.Player == player);
@@ -668,6 +682,7 @@ internal static partial class NpcSpeechEngine
         UiText text;
         try { text = SpeechText.FromJson(m.Text); }
         catch (Exception e) when (e is FormatException or System.Text.Json.JsonException) { return; }
+        if (CreatureTalkWindow.TryShowReply(m.Npc, text)) return;
         string? note = null;
         if (Register(text, ref note) is { } tag) SpeechNative.MenuSay(m.Npc, tag);
         else if (Interlocked.Increment(ref _warned) <= 3) ModLog.Warn($"kiln.npcspeech: {note}");
@@ -948,6 +963,7 @@ internal static partial class NpcSpeechEngine
         }
         while (ByWork.TryDequeue(out _)) { }
         while (PickWork.TryDequeue(out _)) { }
+        ForgetCreatureTalk();
     }
 
     /// <summary>Client: the end of a confirmed round. The game confirms it when every message the server counted arrived on
