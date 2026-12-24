@@ -536,20 +536,35 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
     // one with another prefix too (a host's panel started it): a restore is never taken back under a running server
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
     let running = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
     if running.is_none() {
-        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
-            println!("note: {line}");
+        match kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped) {
+            Ok(Some(line)) => println!("note: {line}"),
+            Ok(None) => {}
+            Err(e) if e.code == kiln_manage::ErrorCode::Conflict && stopped().is_err() => {}
+            Err(e) => return Err(e.into()),
         }
     }
     let save = save_dir(inst);
     if !save.is_dir() {
         bail!("no savegame folder yet ({})", save.display());
     }
-    if let Some(p) = running {
+    let running_now = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
+    if let Some(p) = running_now {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
+    // no restore, reset or settling of a cut restore moves the world while it is read; a start is not refused
+    let _world = kiln_manage::saves::server_backup_lock(&inst.backup_dir, &inst.name)?;
     let stamp = util::stamp(SystemTime::now());
     let mut file = inst.backup_dir.join(format!("{}-savegame-{stamp}.tar.gz", inst.name));
     let mut n = 1;
@@ -609,7 +624,7 @@ fn backup_args(file: &Path, save: &Path, inst_dir: &Path, with_data: bool) -> Re
     ];
     // tar stores a link as the link, which would leave the world out: followed when one of the two folders is one (as
     // kiln-manage's server/backup.rs does)
-    if save.is_symlink() || inst_dir.join("kiln").join(KILN_DATA).is_symlink() {
+    if kiln_manage::util::is_link(save) || kiln_manage::util::is_link(&inst_dir.join("kiln").join(KILN_DATA)) {
         a.push("-h".into());
     }
     a.extend(["-C".into(), parent.into(), base.into()]);
@@ -669,6 +684,23 @@ pub fn update(inst: &Instance, a: UpdateArgs) -> Result<()> {
         stop(inst, None)?;
     }
     println!("== backup");
+    // A restore cut short right after moving savegame aside leaves save_dir missing: settle it first so the update
+    // backs up the real world rather than skipping the backup.
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
+    if stopped().is_ok() {
+        let _held = crate::lock::hold()?;
+        if let Some(line) = kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped)? {
+            println!("note: {line}");
+        }
+    }
     // the one step of an update that may use the launcher's data root (a backup_dir inside it): the lock for that step
     let backup = if save_dir(inst).is_dir() { Some({ let _held = crate::lock::hold()?; backup(inst)? }) } else {
         println!("no savegame yet; nothing to back up");
@@ -952,8 +984,17 @@ mod tests {
             std::fs::create_dir_all(dir.join("savegame")).unwrap();
             std::fs::write(dir.join("savegame/3ad85aea"), world).unwrap();
         }
-        let marker = serde_json::json!({"backup": "b.tar.gz", "save": "savegame", "aside": aside, "began": 4_000_000_000i64,
-                                        "paths": [{"at": "savegame", "was": true}]});
+        let (staged_sha, staged_size) = kiln_manage::hash::sha256_file(&server.join("savegame/3ad85aea")).unwrap();
+        let (before_sha, before_size) = kiln_manage::hash::sha256_file(&aside.join("savegame/3ad85aea")).unwrap();
+        let marker = serde_json::json!({
+            "backup": "b.tar.gz", "save": "savegame", "aside": aside,
+            "began": kiln_manage::util::now_unix(),
+            "known_save_files": [
+                {"rel": "3ad85aea", "size": before_size, "sha256": before_sha, "origin": "before"},
+                {"rel": "3ad85aea", "size": staged_size, "sha256": staged_sha, "origin": "staged"},
+            ],
+            "paths": [{"at": "savegame", "was": true}],
+        });
         std::fs::write(server.join(".kiln-restore.json"), marker.to_string()).unwrap();
         let inst = config::parse("backup-running", &root.join("instance.toml"), &format!("dir = {:?}\nbackup_dir = {:?}\nwine = \"system\"\n",
             server.to_str().unwrap(), root.join("backups").to_str().unwrap()), &root).unwrap();

@@ -82,6 +82,10 @@ pub struct SwapJournal {
     pub backup_id: String,
     pub phase: SwapPhase,
     pub started: String,
+    /// Manual backup of live saves changed between the interruption and recovery, recorded so a second interruption
+    /// or backward clock jump still names the exact backup without making duplicates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played_backup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,14 +431,7 @@ fn publish_staged_dir(staging: &Path, dst: &Path) -> Result<()> {
     let old = parent.join(format!(".{leaf}.old.{tag}"));
     let had_old = match std::fs::symlink_metadata(dst) {
         Ok(md) => {
-            #[cfg(windows)]
-            let reparse = {
-                use std::os::windows::fs::MetadataExt;
-                md.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let reparse = false;
-            if md.file_type().is_symlink() || reparse {
+            if crate::util::is_link_path(dst, &md) {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("{}: symlinks are not allowed", dst.display()),
@@ -920,12 +917,25 @@ pub(super) fn recover_pending_locked(
     saves: &[SaveDir],
     running: &dyn Fn() -> Result<bool>,
 ) -> Result<Option<String>> {
-    let journal = match read_journal(dirs, &install.id) {
+    recover_pending_locked_protect(dirs, install, saves, running, None)
+}
+
+/// [`recover_pending_locked`], never pruning `protect_backup`: the backup a restore is about to put back.
+pub(super) fn recover_pending_locked_protect(
+    dirs: &DataDirs,
+    install: &GameInstall,
+    saves: &[SaveDir],
+    running: &dyn Fn() -> Result<bool>,
+    protect_backup: Option<&str>,
+) -> Result<Option<String>> {
+    let mut journal_readable = true;
+    let mut journal = match read_journal(dirs, &install.id) {
         Ok(Some(j)) => j,
         Ok(None) => return Ok(None),
         // Not a journal any more (a damaged disk). The owner state changes only once a switch is through and that
         // owner's set was stashed right before the journal was written: its saves go back.
         Err(e) if e.code == ErrorCode::Parse => {
+            journal_readable = false;
             let owner = read_owner_state(dirs, &install.id)?.active;
             let before = format!("before switching saves from {} to ", owner.label());
             let safety = super::backups_in(&client_store(dirs, install, None))
@@ -941,6 +951,7 @@ pub(super) fn recover_pending_locked(
                 backup_id: safety.map(|(_, m)| m.backup.id).unwrap_or_default(),
                 phase: SwapPhase::Swapping,
                 started: String::new(),
+                played_backup_id: None,
             }
         }
         Err(e) => return Err(e),
@@ -1000,27 +1011,40 @@ pub(super) fn recover_pending_locked(
     let all_dirs = with_kiln_world_dirs(install, saves);
 
     // Since the crash the game may have run without Kiln: what neither set holds is copied before it is replaced, into a
-    // backup that is never pruned, for it is the only copy. A recovery that was itself cut short made that copy already.
-    let earlier = super::backups_in(&store).into_iter().map(|(_, m)| m).find(|m| {
-        m.backup.note.as_deref() == Some(PLAYED_NOTE)
-            && !journal.started.is_empty()
-            && m.backup.created >= journal.started
-    });
-    let mut held: BTreeSet<(&str, &str, &str)> = from_set.iter().chain(to_set.iter().flatten())
-        .flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())).collect();
-    held.extend(earlier.iter().flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())));
-    let played = if every_live_file_in(install, saves, &held)? {
-        earlier.as_ref().map(|m| m.backup.id.clone())
+    // backup that is never pruned, for it is the only copy. A retry reuses an existing intact backup by verified file
+    // hashes (never making duplicate backups on repeated failed retries, unreadable journals, or backward clock jumps,
+    // and never trusting a damaged earlier backup on disk).
+    let set_held: BTreeSet<(String, String, String)> = from_set
+        .iter()
+        .chain(to_set.iter().flatten())
+        .flat_map(|m| &m.entries)
+        .map(|e| (e.dir.clone(), e.rel.clone(), e.sha256.to_ascii_lowercase()))
+        .collect();
+    let missing_live: Vec<(String, String, String)> = collect_live_hashes(install, saves)?
+        .into_iter()
+        .filter(|item| !set_held.contains(item))
+        .collect();
+    let played = if missing_live.is_empty() {
+        find_verified_played_backup(&store, &[], journal.played_backup_id.as_deref(), &journal.started)
+    } else if let Some(reused) =
+        find_verified_played_backup(&store, &missing_live, journal.played_backup_id.as_deref(), &journal.started)
+    {
+        Some(reused)
     } else {
+        still_stopped()?;
         Some(backup_into(&store, &all_dirs, BackupReason::Manual, Some(PLAYED_NOTE), None, None)?.id)
     };
+    if journal_readable && played.is_some() && journal.played_backup_id != played {
+        journal.played_backup_id = played.clone();
+        let _ = write_journal(dirs, &journal);
+    }
 
     let from_whole = match (&from_set, forward) {
         // The outgoing set is damaged: the safety backup made right before the switch holds the same saves. What is
         // live now stays where the safety backup has no file.
         (Err(damaged), false) => {
             still_stopped()?;
-            super::restore_in(&store, &all_dirs, &journal.backup_id).map_err(|e| {
+            super::restore_in_protect(&store, &all_dirs, &journal.backup_id, protect_backup).map_err(|e| {
                 Error::new(
                     e.code,
                     format!(
@@ -1072,14 +1096,63 @@ pub(super) fn recover_pending_locked(
     Ok(Some(note))
 }
 
-/// Whether every managed file now live is in `held`: its folder, its name and its SHA-256.
-fn every_live_file_in(install: &GameInstall, saves: &[SaveDir], held: &BTreeSet<(&str, &str, &str)>) -> Result<bool> {
+/// Hashes of every live managed file: `(dir_label, rel, sha256_lower)`.
+fn collect_live_hashes(install: &GameInstall, saves: &[SaveDir]) -> Result<Vec<(String, String, String)>> {
+    let mut out = Vec::new();
     for (label, rel, abs) in collect_managed_files(install, saves)? {
-        if !held.contains(&(label.as_str(), rel.as_str(), hash::sha256_file(&abs)?.0.as_str())) {
-            return Ok(false);
-        }
+        out.push((label, rel, hash::sha256_file(&abs)?.0.to_ascii_lowercase()));
     }
-    Ok(true)
+    Ok(out)
+}
+
+/// Checks that a `PLAYED_NOTE` backup on disk actually holds verified bytes matching `required` (or, when `required`
+/// is empty, that every manifest entry is still intact on disk).
+fn played_backup_intact(dir: &Path, m: &super::BackupManifest, required: &[(String, String, String)]) -> bool {
+    let file_ok = |d: &str, rel: &str, want_sha: &str| -> bool {
+        let p = dir.join(d).join(rel);
+        std::fs::symlink_metadata(&p).is_ok_and(|md| md.is_file() && !crate::util::is_link_path(&p, &md))
+            && hash::sha256_file(&p).is_ok_and(|(got, _)| got.eq_ignore_ascii_case(want_sha))
+    };
+    if required.is_empty() {
+        return m.entries.iter().all(|e| file_ok(&e.dir, &e.rel, &e.sha256));
+    }
+    required.iter().all(|(d, rel, sha)| {
+        m.entries.iter().any(|e| e.dir == *d && e.rel == *rel && e.sha256.eq_ignore_ascii_case(sha)) && file_ok(d, rel, sha)
+    })
+}
+
+/// Finds an intact manual `PLAYED_NOTE` backup in `store`: when `required` is non-empty, any intact backup covering
+/// every required live file (preferring `preferred_id`); when `required` is empty (retry after live files were already
+/// replaced), `preferred_id` if intact, else the newest intact one made at or after `started`.
+fn find_verified_played_backup(
+    store: &super::Store<'_>,
+    required: &[(String, String, String)],
+    preferred_id: Option<&str>,
+    started: &str,
+) -> Option<String> {
+    let candidates: Vec<(PathBuf, super::BackupManifest)> = super::backups_in(store)
+        .into_iter()
+        .filter(|(_, m)| m.backup.reason == BackupReason::Manual && m.backup.note.as_deref() == Some(PLAYED_NOTE))
+        .collect();
+    if let Some(pid) = preferred_id
+        && let Some((dir, m)) = candidates.iter().find(|(_, m)| m.backup.id == pid)
+        && played_backup_intact(dir, m, required)
+    {
+        return Some(m.backup.id.clone());
+    }
+    if required.is_empty() {
+        if started.is_empty() {
+            return None;
+        }
+        return candidates
+            .iter()
+            .find(|(dir, m)| m.backup.created.as_str() >= started && played_backup_intact(dir, m, &[]))
+            .map(|(_, m)| m.backup.id.clone());
+    }
+    candidates
+        .iter()
+        .find(|(dir, m)| played_backup_intact(dir, m, required))
+        .map(|(_, m)| m.backup.id.clone())
 }
 
 pub fn recover_pending_in(
@@ -1253,6 +1326,7 @@ fn execute_swap_locked(
         backup_id: backup.id.clone(),
         phase: SwapPhase::Swapping,
         started: rfc3339(SystemTime::now()),
+        played_backup_id: None,
     };
     let first_change = || {
         if running()? {
@@ -2680,5 +2754,155 @@ mod tests {
         std::os::unix::fs::symlink(env.root.join("outside"), env.remote.join("world0.ksd")).unwrap();
         assert_eq!(switch(&env, &SaveOwner::Shared).unwrap_err().code, ErrorCode::Refused);
         assert_eq!(std::fs::read(env.root.join("outside")).unwrap(), b"not a save");
+    }
+
+    #[test]
+    fn repeated_failed_recovery_with_unreadable_journal_or_backward_clock_makes_only_one_played_backup() {
+        let (env, own) = two_worlds("no-disk-fill");
+        let _ = switch(&env, &own).unwrap();
+        // Cut a switch back to Shared, then corrupt both the journal and the from-stash (with no safety backup),
+        // so recovery repeatedly fails after taking the played-saves backup.
+        let jp = journal_path(&env.dirs, &env.install.id);
+        std::fs::write(&jp, b"{broken journal").unwrap();
+        let own_stash = stash_dir(&env.dirs, &env.install.id, &own);
+        std::fs::remove_dir_all(&own_stash).unwrap();
+        for b in crate::saves::backups(&env.dirs, &env.install).unwrap() {
+            crate::saves::delete(&env.dirs, &env.install, &b.id).unwrap();
+        }
+        std::fs::write(env.remote.join("world0.ksd"), b"played after broken journal").unwrap();
+
+        for _ in 0..4 {
+            assert!(recover_pending_in(&env.dirs, &env.install, &env.saves, &|| Ok(false)).is_err());
+        }
+        let played: Vec<_> = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.reason == BackupReason::Manual && b.note.as_deref() == Some(PLAYED_NOTE))
+            .collect();
+        assert_eq!(played.len(), 1, "repeated failed retries must not pile up played backups: {played:?}");
+
+        // Now corrupt the played backup on disk: next retry must NOT trust it and must make a fresh intact copy.
+        let store = client_store(&env.dirs, &env.install, active_profile(&env.dirs, &env.install));
+        let bad_dir = super::super::backups_in(&store).into_iter().find(|(_, m)| m.backup.id == played[0].id).unwrap().0;
+        std::fs::write(bad_dir.join("steam-12345/world0.ksd"), b"corrupt").unwrap();
+        assert!(recover_pending_in(&env.dirs, &env.install, &env.saves, &|| Ok(false)).is_err());
+        let played2: Vec<_> = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.reason == BackupReason::Manual && b.note.as_deref() == Some(PLAYED_NOTE))
+            .collect();
+        assert_eq!(played2.len(), 2, "damaged earlier backup must trigger a fresh copy: {played2:?}");
+    }
+
+    #[test]
+    fn recovery_after_backward_clock_jump_and_second_cut_reuses_and_names_played_backup() {
+        let (env, own) = two_worlds("backward-clock-rec");
+        let shared_stash = stash_dir(&env.dirs, &env.install.id, &SaveOwner::Shared);
+        let own_stash = stash_dir(&env.dirs, &env.install.id, &own);
+        // Journal claims `started` is far in the future (clock jumped backward after the cut).
+        let journal = SwapJournal {
+            format: 1,
+            game_id: env.install.id.clone(),
+            from: SaveOwner::Shared,
+            to: own.clone(),
+            from_stash_dir: shared_stash.display().to_string(),
+            to_stash_dir: own_stash.display().to_string(),
+            backup_id: "safety-bk".into(),
+            phase: SwapPhase::Swapping,
+            started: "2099-01-01T00:00:00Z".into(),
+            played_backup_id: None,
+        };
+        write_journal(&env.dirs, &journal).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), b"played while clock was back").unwrap();
+
+        // First recovery pass fails mid-apply after saving the played backup and persisting `played_backup_id`.
+        let err_run = std::cell::Cell::new(0u32);
+        let flip_running = || {
+            let n = err_run.get() + 1;
+            err_run.set(n);
+            // Passes initial still_stopped() and backup still_stopped(), fails at apply_set_to_live's check.
+            Ok(n >= 3)
+        };
+        assert_eq!(
+            recover_pending_in(&env.dirs, &env.install, &env.saves, &flip_running).unwrap_err().code,
+            ErrorCode::GameRunning
+        );
+        let persisted = read_journal(&env.dirs, &env.install.id).unwrap().unwrap();
+        let first_id = persisted.played_backup_id.expect("journal must persist played_backup_id");
+
+        // Simulate a second cut that already overwrote live world0.ksd with Shared's bytes before failing:
+        std::fs::write(env.remote.join("world0.ksd"), SHARED_WORLD).unwrap();
+        let note = recover_pending_in(&env.dirs, &env.install, &env.saves, &|| Ok(false))
+            .unwrap()
+            .expect("recovery note");
+        assert!(note.contains(&first_id), "recovery note must still name {first_id}: {note}");
+        let played: Vec<_> = crate::saves::backups(&env.dirs, &env.install)
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.reason == BackupReason::Manual && b.note.as_deref() == Some(PLAYED_NOTE))
+            .collect();
+        assert_eq!(played.len(), 1, "must not duplicate played backup after backward clock jump");
+    }
+
+    #[test]
+    fn restore_to_propagates_running_game_during_recovery_and_protects_target_backup() {
+        let (env, own) = two_worlds("restore-running-protect");
+        let shared_stash = stash_dir(&env.dirs, &env.install.id, &SaveOwner::Shared);
+        let own_stash = stash_dir(&env.dirs, &env.install.id, &own);
+        for b in crate::saves::backups(&env.dirs, &env.install).unwrap() {
+            crate::saves::delete(&env.dirs, &env.install, &b.id).unwrap();
+        }
+        let chosen = crate::saves::backup_from(
+            &env.dirs, &env.install, &env.saves, BackupReason::Launch, Some("target"), None,
+        ).unwrap();
+        // Fill automatic backups up to KEEP so `chosen` is the oldest surviving automatic backup and would be pruned
+        // by recovery's safety-backup restore unless explicitly protected.
+        for i in 0..crate::saves::KEEP.saturating_sub(2) {
+            std::fs::write(env.remote.join("world0.ksd"), format!("world-gen-{i}")).unwrap();
+            let _ = crate::saves::backup_from(
+                &env.dirs, &env.install, &env.saves, BackupReason::Launch, Some(&format!("gen-{i}")), None,
+            ).unwrap();
+        }
+        std::fs::write(env.remote.join("world0.ksd"), b"before-safety").unwrap();
+        let safety = crate::saves::backup_from(
+            &env.dirs, &env.install, &env.saves, BackupReason::Launch, Some("safety"), None,
+        ).unwrap();
+        assert!(
+            crate::saves::backups(&env.dirs, &env.install).unwrap().iter().any(|b| b.id == chosen.id),
+            "chosen backup must be present before restore_to"
+        );
+        // Damage `shared_stash` so recovery takes the `restore_in_protect(..., &journal.backup_id, Some(&chosen.id))` path.
+        std::fs::write(shared_stash.join(SET_JSON), b"{damaged").unwrap();
+        let journal = SwapJournal {
+            format: 1,
+            game_id: env.install.id.clone(),
+            from: SaveOwner::Shared,
+            to: own.clone(),
+            from_stash_dir: shared_stash.display().to_string(),
+            to_stash_dir: own_stash.display().to_string(),
+            backup_id: safety.id.clone(),
+            phase: SwapPhase::Swapping,
+            started: rfc3339(SystemTime::now()),
+            played_backup_id: None,
+        };
+        write_journal(&env.dirs, &journal).unwrap();
+
+        // 1. If the game starts during recovery, restore_to_outcome_checked MUST abort with GameRunning.
+        let calls = std::cell::Cell::new(0u32);
+        let starts_midway = || {
+            let n = calls.get() + 1;
+            calls.set(n);
+            Ok(n >= 2)
+        };
+        let err = super::super::restore_to_checked(&env.dirs, &env.install, &env.saves, &chosen.id, &starts_midway)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::GameRunning, "{}", err.message);
+        assert!(journal_path(&env.dirs, &env.install.id).is_file(), "journal must remain pending when aborted");
+
+        // 2. With the game stopped, recovery's safety-backup restore must NOT prune `chosen.id` before restoring it.
+        super::super::restore_to_checked(&env.dirs, &env.install, &env.saves, &chosen.id, &|| Ok(false)).unwrap();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        let kept = crate::saves::backups(&env.dirs, &env.install).unwrap();
+        assert!(kept.iter().any(|b| b.id == chosen.id), "the chosen backup is still listed: {kept:?}");
     }
 }
