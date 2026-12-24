@@ -413,7 +413,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_progress.h `KilnProgressApi.mark` @40 `0.2.2`
 
 ## services/kiln_queries.h — service `kiln.queries`, `kiln.queries.cells`
-### KilnQueriesApi — 224 bytes
+### KilnQueriesApi — 232 bytes
 - kiln_queries.h `KilnQueriesApi.ray_voxels` @8 `0.2.3`
 - kiln_queries.h `KilnQueriesApi.entities` @16 `0.2.3`
 - kiln_queries.h `KilnQueriesApi.path_submit` @24 `0.2.3`
@@ -441,6 +441,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_queries.h `KilnQueriesApi.water_lakes` @200 `0.2.63` — since 0.2.0-dev.33.7 at offset 200 (check header.size; queries.water_lakes). ---- water_lakes: tick...
 - kiln_queries.h `KilnQueriesApi.water_lake_set` @208 `0.2.63`
 - kiln_queries.h `KilnQueriesApi.ray_usage` @216 `1.0.0` — ray_usage: tick thread.
+- kiln_queries.h `KilnQueriesApi.colliders_by` @224 `1.0.0` — colliders_by: tick thread.
 ### KilnQueriesCellsApi — 24 bytes
 - kiln_queries.h `KilnQueriesCellsApi.ground` @8 `0.2.74` — 'owner': the asking mod's KilnOwner, 0: none.
 - kiln_queries.h `KilnQueriesCellsApi.cast` @16 `0.2.74`

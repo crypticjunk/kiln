@@ -344,6 +344,7 @@ Everything around the place gets these effects; who is in it is found when it ha
 |---|---|---|---|
 | `affects` | `"enemies"` \| `"friends"` |  | Default enemies. |
 | `effects` | [effects](#effects) | yes |  |
+| `hitProps` | `"none"` \| `"props"` \| `"propsAndPlants"` |  | Whether breakable props in the area also take its damage: none (default, creatures only), props (leaves crops and wild plants alone), or propsAndPlants. Hits run through the game's damage path credited to the caster, so Flame Altar base permissions apply. Since 1.0. |
 | `radius` | number | yes | Metres. |
 | `vfx` | [vfx](#vfx) |  | A VFX where the area is, once. Its size is the VFX's own. |
 
@@ -1432,6 +1433,7 @@ What an item does to what its wearer hits.
 | Key | Type | Required | Notes |
 |---|---|---|---|
 | `effects` | [effects](#effects) | yes |  |
+| `targets` | `"all"` \| `"creatures"` \| `"objects"` |  | Which targets count: all (default: creatures, players and objects), creatures (creatures and players only, via Movement), or objects (objects without Movement). Since 1.0. |
 | `vfx` | [vfx](#vfx) |  | A VFX where each hit lands. |
 
 ## perceptionOffset

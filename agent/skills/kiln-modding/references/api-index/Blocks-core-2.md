@@ -1,8 +1,5 @@
 # Blocks (Kiln.Blocks): core, part 2 of 2
 
-## IPremade — Premade instances that JSON names by `IPremade.Key`.
-- `Key { get; } -> string` — The name JSON uses for this premade.
-
 ## ItemRef — An item a recipe needs: a `GameItems` constant, or an item this mod defines (a handle or its block name).
 - `ItemRef()`
 - `ItemRef(string Value)`
@@ -58,6 +55,12 @@ enum: Here, Aim
 - `Impact { get; init; } -> string` — The game's own template that plays where it stops, by name.
 - `Key { get; init; } -> string` — The name JSON gives this look (`"ice-bolt"`, `"fireball"`).
 - `Projectile { get; init; } -> string` — The game's own projectile template it flies as, by name.
+
+## PropTargetNames `1.0.0` — Plain-English display names for `PropTargets`.
+- `static DisplayName(this PropTargets targets) -> string` — Plain-English label for `targets` (never null or empty).
+
+## PropTargets `1.0.0` — Which destructible props an area effect also hits in addition to creatures (since 1.0).
+enum: None, Props, PropsAndPlants
 
 ## `ResolvedBlock<T>` `0.2.3` — What a `BlockRef` stands for: the identity of the block, copied.
 - `GameName { get; init; } -> string` — The debug name the block has in the game: what `Content.Items.Get`, `Items.Give` and data packs take.

@@ -1564,7 +1564,7 @@ async fn other_sites_cannot_spend_the_owners_starts() {
 /// A connection signed in by a token kept its place after the token was removed, for as long as requests (failing
 /// ones too) came within 10 s, so removed tokens could hold the places of the logins that are not owners. Now it
 /// counts as not signed in again at its next request, and closes when it has not signed in anew within the minute
-/// (here 600 ms), whatever it sends.
+/// (here 2 s), whatever it sends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removed_tokens_connections_lose_their_places() {
     let f = fixture_with("signedout", None, |c| c.limits.unauthed_lifetime = Duration::from_secs(2)).await;
