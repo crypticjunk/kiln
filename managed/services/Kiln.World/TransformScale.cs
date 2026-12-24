@@ -169,8 +169,9 @@ public static unsafe partial class World
         if (!scale.IsValid) throw new ArgumentOutOfRangeException(nameof(scale), scale, "every factor finite and above 0");
         _ = TransformScaleRowsStarted;
         var layout = TransformScale.Require();
-        TransformScale.Asked?.Invoke(entity, scale);
         var modId = ModContext.CurrentMod?.Info.Id;
+        if (TransformScale.Asked is { } asked && WorldWrites.Info(TransformScale.Component, modId).State is WorldWriteState.Ready or WorldWriteState.Pending)
+            asked(entity, scale);
         var write = WriteAt(entity, TransformScale.Component, layout.Offset, scale);
         return TransformScale.Finish(entity, scale, write, modId);
     }
