@@ -480,8 +480,10 @@ inline constexpr const char* kEncoderVersion = "bc7-1";  // part of every textur
 // bindings: a start after a Kiln update takes its materials from the cache only while this number is the one they were made with.
 // Raise it when any of these gives other pixels for the same definition and files: decode_png, material_recipes and map_pixels
 // (material.cpp), multiply_srgb, resize_image, solid_image, linear_to_srgb_byte, the mips (half), which block format a map gets, or how
-// parse_material reads a field that reaches the pixels. Other bytes from the encoder raise kEncoderVersion instead. test_carry.cpp
-// holds the hashes of what fixed inputs give and fails when they move. Raising it also stops the takeover of format 1 indexes.
+// parse_material reads a field that reaches the pixels (a kind's defaults too). If it is not raised, players keep the old pictures for
+// good. A field, kind or value that is new needs no raise: a Kiln that does not know it refuses the material, so no index holds one.
+// Other bytes from the encoder raise kEncoderVersion instead. test_carry.cpp holds the hash of what fixed inputs give and fails when it
+// moves. Raising it also stops the takeover of format 1 indexes.
 inline constexpr uint32_t kMapsVersion = 1;
 // The threads a parallel cook has free for one more level's block rows: its workers point at their pool's count, so that the encoder
 // takes what is idle. Null (a caller on its own): the encoder uses up to 8 threads.
@@ -567,6 +569,8 @@ struct BuiltTexture {
 bool build_texture(const Bytes& png, const std::string& mod, const std::string& rel, bool linear, const TextureCache& cache, BuiltTexture* out,
                    std::string* why);
 
+// The size of the picture decode_png would make, from the file's header. false: not a PNG.
+bool png_size(const Bytes& png, uint32_t* w, uint32_t* h);
 // A PNG's pixels. Power of two, kMinTextureSide..max_side, or it says why not.
 bool decode_png(const Bytes& png, uint32_t max_side, RawImage* out, std::string* why);
 // A resized copy, for maps of one material that differ in size. Bilinear.
@@ -664,7 +668,7 @@ struct MaterialRecord {
 // index format, the encoder and the code that makes the maps (kEncoderVersion, kMapsVersion). Not the Kiln version, the game build or
 // the side: none of them reaches a map's pixels. An index of another of the three is not used at all. Each record is used only after
 // its files hash the same (prepare.cpp), and only when the cache holds the binding of those very inputs and the chains it names.
-// Format 1 (Kiln 0.2.0-dev.27 to 33.31) named the Kiln build, the game build and the side instead of the maps' code. All those releases
+// Format 1 (Kiln 0.2.0-dev.27 to 33.30) named the Kiln build, the game build and the side instead of the maps' code. All those releases
 // made maps the way kMapsVersion 1 does, so it is read as an index of that number, and not at all once the number is raised.
 constexpr uint32_t kCarryIndexFormat = 2;
 constexpr size_t kCarryIndexMaxBytes = 16u << 20, kCarryIndexMaxRecords = 4096;
@@ -675,6 +679,9 @@ bool read_carry_index(const std::string& text, std::vector<MaterialRecord>* out,
 // The index to write after a start: this start's records, then the earlier index's records of blocks this start did not have, a start
 // older; none older than kCarryIndexMaxAge, at most kCarryIndexMaxRecords (this start's first).
 std::vector<MaterialRecord> carry_merge(const std::vector<MaterialRecord>& now, const std::vector<MaterialRecord>& before);
+// The threads a cook takes on a machine with that many: all but two, which stay free for the rest, but never under four where there are
+// four (with two, a first build on a CPU of four took 1.6 times as long). 0 (not known): one.
+unsigned cook_threads(unsigned cores);
 struct CookOptions {
     GameCounts game;
     Capacity capacity;
@@ -687,7 +694,7 @@ struct CookOptions {
     // The modules for the game's binding layout (boot: the running build's, ModuleSet). Null: the committed modules. Not owned.
     const ModuleSet* modules = nullptr;
     std::set<std::string> skip_shader_mods;                 // "skipShaderMods": the same for these mods only
-    // Materials are checked and built on several threads (prepare.cpp): threads of them, 0 for all the machine's but two. The result is
+    // Materials are checked and built on several threads (prepare.cpp): at most `threads` of them, 0 for cook_threads. The result is
     // the same whatever the number and the order. read_file, cache.get and cache.put are called from those threads at once; progress and
     // the lookups below (known_material, carried_material) one call at a time, from any of them; record_material from the caller's only.
     // carried_material's record has to stay as it is until the cook ends; known_material's only until its next call.

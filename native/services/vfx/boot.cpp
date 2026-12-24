@@ -1185,7 +1185,7 @@ void build_on_ready(const KilnApi* api, KilnOwner self, const kiln::boot::Input*
                 if (!progress) return;
                 const std::string which = of > 1 ? " (mod " + std::to_string(nth) + " of " + std::to_string(of) + ")" : "";
                 const std::string detail = vfx ? "kiln-vfx: building the VFX of " + mod + which + ": " + name + " (" + std::to_string(done + 1) + " of " + std::to_string(total) + ")"
-                                               : "kiln-vfx: materials " + std::to_string(done) + " of " + std::to_string(total);
+                                               : "kiln-vfx: preparing your mods' materials, " + std::to_string(done) + " of " + std::to_string(total);
                 progress->step(KilnStr{"plugins", 7}, KilnStr{nullptr, 0}, KilnStr{detail.data(), detail.size()}, 0, 0);
             } catch (...) {
             }
@@ -1638,7 +1638,7 @@ kvb::CookResult cook_code(kvb::ModInput m, const std::set<std::string>& named) {
     opt.read_file = &read_all;
     opt.cache = disk_cache();
     opt.game_has_blob = game_has_blob;
-    opt.threads = std::clamp(std::thread::hardware_concurrency(), 3u, 10u) - 2;  // the game is running: at most 8
+    opt.threads = std::min(kvb::cook_threads(std::thread::hardware_concurrency()), 8u);  // the game is running
     // A material the boot build built from the same definition and the same file bytes is not built again (kvb::MaterialRecord):
     // the report is the same, without decoding its textures. The copy is taken under g_mu, the cook runs without it.
     opt.known_material = [copy = kvb::MaterialRecord{}](const std::string& mod, const std::string& name, uint64_t definition) mutable -> const kvb::MaterialRecord* {

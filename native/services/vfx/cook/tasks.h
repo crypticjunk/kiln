@@ -3,6 +3,7 @@
 // keeps what they hold at once bounded. A thread that has nothing to do, or waits for the budget, counts as free: the block encoder
 // takes it for the rows of a level (t_encode_spare).
 #pragma once
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -35,16 +36,21 @@ public:
     }
     // Runs what is queued, and what the tasks add, until nothing is left. tick() runs on the caller's thread about once in `every` while
     // it waits (what it throws is dropped). A task that throws ends the run: those running finish, no other starts, and the first
-    // thing thrown is thrown here. With no thread to be had, the tasks run on the caller's (no tick then).
+    // thing thrown is thrown here. It starts no more threads than there are tasks queued (the rest is spare, for the encoder); a single
+    // task without a tick, and all of them when no thread is to be had, run on the caller's (no tick then).
     void run(std::chrono::milliseconds every, const std::function<void()>& tick) {
-        spare_ = 0;
+        if (queue_.empty()) return;  // no thread of this queue runs yet: nothing to lock
+        const auto wanted = static_cast<unsigned>(std::min<size_t>(threads_, queue_.size()));
+        spare_ = static_cast<int>(threads_ - wanted);
         std::vector<std::thread> pool;
-        pool.reserve(threads_);
-        try {
-            for (unsigned i = 0; i < threads_; ++i) pool.emplace_back([this] { work(); });
-        } catch (...) {
+        if (wanted > 1 || tick) {
+            pool.reserve(wanted);
+            try {
+                for (unsigned i = 0; i < wanted; ++i) pool.emplace_back([this] { work(); });
+            } catch (...) {
+            }
         }
-        spare_ += static_cast<int>(threads_ - (pool.empty() ? 1u : static_cast<unsigned>(pool.size())));
+        spare_ += static_cast<int>(wanted - (pool.empty() ? 1u : static_cast<unsigned>(pool.size())));
         if (pool.empty()) {
             work();
         } else {

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <atomic>
 #include <new>
@@ -612,6 +613,14 @@ static void stored_hash(const fs::path& root) {
     mats["params"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "params": "tex/c.png", "reflectance": "params", "metallic": 0.5})");
     mats["glow"] = kvb::parse_relaxed(R"({"albedo": "tex/c.png", "kind": "emissive", "tint": "#ff8000"})");
     mats["lamp"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "emissive": {"color": "#40ff40", "strength": 3}})");
+    mats["halo"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "emissive": {"map": "tex/c.png", "color": "#ff8000"}})");
+    mats["glowmap"] = kvb::parse_relaxed(R"({"emissive": "tex/d.png"})");
+    mats["shaded"] = kvb::parse_relaxed(R"({"normal": "tex/d.png", "occlusion": "tex/b.png", "metallic": 0.25})");
+    for (const char* kind : {"metal", "cutout", "foliage", "cloth", "dithered"}) {  // each kind's own defaults
+        mats[kind] = ojson::object();
+        mats[kind]["kind"] = kind;
+        mats[kind]["albedo"] = "tex/a.png";
+    }
     write_blocks(dir, mats);
     fs::remove_all(cache);
     std::string all;
@@ -633,6 +642,95 @@ static void stored_hash(const fs::path& root) {
         std::fprintf(stderr, "what fixed inputs give is not what is stored here: a change to the code that makes maps raises kMapsVersion (cook/vfxcook.h; "
                              "kEncoderVersion for the encoder's bytes), then store the new numbers and hash in test_carry.cpp\n");
     CHECK(stored);
+}
+
+// The index cut off at every length (a crash, a full disk) and with single bytes changed: refused, or it reads as what was written.
+static void damaged(const std::string& index) {
+    std::vector<kvb::MaterialRecord> out;
+    std::string why;
+    CHECK(kvb::read_carry_index(index, &out, &why));
+    const std::string good = kvb::carry_index_json(out);
+    size_t taken = 0, wrong = 0;
+    const auto look = [&](const std::string& text) {
+        if (!kvb::read_carry_index(text, &out, &why)) {
+            wrong += out.empty() ? 0 : 1;
+            return;
+        }
+        ++taken;
+        wrong += kvb::carry_index_json(out) == good ? 0 : 1;
+    };
+    for (size_t n = 0; n + 2 < index.size(); ++n) look(index.substr(0, n));  // the last two are "}\n"
+    CHECK(taken == 0);
+    for (size_t i = 0; i < index.size(); ++i)
+        for (const char c : {'\0', ' ', '0', '"', '}', '\xff'}) {
+            std::string text = index;
+            text[i] = c;
+            look(text);
+        }
+    look(std::string(index.size(), '\0'));  // a file whose data never reached the disk
+    CHECK(wrong == 0);
+    std::printf("%-58s %zu cut, %zu bytes changed: none gives another record\n", "a damaged index", index.size() - 2, index.size() * 6);
+}
+
+// Out of memory while textures are being made on many threads: once more with one map at a time, the same result; not a start without
+// effects. When that fails too, the cook throws as it always did.
+static void out_of_memory(const fs::path& root) {
+    const fs::path dir = root / "memory";
+    ojson mats;
+    write_mod(dir, &mats);
+    const kvb::ModInput mod = read_mod("memory-mod", dir);
+    const Start whole = start(mod, root / "memory-cache-1", nullptr);
+    std::atomic<int> failing{1};
+    kvb::CookOptions opt;
+    opt.threads = 4;
+    opt.cache = disk_cache(root / "memory-cache-2");
+    opt.game_has_blob = [](const kvb::ContentHash&) { return true; };
+    opt.read_file = [&](const std::string& p, kvb::Bytes* out, std::string* why) {
+        if (failing.fetch_sub(1) > 0) throw std::bad_alloc();
+        return read_file(p, out, why);
+    };
+    std::string where = "it threw";
+    bool same = false;
+    try {
+        same = same_output(kvb::cook_mods({mod}, opt), whole.r, &where);
+    } catch (const std::bad_alloc&) {
+    }
+    std::printf("%-58s %s\n", "out of memory once", same ? "== with enough of it" : where.c_str());
+    CHECK(same);
+    failing = 1 << 20;
+    bool threw = false;
+    try {
+        kvb::cook_mods({mod}, opt);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+// What the budget of pixels goes by: the size the decoder will make, also in a file that puts another chunk before its header.
+static void picture_size(const fs::path& root) {
+    fs::create_directories(root / "size");
+    write_png(root / "size/a.png", 64, 32, 1);
+    kvb::Bytes png;
+    std::string why;
+    CHECK(read_file((root / "size/a.png").string(), &png, &why));
+    uint32_t w = 0, h = 0;
+    CHECK(kvb::png_size(png, &w, &h) && w == 64 && h == 32);
+    std::vector<uint8_t> first;
+    chunk(first, "CgBI", {0, 0, 0, 4, 0, 0, 0, 4});  // read at a fixed place, it says 4x4
+    png.insert(png.begin() + 8, first.begin(), first.end());
+    w = h = 0;
+    kvb::RawImage image;
+    CHECK(kvb::png_size(png, &w, &h) && w == 64 && h == 32);
+    CHECK(kvb::decode_png(png, 16384, &image, &why) && image.w == w && image.h == h);
+    CHECK(!kvb::png_size(kvb::Bytes(png.begin(), png.begin() + 20), &w, &h) && !kvb::png_size({}, &w, &h));
+}
+
+// The threads of a cook: all but two, but never under four where there are four (Main, 2026-12-24: a first build on four took 1.6 times as
+// long with two).
+static void thread_rule() {
+    const unsigned want[][2] = {{0, 1}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 4}, {6, 4}, {7, 5}, {8, 6}, {16, 14}, {32, 30}};
+    for (const auto& [cores, threads] : want) CHECK(kvb::cook_threads(cores) == threads);
 }
 
 // The number of threads changes nothing: the same output, the same index, and the progress counts to the number of materials.
@@ -713,6 +811,33 @@ static void tasks() {
         }
         CHECK(what == "three");
     }
+    // no more threads than tasks: a single one runs on the caller's when nobody watches (a definition from code), and nothing starts for none
+    {
+        kvb::Tasks t(8);
+        std::set<std::thread::id> on;
+        t.run(std::chrono::milliseconds(1000), {});
+        int spare = -1;
+        t.add([&] {
+            on.insert(std::this_thread::get_id());
+            spare = t.spare();
+            t.add([&] { on.insert(std::this_thread::get_id()); });
+        });
+        t.run(std::chrono::milliseconds(1000), {});
+        CHECK(on.size() == 1 && on.count(std::this_thread::get_id()) && spare == 7);  // the encoder may have the other seven
+    }
+    {
+        kvb::Tasks t(8);
+        std::mutex mu;
+        std::set<std::thread::id> on;
+        for (int i = 0; i < 3; ++i)
+            t.add([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::lock_guard lk(mu);
+                on.insert(std::this_thread::get_id());
+            });
+        t.run(std::chrono::milliseconds(1000), [] {});
+        CHECK(!on.empty() && on.size() <= 3 && !on.count(std::this_thread::get_id()));
+    }
 }
 
 int main(int argc, char** argv) {
@@ -753,17 +878,17 @@ int main(int argc, char** argv) {
     other.replace(other.find("\"format\":2"), 10, "\"format\":3");
     case_("index of another format", mod, cache, &other, 0, 4);
     {
-        // What Kiln 0.2.0-dev.33.31 and older wrote: format 1, with the Kiln build, the game build and the side in the head and the same
+        // What Kiln 0.2.0-dev.27 to 33.30 wrote: format 1, with the Kiln build, the game build and the side in the head and the same
         // records. Its bindings are those of maps code 1, so this update takes it over; a number raised later does not.
         ojson old = ojson::object();
         old["format"] = 1;
         old["encoder"] = kvb::kEncoderVersion;
-        old["kiln"] = "0.2.0-dev.33.31+20261224.abc";
+        old["kiln"] = "0.2.0-dev.33.30+20261224.abc";
         old["game"] = "5d9ef2f1";
         old["side"] = "client";
         old["materials"] = ojson::parse(index)["materials"];
         const std::string format1 = old.dump();
-        case_("an index of Kiln 33.31 and older (format 1)", mod, cache, &format1, kvb::kMapsVersion == 1 ? 4 : 0, kvb::kMapsVersion == 1 ? 0 : 4);
+        case_("an index of Kiln 33.30 and older (format 1)", mod, cache, &format1, kvb::kMapsVersion == 1 ? 4 : 0, kvb::kMapsVersion == 1 ? 0 : 4);
         old["encoder"] = "bc7-0";
         const std::string other_encoder = old.dump();
         case_("an index of another texture encoder", mod, cache, &other_encoder, 0, 4);
@@ -824,8 +949,12 @@ int main(int argc, char** argv) {
     case_("a PNG gone (m2 and m5 read it: today's errors)", mod, cache, &after_update, 2, 0);
 
     stored_hash(root);
+    damaged(first_index);
+    thread_rule();
+    picture_size(root);
     threads(root);
     tasks();
+    out_of_memory(root);
     review_cases(root);
 
     fs::remove_all(root);

@@ -116,14 +116,22 @@ bool power_of_two(uint32_t x) { return x && !(x & (x - 1)); }
 
 }  // namespace
 
-bool decode_png(const Bytes& png, uint32_t max_side, RawImage* out, std::string* why) {
+bool png_size(const Bytes& png, uint32_t* w, uint32_t* h) {
     int iw = 0, ih = 0, comp = 0;
     if (png.size() < 8 || std::memcmp(png.data(), "\x89PNG\r\n\x1a\n", 8) != 0 ||
-        !stbi_info_from_memory(png.data(), static_cast<int>(png.size()), &iw, &ih, &comp)) {
+        !stbi_info_from_memory(png.data(), static_cast<int>(png.size()), &iw, &ih, &comp))
+        return false;
+    *w = static_cast<uint32_t>(iw);
+    *h = static_cast<uint32_t>(ih);
+    return true;
+}
+
+bool decode_png(const Bytes& png, uint32_t max_side, RawImage* out, std::string* why) {
+    uint32_t w = 0, h = 0;
+    if (!png_size(png, &w, &h)) {
         *why = "not a PNG";
         return false;
     }
-    const uint32_t w = static_cast<uint32_t>(iw), h = static_cast<uint32_t>(ih);
     if (!power_of_two(w) || !power_of_two(h)) {
         *why = std::to_string(w) + "x" + std::to_string(h) + " is not a power of two on both sides";
         return false;

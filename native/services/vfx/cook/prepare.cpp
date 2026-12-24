@@ -7,6 +7,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <new>
 
 #include "prepare.h"
 #include "tasks.h"
@@ -22,7 +23,7 @@ constexpr std::chrono::milliseconds kTick{1000};
 // (the encoder, the code that makes maps, the definition text, the map's place, slot and format, and every input file of the material with
 // the hash of its bytes, in material_plan's order). A carry looks it up from this start's definition and this start's hashes of the files,
 // so a record of the index cannot point a material at chains another input made; the entry is a cache entry like a chain (its own checksum,
-// rebuilt when wrong). Maps code 1 is not named, so that the bindings of Kiln 0.2.0-dev.33.31 and older are still found.
+// rebuilt when wrong). Maps code 1 is not named, so that the bindings of Kiln 0.2.0-dev.33.30 and older are still found.
 std::string bind_key(const std::string& definition, size_t index, uint32_t slot, uint8_t format, const std::vector<std::pair<std::string, ContentHash>>& files) {
     std::string s = std::string("kiln-vfx material map\n") + kEncoderVersion + "\n";
     if constexpr (kMapsVersion != 1) s += "maps " + std::to_string(kMapsVersion) + "\n";
@@ -65,11 +66,12 @@ struct Item {
 
 class Prepare {
 public:
-    Prepare(const std::vector<MaterialWork>& work, size_t mods, const CookOptions& opt, const ReadFile& read, unsigned threads)
-        : work_(work), mods_(mods), opt_(opt), read_(read), out_(work.size()), items_(work.size()), tasks_(threads), pixels_(kPixelBytes, tasks_.spare()) {}
+    Prepare(const std::vector<MaterialWork>& work, size_t mods, const CookOptions& opt, const ReadFile& read, unsigned threads, size_t pixel_bytes)
+        : work_(work), mods_(mods), opt_(opt), read_(read), out_(work.size()), items_(work.size()), tasks_(threads), pixels_(pixel_bytes, tasks_.spare()) {}
 
     std::vector<PreparedMaterial> run() {
-        const auto tick = [this] { say("material", nullptr, work_[last_.load()]); };
+        std::function<void()> tick;
+        if (opt_.progress) tick = [this] { say("material", nullptr, work_[last_.load()]); };
         for (size_t i = 0; i < work_.size(); ++i) tasks_.add([this, i] { check(i); });
         tasks_.run(kTick, tick);
         for (size_t i = 0; i < work_.size(); ++i)  // in the order of the materials, so they finish in about that order
@@ -155,10 +157,9 @@ private:
                 in.why = "must be relative, inside the mod's folder";
             } else if (!read_(*job.dir + "/" + r.file[k], &in.png, &in.why)) {
                 in.why = "can't read it (" + in.why + ")";
-            } else if (in.png.size() >= 24) {  // the header's size (decode_png refuses what it does not allow)
-                const auto be = [&](size_t at) { return uint32_t{in.png[at]} << 24 | uint32_t{in.png[at + 1]} << 16 | uint32_t{in.png[at + 2]} << 8 | in.png[at + 3]; };
-                const uint64_t w = be(16), h = be(20);
-                if (w <= kMaxTextureFormatSide && h <= kMaxTextureFormatSide) pixels += static_cast<size_t>(w * h * 4);
+            } else {
+                uint32_t w = 0, h = 0;  // a size decode_png refuses takes nothing
+                if (png_size(in.png, &w, &h) && w <= kMaxTextureFormatSide && h <= kMaxTextureFormatSide) pixels += size_t{w} * h * 4;
             }
         }
         const ByteBudget::Share share(pixels_, pixels);
@@ -391,11 +392,18 @@ private:
 
 }  // namespace
 
+unsigned cook_threads(unsigned cores) { return std::max(cores > 2 ? cores - 2 : 1u, std::min(cores, 4u)); }
+
 std::vector<PreparedMaterial> prepare_materials(const std::vector<MaterialWork>& work, size_t mods, const CookOptions& opt, const ReadFile& read) {
     if (work.empty()) return {};
-    const unsigned cores = std::thread::hardware_concurrency();
-    const unsigned threads = opt.threads ? opt.threads : cores > 2 ? cores - 2 : 1u;
-    return Prepare(work, mods, opt, read, threads).run();
+    const unsigned threads = opt.threads ? opt.threads : cook_threads(std::thread::hardware_concurrency());
+    try {
+        return Prepare(work, mods, opt, read, threads, kPixelBytes).run();
+    } catch (const std::bad_alloc&) {
+    }
+    // Out of memory: again with the pixels of one map at a time (what is done is in the cache). A PC that has room for that gets its
+    // materials; when this fails too, it is the caller's.
+    return Prepare(work, mods, opt, read, threads, 1).run();
 }
 
 }  // namespace kvb
