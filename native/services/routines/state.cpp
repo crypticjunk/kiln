@@ -399,6 +399,7 @@ void Book::pre(uint64_t step, const Resolver& where, const Resolver* saved) {
     for (auto& [npc, a] : assignments_) {
         const uintptr_t dynamic = where ? where(npc) : 0;
         a.present = dynamic != 0;
+        if (!a.present) a.runtime->native_state = 0;
         if (auto h = holds_.find(npc); h != holds_.end() && !(h->second.flags & KILN_ROUTINES_HOLD_PASSIVE)) {
             suspend_for_hold(npc, a);
             a.resumed = false;
@@ -412,15 +413,18 @@ void Book::pre(uint64_t step, const Resolver& where, const Resolver* saved) {
         if (h.flags & KILN_ROUTINES_HOLD_PASSIVE) {
             // since 0.2.0-dev.32.3: decides nothing (the game, or his routine, does); keeps his home
             if (auto s = slot_of.find(npc); s != slot_of.end()) {
+                h.runtime->native_state = 0;
                 keeps(binds[s->second], h.runtime.get(), false);
                 continue;
             }
             Bind b{npc, where ? where(npc) : 0, hold_plan(), false, h.runtime.get()};
+            if (!b.dynamic) h.runtime->native_state = 0;
             keeps(b, h.runtime.get(), false);
             binds.push_back(std::move(b));
             continue;
         }
         Bind b{npc, where ? where(npc) : 0, hold_plan(), true, h.runtime.get()};
+        if (!b.dynamic) h.runtime->native_state = 0;
         b.hold = true;
         b.skip_worker = (h.flags & KILN_ROUTINES_HOLD_SKIP_WORKER) != 0;
         b.get_up = (h.flags & KILN_ROUTINES_HOLD_GET_UP) != 0;    // since 0.2.0-dev.32.3
@@ -466,6 +470,12 @@ void Book::post() {
     }
     for (auto& [npc, a] : assignments_) {
         Runtime& rt = *a.runtime;
+        if (a.present) {
+            // held: the hold's runtime is the one the worker writes
+            if (auto h = holds_.find(npc); h != holds_.end() && !(h->second.flags & KILN_ROUTINES_HOLD_PASSIVE) && h->second.runtime->native_state) {
+                rt.native_state = h->second.runtime->native_state;
+            }
+        }
         const bool manual = rt.manual;
         rt.manual = false;
         if (manual && !a.suspended) {
