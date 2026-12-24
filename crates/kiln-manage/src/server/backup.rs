@@ -1263,9 +1263,10 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
     let changed = matches!(live_save, LiveSave::Changed | LiveSave::Unsure(_));
     let played = (begun || missing.is_some()) && changed;
     // Kiln's records leave before the save: cut in between, the save in its place is the server's own, and the records in
-    // `aside` are that world's, however long it was played since. They go back, and the save stays.
+    // `aside` are that world's, however long it was played since. They go back, and the save stays. (A record of
+    // 0.2.0-dev.33.31 has no file hashes: that the save never left is all this needs.)
     let own = !is_link(&save) && !there(&aside.join("savegame"))
-        && !matches!(live_save, LiveSave::Staged | LiveSave::Unsure(_))
+        && (marker.known_save_files.is_none() || !matches!(live_save, LiveSave::Staged | LiveSave::Unsure(_)))
         && paths.iter().any(|(at, was, live)| *was && *live == save && at == Path::new("savegame"));
     if played && !(own && missing.is_none()) {
         return keep_played(server, marker, aside, &paths, unsure_why);
@@ -1332,18 +1333,20 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
             stays as it is now", marker.backup)
     } else if played {
         let aside_name = aside.file_name().unwrap_or_default().to_string_lossy();
+        // a record without hashes cannot tell whether the world did change
+        let changed_since = if unsure_why.is_none() { ", which changed since" } else { "" };
         match (restored_any, newer) {
             (true, true) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
-                to the world, which changed since: the world stays as it is now, and Kiln's other records of it are back; some \
+                to the world{changed_since}: the world stays as it is now, and Kiln's other records of it are back; some \
                 records were made anew since and stay as they are now, the older ones are {} on the server's Backups page (in {})",
                 marker.backup, aside_name, aside.display()),
             (false, true) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
-                to the world, which changed since: the world stays as it is now, and the records Kiln made anew stay as they are \
+                to the world{changed_since}: the world stays as it is now, and the records Kiln made anew stay as they are \
                 now; the older ones are {} on the server's Backups page (in {})", marker.backup, aside_name, aside.display()),
             (true, false) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
-                to the world, which changed since: the world stays as it is now, and Kiln's records of it are back", marker.backup),
+                to the world{changed_since}: the world stays as it is now, and Kiln's records of it are back", marker.backup),
             (false, false) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
-                to the world, which changed since: the world stays as it is now", marker.backup),
+                to the world{changed_since}: the world stays as it is now", marker.backup),
         }
     } else {
         format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: the world and \

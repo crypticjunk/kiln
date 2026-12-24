@@ -1362,6 +1362,51 @@ fn a_legacy_marker_without_known_files_keeps_both_when_unsure() {
     }
 }
 
+/// A record as 0.2.0-dev.33.31 wrote it has no file hashes. Cut at every step: a save that had not left its place keeps
+/// its records, a missing one is put back, and the backup's copy that arrived stays with today's world on the Backups
+/// page.
+#[test]
+fn a_restore_record_of_0_2_0_dev_33_31_is_settled_at_every_cut() {
+    let (mut records_had_left, mut backup_stays) = (false, false);
+    for at in 1.. {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        if !cut(at, || s.restore(&name).0.unwrap()) {
+            break;
+        }
+        let path = s.dir.join(MARKER);
+        if !path.exists() {
+            continue;
+        }
+        let mut m: serde_json::Value = crate::util::read_json(&path).unwrap().unwrap();
+        m.as_object_mut().unwrap().remove("known_save_files").unwrap();
+        let fields: Vec<&str> = m.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(fields.len(), 5, "{fields:?}");
+        assert!(m["began"].is_i64());
+        crate::util::write_json_atomic(&path, &m).unwrap();
+        records_had_left |= !s.dir.join(WORLD).exists() && std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == b"world of today");
+
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(!path.exists(), "cut {at}: {said}");
+        let save = s.get(SAVE);
+        if save == b"world of today" {
+            assert_eq!(s.get(WORLD), b"records of today", "cut {at}: {said}");
+            assert_eq!(s.get("kiln/data/worlds/ffff0000/1/world.json"), b"a world the backup lacks", "cut {at}: {said}");
+            assert_eq!(s.get("savegame/3ad85aea-1"), b"a slot the backup lacks", "cut {at}: {said}");
+            assert_eq!(s.get(ADMIN), b"admin settings of today", "cut {at}: {said}");
+            assert!(!said.contains("which changed since"), "cut {at}: {said}");
+        } else {
+            backup_stays = true;
+            assert_eq!(save, noise(1), "cut {at}: {said}");
+            assert!(said.contains("Backups page"), "cut {at}: {said}");
+            assert!(s.put_aside().contains(&b"world of today".to_vec()), "cut {at}: {said}");
+            assert!(s.put_aside().contains(&b"records of today".to_vec()), "cut {at}: {said}");
+        }
+    }
+    assert!(records_had_left && backup_stays);
+}
+
 /// A symlink inside `kiln/data` is never followed out of the server folder during restore merge.
 #[cfg(unix)]
 #[test]
