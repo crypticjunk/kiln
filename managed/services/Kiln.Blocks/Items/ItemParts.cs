@@ -66,15 +66,28 @@ internal static class ItemParts
         return h.GameName;
     }
 
-    /// <summary>The effects a hit field means. A name is an on-hit block or a single effect.</summary>
-    public static IReadOnlyList<EffectRef> Hits(this BlockContext ctx, HitsRef? r, string path)
+    /// <summary>A resolved hit/kill trigger: its effects and which targets count.</summary>
+    internal readonly record struct HitSpec(IReadOnlyList<EffectRef> Effects, TriggerTargets Targets = TriggerTargets.All)
     {
-        if (r == null) return [];
-        if (r.Part is not { } part) return r.ToList();
-        if (part.Name is { } name && ctx.Find(name, path) is BlockHandle<EffectBlock>) return [(EffectRef)name];
+        public static readonly HitSpec Empty = new([], TriggerTargets.All);
+        public int Count => Effects.Count;
+    }
+
+    /// <summary>The effects a hit field means. A name is an on-hit block or a single effect.</summary>
+    public static IReadOnlyList<EffectRef> Hits(this BlockContext ctx, HitsRef? r, string path) => ctx.HitsSpec(r, path).Effects;
+
+    /// <summary>The effects and target filter a hit field means.</summary>
+    internal static HitSpec HitsSpec(this BlockContext ctx, HitsRef? r, string path)
+    {
+        if (r == null) return HitSpec.Empty;
+        if (r.Part is not { } part) return new(r.ToList(), TriggerTargets.All);
+        if (part.Name is { } name && ctx.Find(name, path) is BlockHandle<EffectBlock>) return new([(EffectRef)name], TriggerTargets.All);
         var block = ctx.Part(part, path);
+        if (!Enum.IsDefined(block.Targets))
+            throw new BlockError(ctx.Block, $"{path}.targets", $"{block.Targets} is not a target filter (all, creatures, objects)");
         // shown where a hit lands: the same as an effect that only shows it
-        return block.Vfx == null ? block.Effects : [.. block.Effects, new EffectBlock { Vfx = block.Vfx }];
+        IReadOnlyList<EffectRef> effects = block.Vfx == null ? block.Effects : [.. block.Effects, new EffectBlock { Vfx = block.Vfx }];
+        return new(effects, block.Targets);
     }
 
     /// <summary>Where a recipe is crafted: what kiln.content takes for it, the menu that lists it when that isn't the workshop's own,
