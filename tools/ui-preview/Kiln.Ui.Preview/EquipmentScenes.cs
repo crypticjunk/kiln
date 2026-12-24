@@ -16,6 +16,7 @@ internal static unsafe class EquipmentScenes
             Name = id => Names[(int)(id.Value % (uint)Names.Length)],
             Description = _ => "Forged in the old smithies below the Pillars of Creation. Its owner is said to have crossed the Shroud twice.",
             Bonuses = _ => "+12 Mana Regeneration\n+3 % Critical Chance",
+            MoveStatus = static _ => (true, ""),  // as with a server that answers
         };
         view.OpenAt(open);
         Show(r, ui =>
