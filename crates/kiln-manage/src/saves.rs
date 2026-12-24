@@ -590,6 +590,9 @@ pub(super) struct Store<'a> {
     /// When set, `kiln-transient` and `kiln-spawn` files are collected from `<root>/<label>/` (a stashed save set)
     /// rather than from the live game folder.
     world_files_root: Option<&'a Path>,
+    /// When true, the backup source had no `worldFiles` tracking (a pre-1.0 stashed save set), so the backup writes
+    /// `worldFiles: None` and restoring it leaves live transient/spawn files untouched.
+    omit_world_files: bool,
     /// The pinned recovery copy is the oldest pre-mods-off backup made at or after this time (RFC 3339); None: the oldest
     /// of all (a client). See [`prune_in`].
     pin_since: Option<String>,
@@ -609,6 +612,7 @@ pub(super) fn client_store<'a>(dirs: &DataDirs, install: &'a GameInstall, profil
         profile,
         kiln_root: (install.kind == GameKind::Client).then_some(install.path.as_path()),
         world_files_root: None,
+        omit_world_files: false,
         pin_since: None,
     }
 }
@@ -706,13 +710,20 @@ fn prune(dirs: &DataDirs, install: &GameInstall, protect: Option<&str>) -> Resul
 /// made before the game saved the damage. An earlier run's first copy ages out like any other then, so a server that
 /// went without mods again after a game update keeps the copy from before that update's damage.
 pub(super) fn prune_in(store: &Store<'_>, protect: Option<&str>) -> Result<()> {
+    match protect {
+        Some(id) => prune_in_protect(store, &[id]),
+        None => prune_in_protect(store, &[]),
+    }
+}
+
+fn prune_in_protect(store: &Store<'_>, protect: &[&str]) -> Result<()> {
     let auto: Vec<(PathBuf, BackupManifest)> = backups_in(store).into_iter()
         .filter(|(dir, m)| m.backup.reason != BackupReason::Manual && !store.game_roots.iter().any(|r| dir.parent() == Some(r.as_path())))
         .collect();
     let since = store.pin_since.as_deref().unwrap_or("");
     let recovery = auto.iter().rev().find(|(_, m)| m.backup.without_mods.is_some() && m.backup.created.as_str() >= since)
         .map(|(_, m)| m.backup.id.clone());
-    let protected = |m: &BackupManifest| Some(m.backup.id.as_str()) == protect || recovery.as_deref() == Some(m.backup.id.as_str());
+    let protected = |m: &BackupManifest| protect.contains(&m.backup.id.as_str()) || recovery.as_deref() == Some(m.backup.id.as_str());
     let mut kept = auto.iter().filter(|(_, m)| protected(m)).count();
     for (dir, m) in auto {
         if protected(&m) { continue; }
@@ -827,37 +838,39 @@ fn backup_into_checked(
                 entries.push(BackupEntry { dir: d.label.clone(), rel, source: src.display().to_string(), size, sha256 });
             }
         }
-        for attempt in 1..=3 {
-            world_files.clear();
-            let mut copied_wf = Vec::new();
-            let wf_res = (|| -> Result<()> {
-                let collected_wf = match store.world_files_root {
-                    Some(root) => collect_world_files_in_labeled_root(root, expected.is_some())?,
-                    None => collect_world_files(store.kiln_root, saves, None, expected.is_some())?,
-                };
-                for (label, rel, src) in collected_wf {
-                    backup_relative(&rel)?;
-                    #[cfg(test)]
-                    {
-                        tests::check_fault(tests::RestoreStep::BackupWrite(write_idx))?;
-                        write_idx += 1;
+        if !store.omit_world_files {
+            for attempt in 1..=3 {
+                world_files.clear();
+                let mut copied_wf = Vec::new();
+                let wf_res = (|| -> Result<()> {
+                    let collected_wf = match store.world_files_root {
+                        Some(root) => collect_world_files_in_labeled_root(root, expected.is_some())?,
+                        None => collect_world_files(store.kiln_root, saves, None, expected.is_some())?,
+                    };
+                    for (label, rel, src) in collected_wf {
+                        backup_relative(&rel)?;
+                        #[cfg(test)]
+                        {
+                            tests::check_fault(tests::RestoreStep::BackupWrite(write_idx))?;
+                            write_idx += 1;
+                        }
+                        let dst = partial.join(&label).join(&rel);
+                        let (size, sha256) = copy_verified(&src, &dst)?;
+                        crate::durable::flush_file(&dst)?;
+                        copied_wf.push((label.clone(), rel.clone(), src.clone(), size, sha256.clone()));
+                        world_files.push(BackupEntry { dir: label, rel, source: src.display().to_string(), size, sha256 });
                     }
-                    let dst = partial.join(&label).join(&rel);
-                    let (size, sha256) = copy_verified(&src, &dst)?;
-                    crate::durable::flush_file(&dst)?;
-                    copied_wf.push((label.clone(), rel.clone(), src.clone(), size, sha256.clone()));
-                    world_files.push(BackupEntry { dir: label, rel, source: src.display().to_string(), size, sha256 });
+                    verify_transient_pairs(&copied_wf)
+                })();
+                match wf_res {
+                    Ok(()) => break,
+                    Err(e) if e.code == ErrorCode::HashMismatch && attempt < 3 => {
+                        let _ = std::fs::remove_dir_all(partial.join(WORLD_FILE_TRANSIENT));
+                        let _ = std::fs::remove_dir_all(partial.join(WORLD_FILE_SPAWN));
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Err(e) => return Err(e),
                 }
-                verify_transient_pairs(&copied_wf)
-            })();
-            match wf_res {
-                Ok(()) => break,
-                Err(e) if e.code == ErrorCode::HashMismatch && attempt < 3 => {
-                    let _ = std::fs::remove_dir_all(partial.join(WORLD_FILE_TRANSIENT));
-                    let _ = std::fs::remove_dir_all(partial.join(WORLD_FILE_SPAWN));
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(e) => return Err(e),
             }
         }
         if let Some(worlds) = expected {
@@ -906,7 +919,7 @@ fn backup_into_checked(
         game_id: store.game_id.to_string(),
         backup: backup.clone(),
         entries,
-        world_files: Some(world_files),
+        world_files: if store.omit_world_files { None } else { Some(world_files) },
     };
     // a full disk can stop the manifest too: the copied files must not stay behind and take the room a later try needs
     let publish = (|| -> Result<()> {
@@ -1329,15 +1342,36 @@ pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], bac
 
 /// Like [`restore_to`], also returning the pre-restore backup and whether the restored backup omitted `worldFiles`.
 pub fn restore_to_outcome(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], backup_id: &str) -> Result<RestoreOutcome> {
+    restore_to_outcome_checked(dirs, install, saves, backup_id, &|| Ok(crate::proc::find_game(install)?.is_some()))
+}
+
+pub(super) fn restore_to_outcome_checked(
+    dirs: &DataDirs,
+    install: &GameInstall,
+    saves: &[SaveDir],
+    backup_id: &str,
+    running: &dyn Fn() -> Result<bool>,
+) -> Result<RestoreOutcome> {
     let _lock = backup_lock(dirs, install)?;
-    if let Ok(Some(p)) = crate::proc::find_game(install) {
-        return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves").with_detail(serde_json::json!({"pid": p.pid})));
+    if running()? {
+        let err = Error::new(ErrorCode::GameRunning, "quit the game before restoring saves");
+        return Err(match crate::proc::find_game(install) {
+            Ok(Some(p)) => err.with_detail(serde_json::json!({"pid": p.pid})),
+            _ => err,
+        });
     }
     let _core = new_build_lock(&install.path)?;
     // A profile switch that was cut short is settled first: the next start would put its saves over the restored ones.
-    // One that cannot be settled does not keep the player from restoring a backup.
+    // Propagate running-game/busy errors; an unrecoverable switch does not keep the player from restoring a backup.
     if install.kind == GameKind::Client {
-        let _ = profile_saves::recover_pending_locked(dirs, install, saves, &|| Ok(false));
+        if let Err(e) = profile_saves::recover_pending_locked_protect(dirs, install, saves, running, Some(backup_id))
+            && matches!(e.code, ErrorCode::GameRunning | ErrorCode::Busy)
+        {
+            return Err(e);
+        }
+        if running()? {
+            return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves"));
+        }
     }
     restore_in(&client_store(dirs, install, active_profile(dirs, install)), saves, backup_id)
 }
@@ -1347,6 +1381,15 @@ pub fn restore_to_outcome(dirs: &DataDirs, install: &GameInstall, saves: &[SaveD
 /// all together or not at all ([`restore_files_with_aside`]). Returns that pre-restore backup and whether `worldFiles`
 /// were absent.
 fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<RestoreOutcome> {
+    restore_in_protect(store, saves, backup_id, None)
+}
+
+pub(super) fn restore_in_protect(
+    store: &Store<'_>,
+    saves: &[SaveDir],
+    backup_id: &str,
+    also_protect: Option<&str>,
+) -> Result<RestoreOutcome> {
     let (dir, m) = find_in(store, backup_id)?;
     let mut plan: Vec<RestoreInstall> = Vec::new();
     let mut asides: Vec<PathBuf> = Vec::new();
@@ -1420,7 +1463,11 @@ fn restore_in(store: &Store<'_>, saves: &[SaveDir], backup_id: &str) -> Result<R
     let world_files_aside = restore_files_with_aside(&plan, &asides)
         .map_err(|e| Error::new(e.code, format!("{}; pre-restore backup: {}", e.message, before.id)))?;
     // The restore has committed. A pruning failure must not report that restoring the files failed.
-    let _ = prune_in(store, Some(&before.id));
+    let mut protect = vec![before.id.as_str()];
+    if let Some(extra) = also_protect {
+        protect.push(extra);
+    }
+    let _ = prune_in_protect(store, &protect);
     Ok(RestoreOutcome { before, world_files_omitted, world_files_aside })
 }
 
@@ -1906,7 +1953,7 @@ fn server_store<'a>(backup_dir: &Path, server_id: &'a str) -> Store<'a> {
     let starts: ServerStarts = std::fs::read_to_string(dir.join(SERVER_STARTS)).ok()
         .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     Store { write: dir.clone(), roots: vec![dir], game_roots: Vec::new(), game_id: server_id, profile: None, kiln_root: None,
-            world_files_root: None, pin_since: starts.last_with_mods }
+            world_files_root: None, omit_world_files: false, pin_since: starts.last_with_mods }
 }
 
 /// One backup, restore or (0.2.0-dev.32.37) world reset of a server's save at a time (server::reset takes it too).
@@ -2064,7 +2111,7 @@ pub(super) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLoc
 fn new_build_server_store(server: &Path) -> Store<'static> {
     let dir = new_build_dir(server);
     Store { write: dir.clone(), roots: Vec::new(), game_roots: vec![dir], game_id: "server", profile: None, kiln_root: None,
-            world_files_root: None, pin_since: None }
+            world_files_root: None, omit_world_files: false, pin_since: None }
 }
 
 /// A dedicated server's backups by Kiln's core before a new game version's first start (and before restores of them),
