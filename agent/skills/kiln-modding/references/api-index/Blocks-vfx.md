@@ -53,7 +53,7 @@ enum: Alpha, Additive
 - `static operator ==(MaterialAlphaTest left, MaterialAlphaTest right) -> bool`
 
 ## MaterialBlock — A surface on the game's own shaders.
-- `Albedo { get; init; } -> string?` — Colour: a PNG in your mod's folder, sRGB, a power of two on both sides, 4 to 4096.
+- `Albedo { get; init; } -> string?` — Colour: a PNG in your mod's folder, sRGB, a power of two on both sides, 4 to 16384 (above 4096 warns: heavy on memory).
 - `AlphaTest { get; init; } -> MaterialAlphaTest?` — Cut where the albedo's alpha is under this: true is 0.5.
 - `Comment { init; }` — Data files may say it.
 - `ContactShadows { get; init; } -> bool?` — Default true.
