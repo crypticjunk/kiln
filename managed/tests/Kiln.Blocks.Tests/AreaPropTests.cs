@@ -35,7 +35,7 @@ public sealed class AreaPropTests : IDisposable
     }
 
     [Fact]
-    public void Breakable_template_filter_respects_shields_and_SpawnTime_plant_choice()
+    public void Breakable_template_filter_respects_shields_containers_and_SpawnTime_plant_choice()
     {
         var crate = new HashSet<string> { "Destructible", "ColliderResourceComponent" };
         var crop = new HashSet<string> { "Destructible", "SpawnTime" };
@@ -44,6 +44,8 @@ public sealed class AreaPropTests : IDisposable
         var dummy = new HashSet<string> { "Destructible", "Faction" };
         var shielded = new HashSet<string> { "Destructible", "DamageSusceptibility" };
         var root = new HashSet<string> { "Destructible", "DynamicUpgrade" };
+        var chest = new HashSet<string> { "Destructible", "InventorySetup" };
+        var runtimeChest = new HashSet<string> { "Destructible", "Inventory" };
 
         Assert.False(PropAreaGeometry.IsBreakableTemplate(crate.Contains, PropTargets.None));
         Assert.True(PropAreaGeometry.IsBreakableTemplate(crate.Contains, PropTargets.Props));
@@ -52,7 +54,7 @@ public sealed class AreaPropTests : IDisposable
         Assert.False(PropAreaGeometry.IsBreakableTemplate(crop.Contains, PropTargets.Props));
         Assert.True(PropAreaGeometry.IsBreakableTemplate(crop.Contains, PropTargets.PropsAndPlants));
 
-        foreach (var blocked in new[] { altar, ore, dummy, shielded, root })
+        foreach (var blocked in new[] { altar, ore, dummy, shielded, root, chest, runtimeChest })
         {
             Assert.False(PropAreaGeometry.IsBreakableTemplate(blocked.Contains, PropTargets.Props));
             Assert.False(PropAreaGeometry.IsBreakableTemplate(blocked.Contains, PropTargets.PropsAndPlants));
@@ -332,7 +334,7 @@ public sealed class AreaPropTests : IDisposable
     }
 
     [Fact]
-    public void HitProgram_compiles_cleanly_with_AreaPropNext_and_applyDamage()
+    public void HitProgram_compiles_cleanly_with_AreaPropNext_isValidEntity_and_applyDamage()
     {
         var b = AreaPropRuntime.BuildHitProgram();
         var (guid, blob) = b.Build("kiln.blocks");
@@ -340,6 +342,219 @@ public sealed class AreaPropTests : IDisposable
         Assert.NotEmpty(blob);
         var listing = b.Listing.ToString();
         Assert.Contains("kiln.AreaPropNext(", listing);
+        Assert.Contains("isValidEntity(", listing);
         Assert.Contains("applyDamage(", listing);
+        // Both caster (before loop) and each target (before getTransform/applyDamage) are validated.
+        Assert.True(listing.Split("isValidEntity(").Length - 1 >= 2);
+    }
+
+    [Fact]
+    public void ProcessTick_skips_runtime_containers_DisableDestructible_and_walks_multi_hop_parents()
+    {
+        AreaPropRuntime.ResetForTest();
+        var tpl = Guid.NewGuid();
+        var caster = new EntityId(1);
+        var crate = new EntityId(10000);
+        var midPart = new EntityId(10001);
+        var leafCollider = new EntityId(10002);
+        var chest = new EntityId(10003);
+        var disabled = new EntityId(10004);
+        var positions = new Dictionary<EntityId, WorldPosition>
+        {
+            [crate] = new WorldPosition(1, 0, 0),
+            [chest] = new WorldPosition(2, 0, 0),
+            [disabled] = new WorldPosition(3, 0, 0),
+        };
+        AreaPropRuntime.ExistsOf = e => e == caster || positions.ContainsKey(e) || e == midPart || e == leafCollider;
+        AreaPropRuntime.PositionOf = e => positions.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (e, name) =>
+            (e == chest && name == "InventorySetup") ||
+            (e == disabled && name == "DisableDestructible");
+        AreaPropRuntime.InspectOf = e => e switch
+        {
+            _ when e == leafCollider => new EntityInfo(e, Guid.Empty, "Leaf", default, 0, false, 0, null, midPart),
+            _ when e == midPart => new EntityInfo(e, Guid.Empty, "Mid", default, 0, false, 0, null, crate),
+            _ when positions.ContainsKey(e) => new EntityInfo(e, tpl, "Prop", positions[e], 0, false, 0, null, EntityId.None),
+            _ => null,
+        };
+        AreaPropRuntime.IsBreakableTemplateOf = (_, _) => true;
+        AreaPropRuntime.QueryColliders = (_, _, _) =>
+            new EntityQueryResult(true, null, [leafCollider, chest, disabled], 3, false);
+
+        var dispatched = new List<AreaPropRuntime.PropHit>();
+        AreaPropRuntime.DispatchOverride = (_, _, _, hits) => dispatched.AddRange(hits);
+
+        var spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 6, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+        var dmg = new DamageSetup { Wood = 10 }.ToBytes();
+        AreaPropRuntime.EnqueueForTest(new(1, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(10);
+
+        var hit = Assert.Single(dispatched);
+        Assert.Equal(crate, hit.Target);
+    }
+
+    [Fact]
+    public void MergeBursts_keeps_distinct_origins_in_same_impact_separate()
+    {
+        AreaPropRuntime.ResetForTest();
+        var tpl = Guid.NewGuid();
+        var caster = new EntityId(1);
+        var crateA = new EntityId(10000);
+        var crateB = new EntityId(10001);
+        var positions = new Dictionary<EntityId, WorldPosition>
+        {
+            [crateA] = new WorldPosition(0, 0, 0),
+            [crateB] = new WorldPosition(20, 0, 0),
+        };
+        AreaPropRuntime.ExistsOf = e => e == caster || positions.ContainsKey(e);
+        AreaPropRuntime.PositionOf = e => positions.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (_, _) => false;
+        AreaPropRuntime.InspectOf = e => positions.ContainsKey(e)
+            ? new EntityInfo(e, tpl, "Prop", positions[e], 0, false, 0, null, EntityId.None)
+            : null;
+        AreaPropRuntime.IsBreakableTemplateOf = (_, _) => true;
+        AreaPropRuntime.QueryColliders = (center, _, _) => center.X < 10
+            ? new EntityQueryResult(true, null, [crateA], 1, false)
+            : new EntityQueryResult(true, null, [crateB], 1, false);
+
+        var dispatched = new List<AreaPropRuntime.PropHit>();
+        AreaPropRuntime.DispatchOverride = (_, _, _, hits) => dispatched.AddRange(hits);
+
+        var spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 3, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+        var dmg = new DamageSetup { Wood = 10 }.ToBytes();
+
+        // Same ImpactId, Self, Caster, Spec — but two different burst origins (e.g., chain jumps): must NOT merge!
+        AreaPropRuntime.EnqueueForTest(new(7, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.EnqueueForTest(new(7, new EntityId(50), caster, new WorldPosition(20, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(10);
+
+        Assert.Equal(2, dispatched.Count);
+        Assert.Contains(dispatched, h => h.Target == crateA && DamageSetup.From(h.Damage).Wood == 10f);
+        Assert.Contains(dispatched, h => h.Target == crateB && DamageSetup.From(h.Damage).Wood == 10f);
+    }
+
+    [Fact]
+    public void ProcessTick_caps_hits_per_step_and_defers_excess_to_next_step()
+    {
+        AreaPropRuntime.ResetForTest();
+        var tpl = Guid.NewGuid();
+        var caster = new EntityId(1);
+        var props = Enumerable.Range(10000, 90).Select(i => new EntityId((uint)i)).ToArray();
+        var positions = props.ToDictionary(e => e, _ => new WorldPosition(1, 0, 0));
+        AreaPropRuntime.ExistsOf = e => e == caster || positions.ContainsKey(e);
+        AreaPropRuntime.PositionOf = e => positions.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (_, _) => false;
+        AreaPropRuntime.InspectOf = e => positions.ContainsKey(e)
+            ? new EntityInfo(e, tpl, "Prop", positions[e], 0, false, 0, null, EntityId.None)
+            : null;
+        AreaPropRuntime.IsBreakableTemplateOf = (_, _) => true;
+        AreaPropRuntime.QueryColliders = (_, _, _) => new EntityQueryResult(true, null, props, props.Length, false);
+
+        var stepHits = new List<EntityId[]>();
+        AreaPropRuntime.DispatchOverride = (_, _, _, hits) => stepHits.Add(hits.Select(h => h.Target).ToArray());
+
+        var spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 5, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+        var dmg = new DamageSetup { Wood = 10 }.ToBytes();
+
+        var warnings = new List<string>();
+        AreaPropRuntime.WarnSink = warnings.Add;
+        AreaPropRuntime.EnqueueForTest(new(1, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(10);
+        Assert.Single(stepHits);
+        Assert.Equal(AreaPropRuntime.MaxHitsPerStep, stepHits[0].Length);
+        Assert.Single(warnings); // one warning for exceeding MaxHitsPerStep
+
+        AreaPropRuntime.ProcessTick(11);
+        Assert.Equal(2, stepHits.Count);
+        Assert.Equal(90 - AreaPropRuntime.MaxHitsPerStep, stepHits[1].Length);
+        Assert.Equal(90, stepHits[0].Concat(stepHits[1]).Distinct().Count());
+        Assert.Single(warnings); // not repeated on subsequent ticks
+    }
+
+    [Fact]
+    public void ProcessTick_honors_break_protection_and_caps_queries_and_deferred_queue_with_one_warning_each()
+    {
+        AreaPropRuntime.ResetForTest();
+        var tpl = Guid.NewGuid();
+        var caster = new EntityId(1);
+        var protectedProp = new EntityId(10000);
+        var openProp = new EntityId(10001);
+        var laterProtected = new EntityId(10002);
+        var positions = new Dictionary<EntityId, WorldPosition>
+        {
+            [protectedProp] = new WorldPosition(1, 0, 0),
+            [openProp] = new WorldPosition(2, 0, 0),
+            [laterProtected] = new WorldPosition(3, 0, 0),
+        };
+        var denied = new HashSet<EntityId> { protectedProp };
+        AreaPropRuntime.ExistsOf = e => e == caster || positions.ContainsKey(e);
+        AreaPropRuntime.PositionOf = e => positions.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (_, _) => false;
+        AreaPropRuntime.InspectOf = e => positions.ContainsKey(e)
+            ? new EntityInfo(e, tpl, "Prop", positions[e], 0, false, 0, null, EntityId.None)
+            : null;
+        AreaPropRuntime.IsBreakableTemplateOf = (_, _) => true;
+        AreaPropRuntime.IsBreakProtectedOf = (_, prop, _) => denied.Contains(prop);
+        AreaPropRuntime.QueryColliders = (_, _, _) =>
+            new EntityQueryResult(true, null, [protectedProp, openProp, laterProtected], 3, false);
+
+        var dispatched = new List<AreaPropRuntime.PropHit>();
+        AreaPropRuntime.DispatchOverride = (_, _, _, hits) => dispatched.AddRange(hits);
+        var spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 5, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+        var dmg = new DamageSetup { Wood = 10 }.ToBytes();
+
+        // Overlapping bursts defer laterProtected to step 11; protectedProp is skipped immediately.
+        AreaPropRuntime.EnqueueForTest(new(1, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.EnqueueForTest(new(2, new EntityId(51), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(10);
+        Assert.DoesNotContain(dispatched, h => h.Target == protectedProp);
+        Assert.Contains(dispatched, h => h.Target == openProp);
+        Assert.Contains(dispatched, h => h.Target == laterProtected);
+
+        // Protect laterProtected before step 11: its deferred hit must also be blocked.
+        dispatched.Clear();
+        denied.Add(laterProtected);
+        AreaPropRuntime.ProcessTick(11);
+        Assert.DoesNotContain(dispatched, h => h.Target == laterProtected);
+        Assert.Contains(dispatched, h => h.Target == openProp);
+
+        // Cap queries per step and deferred queue with one warning each.
+        AreaPropRuntime.ResetForTest();
+        var manyProps = Enumerable.Range(20000, 700).Select(i => new EntityId((uint)i)).ToArray();
+        var manyPos = manyProps.ToDictionary(e => e, _ => new WorldPosition(1, 0, 0));
+        AreaPropRuntime.ExistsOf = e => e == caster || manyPos.ContainsKey(e);
+        AreaPropRuntime.PositionOf = e => manyPos.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (_, _) => false;
+        AreaPropRuntime.InspectOf = e => manyPos.ContainsKey(e)
+            ? new EntityInfo(e, tpl, "Prop", manyPos[e], 0, false, 0, null, EntityId.None)
+            : null;
+        AreaPropRuntime.IsBreakableTemplateOf = (_, _) => true;
+        AreaPropRuntime.IsBreakProtectedOf = (_, _, _) => false;
+        var queryCalls = 0;
+        AreaPropRuntime.QueryColliders = (_, _, _) =>
+        {
+            queryCalls++;
+            return new EntityQueryResult(true, null, manyProps, manyProps.Length, false);
+        };
+        var warnings = new List<string>();
+        AreaPropRuntime.WarnSink = warnings.Add;
+        var totalHits = 0;
+        AreaPropRuntime.DispatchOverride = (_, _, _, hits) => totalHits += hits.Length;
+        spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 5, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+
+        for (uint id = 1; id <= AreaPropRuntime.MaxQueriesPerStep + 5; id++)
+            AreaPropRuntime.EnqueueForTest(new(id, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(20);
+
+        Assert.Equal(AreaPropRuntime.MaxQueriesPerStep, queryCalls);
+        Assert.Equal(AreaPropRuntime.MaxHitsPerStep, totalHits);
+        Assert.Equal(1, warnings.Count(w => w.Contains("area queries")));
+        Assert.Equal(1, warnings.Count(w => w.Contains("prop hits in one step")));
+        Assert.Equal(1, warnings.Count(w => w.Contains("deferred queue reached")));
     }
 }

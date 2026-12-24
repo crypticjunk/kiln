@@ -50,9 +50,10 @@ internal static class PropAreaGeometry
 
     /// <summary>Template components that disqualify a prop from area prop hitting regardless of <see cref="PropTargets"/>:
     /// creatures/traps/dummies (<c>Faction</c>, <c>DamageSusceptibility</c>), trees/ore (<c>MiningNode</c>),
-    /// crop growth roots (<c>DynamicUpgrade</c>), and Flame Altars (<c>BaseIdComponent</c>).</summary>
+    /// crop growth roots (<c>DynamicUpgrade</c>), Flame Altars (<c>BaseIdComponent</c>), and containers/storage chests,
+    /// display racks and loot chests (<c>InventorySetup</c>, <c>Inventory</c>) so area spells cannot destroy player items.</summary>
     internal static readonly string[] AlwaysExcludedComponents =
-        ["DamageSusceptibility", "Faction", "MiningNode", "DynamicUpgrade", "BaseIdComponent"];
+        ["DamageSusceptibility", "Faction", "MiningNode", "DynamicUpgrade", "BaseIdComponent", "InventorySetup", "Inventory"];
 
     /// <summary>Template component marking crops and wild plants (left untouched under <see cref="PropTargets.Props"/>;
     /// included under <see cref="PropTargets.PropsAndPlants"/>).</summary>
