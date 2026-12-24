@@ -93,7 +93,7 @@ def cut(a, b):
 (out / "repeat_hold_types.h").write_text(cut("struct HitBuf {", "struct Kill {") + cut("struct ReqState {", "std::mutex g_mu;"))
 (out / "repeat_hold_under_test.h").write_text(
     cut("bool god_listed(", "// A villager with a combat body")
-    + cut("// The repeatable hits this kiln.combat holds", "// kiln.combat.damage: the step")
+    + cut("// What a held hit counts for", "// kiln.combat.damage: the step")
     + cut("// A held hit and the game's", "// kiln.creature_control's retired-root deny"))
 PYCODE
 g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I"$here/../../../core/abi" -I"$out" \

@@ -63,7 +63,7 @@
           "layouts": [
             "keen::ecs::DynamicFallDamage.detectedFallDamagePercentage"
           ],
-          "at": "native/services/combat/combat.cpp:1132-1137"
+          "at": "native/services/combat/combat.cpp:1180-1185"
         }
       ],
       "evidence": [
@@ -124,7 +124,7 @@
             "combat/FallCheck",
             "combat/FallStore"
           ],
-          "at": "native/services/combat/combat.cpp:4058-4061"
+          "at": "native/services/combat/combat.cpp:4111-4114"
         }
       ]
     }
