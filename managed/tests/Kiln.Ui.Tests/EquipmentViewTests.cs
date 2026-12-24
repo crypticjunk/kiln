@@ -66,6 +66,24 @@ public sealed class EquipmentViewTests
     private Hit Arrow(UiRect title, int fromRight) =>
         _view.Target(Layout, new Vector2(title.X + title.Width - (fromRight - .5f) * title.Height, title.Y + title.Height / 2));
 
+    [Theory]
+    [InlineData("e:ring", 4, 4)]
+    [InlineData("c:ring", 2, 0)]
+    [InlineData("gone:ring", 0, 0)]
+    [InlineData(null, 0, 0)]
+    public void ItOpensAtTheAskedSlotAndAtTheFirstOneWhenItIsGone(string? slot, int index, int start)
+    {
+        var view = new EquipmentView();
+        view.OpenAt(slot);
+        Assert.True(view.Bind(_sheet));
+        Assert.Equal((index, _sheet.Slots[start].Group), (view.Slot, _sheet.Slots[view.Slot].Group));
+        // Only the opening: a newer sheet keeps what the player selected since.
+        view.ChangeGroup(1);
+        var chosen = _sheet.Slots[view.Slot].FullId;
+        Assert.True(view.Bind(_sheet with { Seq = 18 }));
+        Assert.Equal(chosen, _sheet.Slots[view.Slot].FullId);
+    }
+
     [Fact]
     public void FilterKeepsOriginalIndicesAndAChangedGroupNeverKeepsTheOldChoice()
     {

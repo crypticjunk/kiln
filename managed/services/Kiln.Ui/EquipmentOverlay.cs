@@ -56,6 +56,10 @@ internal static class EquipmentOverlay
             Interlocked.CompareExchange(ref _edge, new Edge(t, pad), null) == null;
     }
 
+    // For a slot's own box in the game's menu (render callback only): the same screen, at that slot. False: not now.
+    internal static bool TryOpenAt(string slot, string device) =>
+        EquipmentOverlayHost.TryRead(out var live) && EquipmentOverlayVisit.TryOpen(live, device, slot);
+
     internal static void Draw(UiDraw ui)
     {
         var version = Interlocked.Read(ref _revision);

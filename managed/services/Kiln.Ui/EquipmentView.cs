@@ -11,16 +11,21 @@ internal sealed partial class EquipmentView
     private readonly int[] _choices = new int[EquipmentSheet.MaxPack];
     private int _slotRow, _packRow;
     private string _note = "";
+    private string? _openAt;
     internal int Slot => _slot;
     internal int Choice => _choice < 0 ? -1 : _choices[_choice];
     internal int Matching => _packCount;
     internal int GroupSize => _end - _start;
     internal int Groups => _groups;
 
+    // The slot (by its full id) to start at. One that is not in the sheet: the first slot, as always.
+    internal void OpenAt(string? slot) => _openAt = slot;
+
     internal bool Bind(EquipmentSheet sheet)
     {
         if (ReferenceEquals(_sheet, sheet)) return false;
-        var old = _sheet?.Slots.ElementAtOrDefault(_slot)?.FullId;
+        var old = _openAt ?? _sheet?.Slots.ElementAtOrDefault(_slot)?.FullId;
+        _openAt = null;
         _sheet = sheet;
         _slotRow = _group = _groups = _slot = 0;
         _choice = -1;

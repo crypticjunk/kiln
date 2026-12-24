@@ -60,7 +60,7 @@ internal sealed class EquipmentOverlayVisit
     private static void Log(string text) => UiEngine.Log(LogLevel.Debug, $"Equipment overlay: {text}");
 
     // From the current render callback only. A rejected open is never retried.
-    internal static bool TryOpen(EquipmentOverlayHost.Snapshot source, string device)
+    internal static bool TryOpen(EquipmentOverlayHost.Snapshot source, string device, string? slot = null)
     {
         EquipmentOverlayVisit? visit = null;
         try
@@ -78,6 +78,7 @@ internal sealed class EquipmentOverlayVisit
             }
             var screen = _screen;
             visit = new EquipmentOverlayVisit(source, owner);
+            visit._body.OpenAt(slot);
             if (Interlocked.CompareExchange(ref _current, visit, null) != null)
             {
                 visit._inputs.Dispose();
