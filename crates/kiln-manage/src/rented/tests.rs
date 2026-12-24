@@ -321,7 +321,7 @@ fn bundle(dirs: &crate::paths::DataDirs, root: &Path, tag: &str, core: &[u8]) ->
     put_local(&s, "core/kiln/kiln-core.dll", core);
     put_local(&s, "core/kiln/kiln.json", b"{}\n");
     put_local(&s, "core/kiln/host/Kiln.Host.dll", b"host");
-    let zip = crate::bundle::create(&s, &root.join(format!("out-{tag}")), &crate::bundle::CreateOptions { source_date_epoch: 1_793_793_600, git: "f01d3a5".into() }).unwrap();
+    let zip = crate::bundle::create(&s, &root.join(format!("out-{tag}")), &crate::bundle::CreateOptions { source_date_epoch: 1_793_793_600, git: format!("f01d3a{tag}") }).unwrap();
     crate::bundle::import(dirs, &zip).unwrap().version
 }
 
