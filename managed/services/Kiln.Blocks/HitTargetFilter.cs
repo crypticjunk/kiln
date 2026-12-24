@@ -25,7 +25,7 @@ internal static class HitTargetFilter
     private static ulong _reader;
     private static long _readerBinding = -1;
 
-    /// <summary>Tests: whether <paramref name="entity"/> has the game's <c>Movement</c> component.</summary>
+    /// <summary>Tests: whether an entity has the game's <c>Movement</c> component.</summary>
     internal static Func<EntityId, bool> HasMovementOf { get; set; } = ReadHasMovement;
 
     /// <summary>The native's handler (runs on the game's Impact job thread). Returns 1 if the entity is a creature or

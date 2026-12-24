@@ -377,7 +377,10 @@ internal sealed unsafe class QueriesFake : IKitFake
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    private static int Entities(QueriesAbi.EntityRequest* req, uint* ids, uint capacity, QueriesAbi.EntityResult* out_)
+    private static int Entities(QueriesAbi.EntityRequest* req, uint* ids, uint capacity, QueriesAbi.EntityResult* out_) =>
+        EntitiesCore(req, ids, capacity, out_);
+
+    private static int EntitiesCore(QueriesAbi.EntityRequest* req, uint* ids, uint capacity, QueriesAbi.EntityResult* out_)
     {
         try
         {
@@ -441,7 +444,7 @@ internal sealed unsafe class QueriesFake : IKitFake
                 out_->Reason = Str("WorldNotReady");
                 return FakeTables.Ok;
             }
-            return Entities(req, ids, capacity, out_);
+            return EntitiesCore(req, ids, capacity, out_);
         }
         catch
         {

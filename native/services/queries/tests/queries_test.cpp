@@ -2428,6 +2428,7 @@ static void test_colliders_by() {
     };
     collider_collect_result = {true, false, true, nullptr, {10, 20, 30}};
     collider_collect_calls = 0;
+    fake_gate.frame_charge = nullptr;
 
     KilnQueryEntityRequest req{};
     req.size = sizeof req;

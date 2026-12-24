@@ -14,7 +14,7 @@ public sealed class HitTargetFilterTests : IDisposable
         HitTargetFilter.NativesOff = static () => false;
     }
 
-    private static ModBlocks NewMod(string id) => new(id, 1);
+    private static ModBlocks NewMod(string id) => new(id, 1) { ManifestClients = "mod" };
 
     private static string ProgramListing(ModBlocks mod) =>
         string.Join("\n---\n", mod.Programs.Values.Select(p => p.Listing));
@@ -44,9 +44,9 @@ public sealed class HitTargetFilterTests : IDisposable
     [Fact]
     public void Default_All_emits_no_HasMovement_and_preserves_bytecode()
     {
-        var modList = NewMod("tf-list");
+        var modList = NewMod("tf-same");
         Compiler.Lower(modList, "mana-kill", new PerkBlock { Name = "Mana Kill", OnKill = [RestoreMana(30)] });
-        var modBlock = NewMod("tf-block");
+        var modBlock = NewMod("tf-same");
         Compiler.Lower(modBlock, "mana-kill", new PerkBlock
         {
             Name = "Mana Kill",
