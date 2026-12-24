@@ -35,10 +35,12 @@ LEAVES = {
     "players/EquipmentVisibility",
     "players/TravelRefusal",
     "render/SkeletonSubmit",
+    "ui/ClipPop",
     "ui/DrawImageColour",
     "ui/DrawImageRef",
     "ui/ErrorRespond",
     "ui/FrameSetSize",
+    "ui/OpacityPop",
     "world/ShroudClear",
 }
 
