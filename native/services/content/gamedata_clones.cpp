@@ -2513,7 +2513,7 @@ bool mirror_init(std::string* err) {
         std::string why;
         uint32_t cap = 0;
         if (!buff_mirror_size(BM.n, room, BM.stride, &cap, &bytes, &why)) return fail(why);
-        BM.array = reinterpret_cast<uintptr_t>(near_alloc_between(lo, hi, bytes));
+        BM.array = reinterpret_cast<uintptr_t>(near_alloc_between(BM.coll, lo, hi, bytes));
         if (BM.array) {
             BM.cap = cap, BM.room = room, BM.expanded = room == kBuffRoomExpanded;
             break;

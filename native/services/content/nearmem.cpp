@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <utility>
 
 namespace kc::nearmem {
 
@@ -491,16 +490,20 @@ bool NearMemory::new_arena(uintptr_t target, uintptr_t need, uintptr_t window, b
     return false;
 }
 
-uintptr_t NearMemory::alloc(uintptr_t target, size_t n) { return alloc_within(target, cfg_.reach, n); }
+uintptr_t NearMemory::alloc(uintptr_t target, size_t n) { return alloc_within(target, cfg_.reach, n, false); }
 
 // A block within (reach - half the span) of the middle of lo..hi is within reach of both ends.
-uintptr_t NearMemory::alloc_between(uintptr_t lo, uintptr_t hi, size_t n) {
-    if (hi < lo) std::swap(lo, hi);
+uintptr_t NearMemory::alloc_between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+    lo = std::min(lo, target), hi = std::max(hi, target);
     const uintptr_t span = hi - lo, half = span - span / 2;
-    return half < cfg_.reach ? alloc_within(lo + span / 2, cfg_.reach - half, n) : 0;
+    if (span && half < cfg_.reach)
+        if (const uintptr_t p = alloc_within(lo + span / 2, cfg_.reach - half, n, true)) return p;
+    return alloc(target, n);
 }
 
-uintptr_t NearMemory::alloc_within(uintptr_t target, uintptr_t reach, size_t n) {
+// `first_try`: alloc(target) follows when this finds nothing, so it says nothing then, and its scan is a short one in whole
+// steps of 64 MB: requests whose spans differ a little share one refusal (new_arena) instead of a scan each.
+uintptr_t NearMemory::alloc_within(uintptr_t target, uintptr_t reach, size_t n, bool first_try) {
     n = (n + 15) & ~size_t(15);
     // Free address space near a resource can be scarce: under Wine the low 4 GB are nearly full. So a target uses the nearest chunk with room, or, when that is far off, a new
     // chunk nearer than it: what a far target leaves free stays for those that can reach nothing else.
@@ -525,7 +528,8 @@ uintptr_t NearMemory::alloc_within(uintptr_t target, uintptr_t reach, size_t n) 
     bool scanned = false;
     if (!found && !commit_failed) {
         scanned = true;
-        if (new_arena(target, need, window, nearest != nullptr)) {
+        const uintptr_t look = first_try ? align_down(window, uintptr_t{1} << 26) : window;
+        if (look && new_arena(target, need, look, first_try || nearest != nullptr)) {
             found = from_arena(target, n, window, false, &base, &size, &commit_failed);
             if (!found && !commit_failed) found = from_arena(target, n, window, true, &base, &size, &commit_failed);
         }
@@ -543,10 +547,11 @@ uintptr_t NearMemory::alloc_within(uintptr_t target, uintptr_t reach, size_t n) 
         note(0, "near memory: chunk " + num(chunks_.size()) + " at " + hex(base) + ", " + num(size / 1024) + " KB, for target " + hex(target));
         return base;
     }
+    if (first_try) return 0;
     // Nothing: say what was seen, once for a neighbourhood (the caller's own line names each definition that goes without).
-    if (!scanned) note(1, failure_text(target, n, reach, window, nullptr, commit_failed));
+    if (!scanned) note(1, failure_text(target, n, window, nullptr, commit_failed));
     else if (!scan_reported_) {
-        note(1, failure_text(target, n, reach, window, &scan_, commit_failed));
+        note(1, failure_text(target, n, window, &scan_, commit_failed));
         const uintptr_t bucket = target >> 26;
         for (Refusal& r : refusals_)
             if (r.bucket == bucket && r.window == window) r.reported = true;
@@ -572,13 +577,12 @@ std::string NearMemory::report() const {
 
 // The failure line. What a person needs to tell "no room" from "did not look far enough": the target, the window, how
 // many regions each side saw and why each side stopped, the largest free run and why it did not fit, and the arenas.
-std::string NearMemory::failure_text(uintptr_t target, size_t n, uintptr_t reach, uintptr_t window, const Scan* sp, bool commit_failed) const {
-    std::string t = "near memory: nothing free within " + (reach < cfg_.reach ? size_text(reach) + " of the middle of what it has to reach, " : std::string("2 GB of ")) + hex(target) +
-                    " for " + num(n) + " bytes (" + num(chunks_.size()) + " chunks)";
+std::string NearMemory::failure_text(uintptr_t target, size_t n, uintptr_t window, const Scan* sp, bool commit_failed) const {
+    std::string t = "near memory: nothing free within 2 GB of " + hex(target) + " for " + num(n) + " bytes (" + num(chunks_.size()) + " chunks)";
     if (sp) {
         const Scan& s = *sp;
         t += ": window " + hex(s.lo) + " to " + hex(s.hi);
-        if (window < reach) t += " (" + size_text(window) + " each way, a chunk further off exists)";
+        if (window < cfg_.reach) t += " (" + size_text(window) + " each way, a chunk further off exists)";
         const auto side = [&](const char* name, const Side& d) {
             std::string x = num(d.regions) + " regions " + name;
             switch (d.stop) {

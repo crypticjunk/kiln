@@ -36,12 +36,14 @@ public:
     ~RealNear() {
         for (const auto& [at, n] : mapped_) munmap(reinterpret_cast<void*>(at), n);
     }
-    // Real read-write memory (zeroed) at `at`, 64 KB aligned. False, and said, when the host has something there already.
+    // Real read-write memory (zeroed) at `at`, 64 KB aligned. False when the host has something there already: the case cannot
+    // run on this host, which is no fault of the code. The line says so, the case returns.
     bool map(uintptr_t at, size_t n) {
         void* p = mmap(reinterpret_cast<void*>(at), n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
         if (p != reinterpret_cast<void*>(at)) {
             if (p != MAP_FAILED) munmap(p, n);
-            std::printf("near_real: cannot map %zu bytes at %p\n", n, reinterpret_cast<void*>(at));
+            std::printf("SKIPPED, not tested here: a case about where near memory lands needs %zu bytes at %p, which this host does not give\n", n,
+                        reinterpret_cast<void*>(at));
             return false;
         }
         mapped_.emplace_back(at, n);
@@ -55,7 +57,9 @@ public:
         return true;
     }
     void* alloc(uintptr_t target, size_t n) { return reinterpret_cast<void*>(memory_.alloc(target, n)); }
-    void* between(uintptr_t lo, uintptr_t hi, size_t n) { return reinterpret_cast<void*>(memory_.alloc_between(lo, hi, n)); }
+    void* between(uintptr_t target, uintptr_t lo, uintptr_t hi, size_t n) {
+        return reinterpret_cast<void*>(memory_.alloc_between(target, lo, hi, n));
+    }
 
 private:
     NoSpace space_;

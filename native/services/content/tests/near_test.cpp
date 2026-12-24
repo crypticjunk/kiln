@@ -1298,26 +1298,30 @@ static void test_between() {
     std::printf("== a block that has to reach two places\n");
     SimSpace sp;
     Logs lg;
-    Config cfg;
     const uintptr_t t = 0x200000000ull;
-    const uintptr_t above = t + 1884 * MB, below = t - 1702 * MB;
+    const uintptr_t above = t + 1884 * MB, below = t - 1702 * MB, far = t + 1500 * MB;
     sp.fill(t - 3 * GB, t + 3 * GB, 4 * MB);
-    NearMemory nm = make(sp, lg, cfg);
+    NearMemory nm = make(sp, lg);
     nm.add(above, 256 * KB);
     nm.add(below, 256 * KB);
     const auto in = [](uintptr_t p, uintptr_t piece) { return p >= piece && p < piece + 256 * KB; };
     const uintptr_t one = nm.alloc(t, 4096);
     CHECK(in(one, below), "one address takes the nearer piece (%llx)", (unsigned long long)one);
-    CHECK(in(nm.alloc_between(t, t, 4096), below), "both ends the same: as alloc");
-    const uintptr_t far = t + 1500 * MB;
-    for (const bool swapped : {false, true}) {
-        const uintptr_t p = swapped ? nm.alloc_between(far, t, 4096) : nm.alloc_between(t, far, 4096);
-        CHECK(in(p, above), "the piece that reaches both, ends given either way round (%llx)", (unsigned long long)p);
-    }
-    CHECK(lg.warnings() == 0, "no warning");
-    CHECK(nm.alloc_between(t - 1500 * MB, t + 1500 * MB, 16) == 0, "no piece reaches both and nothing is free between them");
-    CHECK(contains(lg.warning(), "of the middle of what it has to reach"), "%s", lg.warning() ? lg.warning()->c_str() : "(none)");
-    CHECK(nm.alloc_between(t - 2100 * MB, t + 2100 * MB, 16) == 0, "further apart than any place reaches");
+    CHECK(in(nm.alloc_between(t, t, t, 4096), below), "nothing else to reach: as alloc");
+    CHECK(in(nm.alloc_between(t, far, far, 4096), above), "the piece that reaches both");
+    CHECK(in(nm.alloc_between(far, t, t, 4096), above), "and from the other one");
+    // no piece reaches both and nothing is free between them, or no place could: what alloc gives (33.30's place)
+    CHECK(in(nm.alloc_between(t, t - 1500 * MB, t + 1500 * MB, 4096), below), "no place for all: the one near the target");
+    const uint64_t asked = sp.queries;
+    CHECK(in(nm.alloc_between(t, t - 1500 * MB, t + 1500 * MB + 128 * KB, 4096), below), "nor for a span a little wider");
+    CHECK(sp.queries == asked, "which does not walk the address space again (%llu more)", (unsigned long long)(sp.queries - asked));
+    CHECK(in(nm.alloc_between(t, t - 2100 * MB, t + 2100 * MB, 4096), below), "further apart than any place reaches: the same");
+    CHECK(lg.warnings() == 0, "a first try that finds nothing is not a failure: %s", lg.warning() ? lg.warning()->c_str() : "");
+    Logs none;
+    NearMemory empty = make(sp, none);
+    CHECK(empty.alloc_between(t, far, far, 16) == 0, "no memory at all");
+    CHECK(none.warnings() == 1 && none.warning()->find("nothing free within 2 GB of ") != std::string::npos, "one line, alloc's own (%d)",
+          none.warnings());
 }
 
 int main() {
