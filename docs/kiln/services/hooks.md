@@ -67,21 +67,24 @@ with the game's own signature, uses `wrap` (the last member of the table; C# mod
   keep the module loaded. Faults in a wrapper are not caught.
 
 ```cpp
-#include "game_functions/ui.g.h"  // kiln::gate::functions::ui::commandLoop and the service's table
+#include "game_functions/ui.g.h"  // kiln::gate::functions::ui::playStateUi and the service's table
 
-static void (*g_next)(void* application);  // the rest of the chain, then the game
-static void MyCommandLoop(void* application) {
-    // before the game's command pump
-    g_next(application);
-    // after it
+static void (*g_next)();  // the rest of the chain, then the game
+static void MyPlayStateUi() {  // the game builds its whole in-game UI in here, once per frame
+    // before the game's UI
+    g_next();
+    // after it, with the widget tree still open
 }
 
 // At start, with gf = the kiln.gate.functions table and self = your owner:
 KilnHandle wrap = 0;
 if (gf->header.size >= offsetof(KilnGateFunctionsApi, wrap) + sizeof(gf->wrap))
-    gf->wrap(self, kiln::gate::functions::ui::commandLoop::kStableId, nullptr,
-             reinterpret_cast<void*>(&MyCommandLoop), reinterpret_cast<void**>(&g_next), &wrap);
+    gf->wrap(self, kiln::gate::functions::ui::playStateUi::kStableId, nullptr,
+             reinterpret_cast<void*>(&MyPlayStateUi), reinterpret_cast<void**>(&g_next), &wrap);
 ```
+
+Several mods can wrap this one function, each with a function of its own. When one of them leaves, a frame that is
+already inside its wrapper finishes there, and the other mods miss no frame.
 
 `call` and the game's own calls run every wrapper. `call_ex` with `BYPASS_ALL` or `DOWNSTREAM`, and `prepare_call` with
 them, start at Kiln's link once the function has had a subscriber, so wrappers above it are skipped. `state/hooks.json`

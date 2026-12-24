@@ -53,8 +53,9 @@
  *    KILN_GF_TAP_MODIFY, the runtime enforces write_mask: any register outside write_mask is restored to its pre-tap
  *    value after the callback returns.
  *  - Every subscription is owner-scoped. revoke_owner(owner) removes every entry and tap subscription of that owner,
- *    and every wrapper (see wrap below). If destroy_user is provided in KilnGameFuncSubDesc / KilnGameFuncTapDesc, Kiln invokes destroy_user(user) only
- *    after the subscription is removed and all in-flight invocations referencing it have completed.
+ *    and every wrapper (see wrap below). If destroy_user is provided in KilnGameFuncSubDesc / KilnGameFuncTapDesc,
+ *    Kiln invokes destroy_user(user) only after the subscription is removed and all in-flight invocations referencing
+ *    it have completed.
  *  - Faults: a subscriber whose callback faults (structured exception or C++ exception) is switched off for good, with
  *    every other entry and tap subscription its owner holds on the same function (not for owner 0), and kiln.log names
  *    it. If on_disabled is provided (descriptor tail), Kiln calls on_disabled(handle, user) once for each subscription
