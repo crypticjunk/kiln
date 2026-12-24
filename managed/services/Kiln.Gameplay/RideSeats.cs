@@ -491,16 +491,22 @@ public static class RideSeats
 
     internal static void RegisterOperatorCommand()
     {
-        var previous = ModContext.CurrentMod;
-        ModContext.CurrentMod = null;
         try
         {
-            RegisterOperatorCommand(Seats);
+            AsKiln(static () => RegisterOperatorCommand(Seats));
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException)
         {
             Backend.Current.Log(0, LogLevel.Warn, $"kiln rides: operator command unavailable: {e.Message}");
         }
+    }
+
+    // Runs it under Kiln's own name, whichever mod's call led here.
+    private static T AsKiln<T>(Func<T> run)
+    {
+        var previous = ModContext.CurrentMod;
+        ModContext.CurrentMod = null;
+        try { return run(); }
         finally { ModContext.CurrentMod = previous; }
     }
 
@@ -762,10 +768,8 @@ public static class RideSeats
 
     // Under Kiln's own name, which kiln.world declares CurrentTransform for (no mod has to): the rider's own mod may be gone.
     // A write of World.SetTransformScale's kind, but not one of a mod's: nothing keeps it beside the save.
-    private static unsafe Task<string?> WriteSize(EntityId rider, Vector3 size)
+    private static Task<string?> WriteSize(EntityId rider, Vector3 size) => AsKiln(() =>
     {
-        var previous = ModContext.CurrentMod;
-        ModContext.CurrentMod = null;
         try
         {
             var layout = TransformScale.Require();
@@ -779,8 +783,7 @@ public static class RideSeats
         {
             return Task.FromResult<string?>(e.Message);
         }
-        finally { ModContext.CurrentMod = previous; }
-    }
+    });
 
     private sealed class LiveRide : IRideBinding
     {
