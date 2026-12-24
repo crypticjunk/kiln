@@ -13,6 +13,7 @@ game's program registration; every other service registers programs through it.
 | Managed | `managed/services/Kiln.World/` → `kiln/host/Kiln.World.dll` (`Kiln.World`, `Kiln.Teleport`, `Kiln.EntitySet`) |
 | Capability | `world.tracked_writes` (managed, follows the session; [caps.md](caps.md)) |
 | Far area | `native/core/abi/services/kiln_world_area.h` (`kiln.world.area` v1, since 0.2.0-dev.32.14), `sigdb/symbols/server.d/world-area.json`, row `world.keep_area` ([Keeping a far area](#keeping-a-far-area-since-020-dev3214)) |
+| Visibility range | `native/core/abi/services/kiln_world_relevance.h` (`kiln.world.relevance` v1, since 1.0), `sigdb/symbols/server.d/world-relevance.json`, row `world.relevance_range` ([Per-template visibility range](#per-template-visibility-range-since-10)) |
 | Test mods | `mods/tests/world-test/`, `mods/tests/world-writes-test/` (tracked writes, three boots) |
 | Evidence | `docs/re/world.md` |
 
@@ -339,6 +340,60 @@ joined player's game simply receives what the server sends.
 kiln-world.dll: `keep(owner, &req, &reply)`, `renew`, `release` (tick thread), `info`, `parts`, `status` (any thread).
 The sites are Town Portals 2.0.4's (GreeneyeDS / Greeneye0, MIT): `sigdb/symbols/server.d/world-area.json`,
 [docs/re/world.md](../../re/world.md#keeping-a-far-area-since-020-dev3214).
+
+### Per-template visibility range (since 1.0)
+Sets the horizontal replication distance in metres for all creatures of a template on the server world, overriding the
+game's fixed 100 m normal and 200 m `farCulling` distances. Server-only (dedicated server and the server world of a
+hosted game); works with older and unmodified clients because the wire format is unchanged.
+
+Mods configure it through the [`creatures` registry](../modding/registries/creatures.md) (`visibilityRange`, data pack
+or C# `OnRegistry` / `Registries.Change`) or on a [`CreatureBlock`](../modding/npc-blocks.md#visibility-range-visibilityrange-since-10)
+(`VisibilityRange`, JSON `"visibilityRange"`). When both are set for a template, the `creatures.visibilityRange`
+registry value wins. `0` or unset restores the game's own rule (100 m, 200 m with `farCulling`, or infinite with
+`alwaysRelevant`).
+
+```csharp
+if (World.RelevanceRangeAvailable)
+{
+    float configured = World.GetTemplateVisibilityRange(templateGuid);    // any thread: 0 = game's own rule
+    CreatureVisibilityRange? live = World.GetEntityVisibilityRange(entity); // server tick thread
+    if (live is not null) Log.Info($"{live.DisplayName}, source {live.Source}");
+}
+```
+
+- **Read it back.** `World.GetTemplateVisibilityRange(Guid)` (any thread) reads the active custom range in metres for a
+  template (0 when following the game's rule). `World.GetEntityVisibilityRange(EntityId)` (server tick thread; throws
+  `KilnUnavailableException("world.relevance_range")` when off) and `CreatureRef.VisibilityRange` /
+  `CreatureRef.VisibilityRangeInfo` read a live creature's `CreatureVisibilityRange` (`EffectiveMeters`, `CustomMeters`,
+  `Source`: `Normal`, `FarCulling`, `AlwaysRelevant`, `Custom`; `Template`, `HasTemplate`, `Hooked`, `DisplayName`).
+  `World.RelevanceRangeStatus` (any thread) reports hook state, active template/entity counts, scalar vs AVX2 hits,
+  observer scans and faults.
+- **Lazy hooks and isolation.** Nothing is hooked until a mod sets a non-zero `visibilityRange` (mods that do not use it
+  pay zero hook cost). On the first non-zero value, `kiln-world.dll` installs hooks on `world/ObserverList`,
+  `world/RelevanceScalar` and `world/RelevanceAvx2` atomically; if any hook fails to install or faults at run time, only
+  `world.relevance_range` turns off with a reason (never affecting other `kiln.world` features or other services). Only
+  the server world is observed and adjusted; a hosted client world is never touched.
+- **Game rules preserved.** Runs on both the scalar and AVX2 relevance loops; scales each player's custom distance by
+  that player's live adaptive send factor (`normalRadius / 100`); checks both each player's main position and second
+  streaming point (hot point); applies the game's ±2 m enter/leave hysteresis per player slot against the prior frame's
+  mask; handles multiple players at different distances independently; never restricts `alwaysRelevant` entities; leaves
+  the 20 m client prediction mask untouched; tracks entity id reuse via a per-observer-pass snapshot; and cleans up
+  automatically on hot reload, mod unload and world stop.
+- **No upper limit, and real-world bounds.** Kiln enforces no upper cap: values above 400 m log one warning per owner
+  and run as asked. Past about 242–258 m from every player the server's area sleeps so AI and flight pause
+  (`World.KeepAreaLoaded` without a player keeps scene cells and prevents creature despawn, but does not pin 128 m
+  voxel tiles or keep `actor_is_ready_for_gameplay` / `CreatureControl` flight running; with a `playerSlot`,
+  `KeepAreaParts.Relevance` occupies that player's single hot point). Volumetric fog fades contrast around 350 m, and
+  replicated creatures add client animation and network cost proportional to creature count × players
+  ([limits](../modding/limits.md#known-to-work-and-above-it)).
+- **Capabilities.** `world.relevance_range` (`World.RelevanceRangeCapability`, guard `World.RelevanceRangeAvailable`),
+  plus registry field row `registry.creatures.visibilityRange`.
+- **Native.** `kiln.world.relevance` v1 (`native/core/abi/services/kiln_world_relevance.h`) in `kiln-world.dll`:
+  `available`, `set_template`, `clear_owner`, `set_registry`, `get_template`, `get_entity`, `status`. Evidence and build
+  addresses: [docs/re/world.md](../../re/world.md#per-template-visibility-range-since-10).
+- **Not yet seen in a real game:** client-side rendering and animation of creatures replicated past 200 m (server-side
+  unit tests cover scalar, AVX2, hysteresis, multi-player, send-factor, hot-point, id-reuse, reload and fault paths;
+  server-only lab scenario `far-creatures` is prepared for the end-phase trial).
 
 ### The admin contract (Kiln.Admin)
 | Admin op | kiln.world |

@@ -18,6 +18,13 @@ in the world (kiln.creatures keeps its per-creature setters for that). Select by
   [storage](storage.md) registry's `loot.*`.
 - `kind`, `arsenal`, `tameable` and `favoriteBait` are read-only. The wild animals' taming: `tamingSteps`
   ([taming guide](../taming.md)).
+- `visibilityRange` (since 1.0, metres, server-only): horizontal distance at which the server replicates creatures of
+  this template to players, on both unmodified and Kiln clients (overrides `CreatureBlock.VisibilityRange` when set;
+  `0` leaves the game's own rule: 100 m, 200 m with `farCulling`, or infinite with `alwaysRelevant`). Takes effect at
+  once for existing and new creatures. Kiln sets no upper limit; values above 400 m log one warning per owner and run as
+  asked. Past about 242–258 m from every player the server's area sleeps (AI and flight pause), around 350 m volumetric
+  fog fades contrast, and large counts add per-creature × per-player animation and network cost
+  ([limits](../limits.md#known-to-work-and-above-it), [world](../../services/world.md#per-template-visibility-range-since-10)).
 
 ## Edit it from C#
 
@@ -69,7 +76,7 @@ the white wild dog takes 3 pettings to tame:
 
 This is [`mods/samples/RegistryEdits`](../../../../mods/samples/RegistryEdits/content/creatures.json)'s pack. `level`,
 `levelMax`, `faction`, `scale`, `xp`, `damage.multiplier`, `resist.*`, `speed.*` and `loot.*` reach creatures that **spawn after**
-the edit; `health.*`, `damage.perPlayer`, `sight.*` and `tamingSteps` are read at once by every creature of the entry.
+the edit; `health.*`, `damage.perPlayer`, `sight.*`, `tamingSteps` and `visibilityRange` are read at once by every creature of the entry.
 `sight.*` (since round 3 also `coneAngle`, `nightFactor`, `waterFactor`, `knownTargetFactor` and `engageRangeMoving`) are the
 AI's sight check: how far and how wide an enemy sees, by night and in water, and when it engages at once.
 
@@ -88,5 +95,5 @@ creatures unchanged. A pack with only creature edits is `clients: none`
   of its mod too.
 - A creature already in the world keeps the values it spawned with (see the field's note).
 - `levelMax` lower than before may load a saved creature at a lower level (a warning in `registry.json`).
-- Not yet seen in a real game: creature, faction and speed edits in play on a joined server, and the taming steps a real
-  animal takes after `tamingSteps`.
+- Not yet seen in a real game: creature, faction and speed edits in play on a joined server, the taming steps a real
+  animal takes after `tamingSteps`, and a real client rendering a creature replicated past 200 m via `visibilityRange`.
