@@ -371,10 +371,27 @@ counts:
 | `TriggerTargets.Objects` (`"objects"`) | Props and objects only: entities without `Movement` |
 
 Kiln checks `Movement` rather than `Faction`, because traps, nests and training dummies carry a faction even though they
-are not creatures. When `Targets` is `All`, programs compile byte-identically to before; when `Creatures` or `Objects`
-is set, generated `OnHit`/`OnKill` programs call Kiln's synchronous native [`kiln.HasMovement`](../services/abilities.md#kilnhasmovement-since-10)
-and `OnHitDealt` checks the same component on the server. It holds across melee swings, projectiles, spells, zone ticks
-and abilities alike.
+are not creatures. When `Targets` is `All`, programs compile byte-identically to before (no `kiln.HasMovement` call is
+emitted and no new hook or query runs); when `Creatures` or `Objects` is set, generated `OnHit`/`OnKill` programs call
+Kiln's synchronous native [`kiln.HasMovement`](../services/abilities.md#kilnhasmovement-since-10) and `OnHitDealt` checks
+the same component on the server. It holds across melee swings, projectiles, spells, zone ticks and abilities alike.
+
+What `Movement` classifies (read from the server template data of build 27410843 across all 12,454 templates; **not yet
+tried in a live game**):
+
+| Entity kind | Has `Movement` in game data | Counted as |
+|---|---|---|
+| Players | 4/4 templates (plus player entity-id fast path) | `Creatures` |
+| Enemies and bosses | 552/552 enemy templates, 58/58 boss templates | `Creatures` |
+| Flying creatures | 84/84 flying templates | `Creatures` |
+| Wildlife | 94/94 wildlife templates | `Creatures` |
+| Tamed animals | 59/59 animal templates | `Creatures` |
+| Villagers / living NPCs | 117/117 living NPC templates (shrine and Flame Altar props with NPC metadata lack `Movement`) | `Creatures` (shrines/altars: `Objects`) |
+| Multi-part bosses | Child collider/weakspot parts lack `Movement`, but `OnHit`/`OnKill` (`targetRootEntity`) and `OnHitDealt` (`RootTarget`) check the root boss entity, which has `Movement` | `Creatures` |
+| Training dummies | 0/9 dummy templates (`Faction` + `Destructible`, no `Movement`) | `Objects` |
+
+Two non-creature helper templates in the game's data (`Prop_Player_Ally_Totem_Ice_AOE` and `2_Player_Building_Spark`)
+also carry `Movement` and classify as `Creatures` if ever hit.
 
 ```csharp
 var siphon = Blocks.Define("soul-siphon", new PerkBlock
@@ -393,8 +410,10 @@ var siphon = Blocks.Define("soul-siphon", new PerkBlock
 ```
 
 **Older Kiln and clients.** Trigger evaluation runs on the server, so vanilla and 0.2.0-dev.33.x clients work unchanged
-against a 1.0 server. A 0.2.0-dev.33.x server refuses `"targets"` in JSON as an unknown field; without `abilities.natives.sync`
-on an older native runtime, `kiln.HasMovement` cannot register and the filter returns no match.
+against a 1.0 server. A 0.2.0-dev.33.x server refuses `"targets"` in JSON as an unknown field. When
+`abilities.natives.sync` is unavailable at compile time, Kiln logs one warning and compiles the trigger unfiltered so it
+matches all targets as before rather than faulting the program; if `world.concurrent` is off at runtime on a degraded
+build, `kiln.HasMovement` logs a warning and treats non-player entities as objects.
 
 ### Ground-aimed spells (`cast.aim`)
 Since 0.2.0-dev.32.37 `Cast.Aim = CastAim.Ground` (JSON `"cast": { "aim": "ground" }`) gives a spell the game's ground ring, the
@@ -499,16 +518,30 @@ Blocks.Define("shatter-nova", new SpellBlock
 ```
 
 - **What counts as a prop.** Kiln checks each candidate's template once and caches it: templates with `Destructible` and
-  none of `DamageSusceptibility`, `Faction`, `MiningNode`, `DynamicUpgrade` or `BaseIdComponent`. Harvestable trees,
-  rocks and ore nodes carry `MiningNode` and stay out of area `HitProps` (use `Harvesting` for mining nodes).
-  Breakable plants whose template carries `SpawnTime` are skipped under `PropTargets.Props` and hit under
-  `PropTargets.PropsAndPlants`.
-- **How hits are dealt.** Programs call [`kiln.AreaProps` and `kiln.AreaPropNext`](../services/abilities.md#kilnareaprops-and-kilnareapropnext-since-10),
+  none of `DamageSusceptibility`, `Faction`, `MiningNode`, `DynamicUpgrade`, `BaseIdComponent`, `InventorySetup` or
+  `Inventory` (and skips props carrying `DisableDestructible`, `InventorySetup` or `Inventory` at runtime). Player
+  storage chests, display racks, weapon stands, armor mannequins and loot chests carry `InventorySetup` and are never
+  targeted, so area spells cannot destroy containers or lose players' items. Harvestable trees, rocks and ore nodes
+  carry `MiningNode` and stay out of area `HitProps` (use `Harvesting` for mining nodes). Breakable plants whose
+  template carries `SpawnTime` are skipped under `PropTargets.Props` and hit under `PropTargets.PropsAndPlants`.
+- **How hits are dealt, protection and work caps.** Programs call [`kiln.AreaProps` and `kiln.AreaPropNext`](../services/abilities.md#kilnareaprops-and-kilnareapropnext-since-10),
   backed by [`Queries.CollidersInBox`](../services/queries.md#colliders-and-props-since-10) (`queries.collider_volume`)
   and exact shape filtering (circle, ring, cone, line, ground-following line, beam). Each prop takes at most one hit per
-  server step; extra hits in the same step defer to the next step and skip props that moved or broke. Damage runs
-  through the game's own `applyDamage` with the caster as root, so Flame Altar base permissions, destructibility and
-  protected zones follow the same rules as a player's own melee swing.
+  server step. Damage runs through the game's own `applyDamage` with the caster as root (after checking `isValidEntity`
+  on caster and target), so vanilla Flame Altar base permissions (`CanEditBase` / `CanEditWorld`) apply to players
+  identically to a melee swing. Before dispatching each hit (including deferred hits), Kiln also checks
+  `Gameplay.Protect` zones and `Gameplay.ProtectObject` rules (`GameplayActions.Break`); for non-player casters
+  (summons, companions, NPCs), Kiln checks Break zones as `Gameplay.Unowned`, active Break protected objects and active
+  (non-abandoned) vanilla Flame Altar bases (`Build.Bases`) so summons cannot bypass base protection.
+- **Per-step cap and deferral.** At most **64 prop hits** are dispatched per server step across all casters and at most
+  **32 merged area bursts** run broad-phase queries per step. Hits beyond 64 in one step, or overlapping hits on a prop
+  already struck in that step, are **deferred to the next step** in FIFO order (up to **512 queued**, expiring after
+  8 steps, re-checked to still stand within 0.5 m and remain unprotected), logging **one warning per world** the first
+  time the cap is reached. Area bursts beyond 32 merged bursts/step (or 256 raw bursts queued before a tick) and
+  deferred hits beyond 512 are **left out**, each logging **one warning per world**.
+- **Not yet tried in a live game.** Template classification, container exclusion, protection checks, work caps and
+  `applyDamage` permission paths are verified from server template/binary data and offline unit tests; live server
+  verification inside another player's base and dense bases is still pending.
 - **Older Kiln and clients.** Prop breaking happens on the server; vanilla and 0.2.0-dev.33.x clients see broken props
   and drops replicate normally. A 0.2.0-dev.33.x server refuses `"hitProps"` in JSON as an unknown field. When
   `queries.collider_volume` or `abilities.natives.sync` is unavailable, `HitProps` hits no props and leaves creature

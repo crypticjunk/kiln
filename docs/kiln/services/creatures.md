@@ -335,10 +335,10 @@ if (Creatures.Of(guard).LastNoise is { } heard)
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `position` | — | World position in metres (must be finite) |
-| `range` | — | Hearing range in metres (> 0, finite); each creature scales this by its own `listenRangeFactor` (and sleeping factor) and applies weather/occlusion |
+| `position` | — | World position in metres (must be finite and within `+/- 1,000,000 m`; NaN, infinity or out-of-range coordinates throw `ArgumentException`) |
+| `range` | — | Hearing range in metres (> 0, finite); each creature scales this by its own `listenRangeFactor` (and sleeping factor) and applies weather/occlusion. Game data uses up to **50 m** (`OnDestroy.noiseRange`, with footsteps 3–25 m and sequences 3–7 m); values above 50 m log one warning per world and still emit |
 | `source` | `EntityId.None` | Optional entity that made the noise; if live, Kiln copies its `EntityTagContainer` tags into the event on the tick thread, and the game skips notifying the source itself or its guarded entity |
-| `awareness` | `Creatures.DefaultNoiseAwareness` (`0.1f`) | Awareness gain added to listeners (`>= 0`, finite; `0.1f` is the game's default) |
+| `awareness` | `Creatures.DefaultNoiseAwareness` (`0.1f`) | Awareness gain added to listeners (`>= 0`, finite; `0.1f` is the game's default, game data uses up to `0.2`, full enemy awareness bar is `1.0`). Values above `1.0` log one warning per world and still emit |
 | `sneaking` | `false` | Sets `NoiseEventFlag.IsSneaking` on the emitted event |
 
 **When to use which:**
@@ -355,13 +355,23 @@ when the creature has heard no noise, has no `DynamicEnemy01BehaviorState`, or n
 when a creature hears a noise and switches state, subscribe to `CreatureStateEvent` and check
 `StateCondition.NoiseHeard` / `EnemyState.ReactToNoise`.
 
+- **Lifetime and despawned sources.** Each `MakeNoise` call queues a one-shot `NoiseEvent` emitted in the next
+  simulation step (never stays active across steps; any pending noises are cleared when a server world stops or starts).
+  After the noise's source entity despawns, `CreatureRef.LastNoise` still returns the last heard `Position` (and
+  `ReactPosition` if recorded), with `Source == EntityId.None` and a `"Noise at (...)"` `DisplayName`.
 - **Wildlife and villagers.** The game's `DynamicWildlife` component stores no separate heard-noise position or source
   entity, and villagers have no `DynamicEnemy01BehaviorState`, so `CreatureRef.LastNoise` returns `null` for wildlife,
   villagers and players.
-- **Older Kiln and clients.** Server tick thread only (`creatures.commands`). Vanilla and 0.2.0-dev.33.x clients see
-  creatures turn and walk to investigate normally because all AI state replicates from the server. On an older native
-  `kiln.creatures` table (size below 592 bytes) or when `creatures.commands` is unavailable, `MakeNoise` and `LastNoise`
-  throw `KilnUnavailableException`.
+- **Capabilities, older Kiln and clients.** Server tick thread only; late calls after a mod unloads return without
+  acting (`null` for `LastNoise`). `Creatures.MakeNoise` requires `creatures.commands` (through its dedicated
+  `kiln_creatures_noise` ECS program so an absent `NoiseEvent` leaves other creature commands working) and
+  `creatures.reflection` (`NoiseEvent` layout). `CreatureRef.LastNoise` requires only `creatures.reflection`
+  (`DynamicEnemy01BehaviorState` noise fields) and works without `creatures.commands`. Vanilla and 0.2.0-dev.33.x
+  clients see creatures turn and walk to investigate normally because all AI state replicates from the server. On an
+  older native `kiln.creatures` table (size below 592 bytes) or when the required reflection/program is unavailable,
+  `MakeNoise` and `LastNoise` throw `KilnUnavailableException`. Verified by native and managed unit tests against
+  shifted reflection layouts and server binary disassembly; live in-game creature hearing and investigation reactions
+  have not been run yet.
 
 ### Guard orders (follow and defend)
 

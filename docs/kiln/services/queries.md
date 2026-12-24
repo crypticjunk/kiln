@@ -32,10 +32,10 @@ Two things to know before anything else:
 | `Queries.PlayableBounds()` | `queries.playable_bounds` | since 0.2.0-dev.33.28: the box the game keeps players inside |
 | `Queries.EntitiesInSphere(center, radius, exclude = default, max = 4096)` | `queries.overlap_origins` | entities whose origin is within the sphere, nearest first |
 | `Queries.EntitiesInBox(center, halfExtents, exclude = default, max = 4096)` | `queries.overlap_origins` | entities whose origin is within the axis-aligned box, nearest to its centre first |
-| `Queries.CollidersInBox(center, halfExtents, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: entities whose physics collider overlaps the axis-aligned box, nearest first ([Colliders and props](#colliders-and-props-since-10)) |
-| `Queries.CollidersInSphere(center, radius, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: entities whose physics collider overlaps the sphere, nearest first |
-| `Queries.PropsInBox(center, halfExtents, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: non-creature, non-player collider entities overlapping the box, nearest first |
-| `Queries.PropsInSphere(center, radius, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: non-creature, non-player collider entities overlapping the sphere, nearest first |
+| `Queries.CollidersInBox(center, halfExtents, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: entities whose physics collider overlaps the axis-aligned box, nearest origin first ([Colliders and props](#colliders-and-props-since-10)) |
+| `Queries.CollidersInSphere(center, radius, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: collider entities overlapping the sphere's enclosing box whose origin is within `radius`, nearest first |
+| `Queries.PropsInBox(center, halfExtents, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: non-creature, non-player root props whose physics collider overlaps the box, nearest first |
+| `Queries.PropsInSphere(center, radius, exclude = default, max = 4096)` | `queries.collider_volume` | since 1.0: non-creature, non-player root props overlapping the enclosing box whose origin is within `radius`, nearest first |
 | `Queries.WaterAt(at)`, `WaterDepth(at, maxRise = 4)`, `WaterArea(center, halfExtent, spacing, maxRise = 0)` | `queries.water` | whether a point is under the server's water and how far the water reaches above it ([Water](#water-since-020-dev3214)) |
 | `Queries.RayUsage()` | none | since 1.0: what the shared ray budget gave each mod and Kiln in the last finished step ([Who used it](#who-used-it-since-10)) |
 
@@ -770,11 +770,21 @@ if (near.Ok)
 - **Registered-collider scope.** Only entities that register a physics collider in the server's physics scene appear
   here. Non-colliding decorative entities, triggers and unloaded regions are not returned; use `EntitiesInSphere` /
   `EntitiesInBox` when you need origin-based discovery regardless of colliders.
-- **Thread, budget and older runtimes.** Server tick thread only, outside world programs, wrap stages and system hooks
-  (same rule as rays). Uses no voxel rays; counts as one frame read against the caller's Gate frame budget when active.
-  Server-only, so vanilla and 0.2.0-dev.33.x clients are unaffected. On an older native `kiln.queries` (table size below
-  232 bytes) or a build where `queries.collider_volume` is off, the calls throw `KilnUnavailableException` naming
-  `queries.collider_volume`.
+- **Dense bases and scratch truncation.** The native broad-phase scratch buffer starts at 1,024 contacts and grows to
+  4,096 and up to **16,384 contacts** on the tick thread. In an exceptionally dense base that exceeds 16,384 overlapping
+  contacts in one queried box, `kiln.queries` logs one warning per server session and returns partial results with
+  `Ok = true`, `Reason = null` and `Truncated = true`.
+- **Entities dying during iteration.** `Entities` is a snapshot captured during the call. Destroying or killing entities
+  while iterating over `result.Entities` never invalidates the loop; check `World.Exists(entity)` before acting on an
+  entity that an earlier iteration may have removed.
+- **Thread, callers, budget and older runtimes.** Server tick thread only, outside world programs, wrap stages and
+  system hooks (same rule as rays). Any live mod (and Kiln's own server services) may call them; a late call from a mod
+  that already unloaded returns `Ok = false`, `Reason = "OwnerRetired"` without throwing. Uses no voxel rays; charges
+  the caller's Gate frame budget for the number of overlapping collider entities examined (minimum 1), refusing with
+  `Ok = false`, `Reason = "FrameBudget"` if exceeded. Server-only, so vanilla and 0.2.0-dev.33.x clients are unaffected.
+  On an older native `kiln.queries` (table size below 232 bytes) or a build where `queries.collider_volume` is off, the
+  calls throw `KilnUnavailableException` naming `queries.collider_volume`. Verified by native and managed unit tests;
+  dense-base live server profiling has not been run yet.
 
 ## What the hit does not say
 

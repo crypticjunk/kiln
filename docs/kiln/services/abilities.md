@@ -1757,7 +1757,9 @@ kiln.ZoneLine was not registered: ...`.
 `kiln.HasMovement(entity)` (argc 1) is Kiln's synchronous native used by `OnHit`/`OnKill`/`OnHitTaken` blocks with
 `TriggerTargets.Creatures` or `TriggerTargets.Objects` ([Choosing what hit and kill triggers count](../modding/blocks.md#choosing-what-hit-and-kill-triggers-count-since-10)).
 It pushes `1` when the entity is a player or carries the game's `Movement` component (checked concurrently via
-`WorldConcurrent` with no tick-thread hop) and `0` otherwise (chests, props, furniture, traps, training dummies).
+`WorldConcurrent` with no tick-thread hop) and `0` otherwise (chests, props, furniture, traps, training dummies). If
+`world.concurrent` is off at runtime on a degraded build, registration logs a warning and non-player entities evaluate
+as `0`.
 
 ### kiln.AreaProps and kiln.AreaPropNext (since 1.0)
 `kiln.AreaProps(caster, place, damage, attackMod, specId)` (argc 5) and `kiln.AreaPropNext(batchId, outTarget,
@@ -1765,10 +1767,13 @@ outDamage, outAttackMod, outScaleAttr, outAttackCategory, outPushBack, outHitRea
 synchronous natives used by `Kiln.Blocks` area effects and deliveries with `HitProps` ([Area effects hitting props](../modding/blocks.md#area-effects-hitting-props-since-10)).
 `kiln.AreaProps` runs on the Impact job thread and enqueues the area burst (caster, transform, live 52-byte `DamageSetup`,
 `attackMod` and shape spec) without touching tick-thread state. On the next server `Pre`, `Kiln.Blocks` queries
-overlapping colliders through `Queries.CollidersInBox` (`queries.collider_volume`), filters to breakable props inside
-the exact shape with at most one hit per prop per step, and starts Kiln's prop-hit program with `Root = caster`. That
-program loops over `kiln.AreaPropNext` and calls vanilla `applyDamage`, preserving Flame Altar base permissions and
-destructible material rules.
+overlapping colliders through `Queries.CollidersInBox` (`queries.collider_volume`), filters to unprotected breakable
+props inside the exact shape (excluding containers with `InventorySetup`/`Inventory`, `DisableDestructible`, Kiln
+`GameplayActions.Break` zones/objects, and active vanilla bases for non-player casters), enforces at most one hit per
+prop per step and a 64-hit/step work cap (deferring excess hits to the next step), and starts Kiln's prop-hit program
+with `Root = caster`. That program validates caster and each target with `isValidEntity`, loops over
+`kiln.AreaPropNext`, and calls vanilla `applyDamage`, preserving Flame Altar base permissions and destructible material
+rules.
 
 ## Impact program and native contract (runtime side)
 
