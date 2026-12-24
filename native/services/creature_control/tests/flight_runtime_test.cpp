@@ -5134,11 +5134,11 @@ void test_flight_suspended_when_world_collider_not_ready() {
     // Server moves the body again: resumes Airborne / Accepted with real velocity and keeps the newest order.
     body.collider_world_ready = true;
     body.velocity = {18, 0, 0};
-    steered(h, 3430, 2);
+    old_caller_tick({18, 0, 0});
+    h.tick();
+    CHECK(h.invoke_store(true, 3430).velocity.x == 18);
     r = h.read(a);
     CHECK(r.phase == KILN_FLIGHT_AIRBORNE && r.result == KILN_FLIGHT_ACCEPTED && r.velocity[0] == 18);
-    CHECK(h.invoke_store(true, 3430).velocity.x == 18);
-    old_caller_tick({18, 0, 0});
     CHECK(!old_caller_dropped && old_caller_errors == 0);
 
     // Also a body flying under the engine (no Kiln flight) reads Suspended and zero velocity when held still.

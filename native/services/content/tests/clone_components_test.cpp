@@ -2299,14 +2299,14 @@ void test_strip_combat_colliders() {
     // When creatures.hit_shapes feature is unavailable on a game build, stripCombatColliders must keep the parent's
     // root Combat colliders intact so creatures stay hittable.
     const char* kFallbackGuid = "70000000-0000-4000-8000-000000000093";
-    auto prev_feat = g_fake_api.feature;
-    g_fake_api.feature = [](KilnStr name) -> bool {
+    auto prev_feat = kc::g_fake_api.feature;
+    kc::g_fake_api.feature = [](KilnStr name) -> bool {
         if (name.ptr && std::string_view(name.ptr, name.len) == "creatures.hit_shapes") return false;
         return true;
     };
     check(define_any(KILN_GD_TEMPLATES, {{"guid", kFallbackGuid}, {"name", "Fallback_Creature"}, {"base", "Base_Creature_Colliders"}, {"stripCombatColliders", true}}, &err) == KILN_OK,
           "define fallback clone when hit_shapes feature off: " + err);
-    g_fake_api.feature = prev_feat;
+    kc::g_fake_api.feature = prev_feat;
     for (int mode = 0; mode < 2; ++mode) {
         const std::string pfx = "ColliderResourceComponent.colliders[" + std::to_string(mode) + "]";
         check(read_u32_field(kFallbackGuid, pfx + ".combinedFlags.isA") == 7u, "fallback combinedFlags keeps Combat");
