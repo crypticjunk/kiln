@@ -182,7 +182,8 @@ static void chunk(std::vector<uint8_t>& out, const char* type, const std::vector
     out.insert(out.end(), td.begin(), td.end());
     be32(out, crc32(td.data(), td.size()));
 }
-static void write_png(const fs::path& file, uint32_t w, uint32_t h, uint8_t seed) {
+// `cgbi`: as Apple's tools write one, a chunk before the header and the picture data without its two zlib bytes.
+static void write_png(const fs::path& file, uint32_t w, uint32_t h, uint8_t seed, bool cgbi = false) {
     std::vector<uint8_t> raw;
     for (uint32_t y = 0; y < h; ++y) {
         raw.push_back(0);
@@ -203,6 +204,10 @@ static void write_png(const fs::path& file, uint32_t w, uint32_t h, uint8_t seed
     be32(ihdr, w);
     be32(ihdr, h);
     ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0});
+    if (cgbi) {
+        chunk(png, "CgBI", {0, 0, 0, 4, 0, 0, 0, 4});  // read at a fixed place, it says 4x4
+        z.erase(z.begin(), z.begin() + 2);
+    }
     chunk(png, "IHDR", ihdr);
     chunk(png, "IDAT", z);
     chunk(png, "IEND", {});
@@ -593,7 +598,7 @@ static void review_cases(const fs::path& root) {
 // bytes) in cook/vfxcook.h, then store the new numbers and hash here.
 static constexpr uint32_t kStoredMaps = 1;
 static constexpr const char* kStoredEncoder = "bc7-1";
-static constexpr const char* kStoredHash = "bbf-22b637ab-cf2c2121-3d57988d";
+static constexpr const char* kStoredHash = "1650-730b4439-180854b4-7c18657a";
 
 static void stored_hash(const fs::path& root) {
     const fs::path dir = root / "golden", cache = root / "golden-cache";
@@ -710,19 +715,17 @@ static void out_of_memory(const fs::path& root) {
 // What the budget of pixels goes by: the size the decoder will make, also in a file that puts another chunk before its header.
 static void picture_size(const fs::path& root) {
     fs::create_directories(root / "size");
-    write_png(root / "size/a.png", 64, 32, 1);
     kvb::Bytes png;
     std::string why;
-    CHECK(read_file((root / "size/a.png").string(), &png, &why));
     uint32_t w = 0, h = 0;
-    CHECK(kvb::png_size(png, &w, &h) && w == 64 && h == 32);
-    std::vector<uint8_t> first;
-    chunk(first, "CgBI", {0, 0, 0, 4, 0, 0, 0, 4});  // read at a fixed place, it says 4x4
-    png.insert(png.begin() + 8, first.begin(), first.end());
-    w = h = 0;
-    kvb::RawImage image;
-    CHECK(kvb::png_size(png, &w, &h) && w == 64 && h == 32);
-    CHECK(kvb::decode_png(png, 16384, &image, &why) && image.w == w && image.h == h);
+    for (const bool cgbi : {false, true}) {
+        write_png(root / "size/a.png", 64, 32, 1, cgbi);
+        kvb::RawImage image;
+        w = h = 0;
+        CHECK(read_file((root / "size/a.png").string(), &png, &why));
+        CHECK(kvb::png_size(png, &w, &h) && w == 64 && h == 32);
+        CHECK(kvb::decode_png(png, 16384, &image, &why) && image.w == w && image.h == h);
+    }
     CHECK(!kvb::png_size(kvb::Bytes(png.begin(), png.begin() + 20), &w, &h) && !kvb::png_size({}, &w, &h));
 }
 
