@@ -624,7 +624,7 @@ fn backup_args(file: &Path, save: &Path, inst_dir: &Path, with_data: bool) -> Re
     ];
     // tar stores a link as the link, which would leave the world out: followed when one of the two folders is one (as
     // kiln-manage's server/backup.rs does)
-    if save.is_symlink() || inst_dir.join("kiln").join(KILN_DATA).is_symlink() {
+    if kiln_manage::util::is_link(save) || kiln_manage::util::is_link(&inst_dir.join("kiln").join(KILN_DATA)) {
         a.push("-h".into());
     }
     a.extend(["-C".into(), parent.into(), base.into()]);

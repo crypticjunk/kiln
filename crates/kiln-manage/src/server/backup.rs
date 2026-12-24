@@ -24,6 +24,7 @@
 use super::instance::ServerInstance;
 use crate::saves::WithoutMods;
 use crate::task::Progress;
+use crate::util::is_link;
 use crate::{Error, ErrorCode, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -538,12 +539,6 @@ fn remove_staging(server: &Path, progress: &mut dyn Progress) {
             }
         }
     }
-}
-
-/// A link (on Windows a junction or non-storage reparse point too). A trailing slash would be followed, so it is dropped first.
-fn is_link(p: &Path) -> bool {
-    let cleaned = crate::util::clean(p);
-    cleaned.symlink_metadata().is_ok_and(|m| crate::util::is_link_path(&cleaned, &m))
 }
 
 /// A folder itself, not a link to one.
