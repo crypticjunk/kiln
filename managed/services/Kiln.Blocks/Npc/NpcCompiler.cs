@@ -711,7 +711,7 @@ internal static partial class NpcCompiler
             if (!double.IsFinite(vr) || !float.IsFinite((float)vr) || vr < 0)
                 throw new BlockError(ctx.Block, "visibilityRange", $"{vr} must be finite and at least 0 metres");
             if (vr > VisibilityRangeRuntime.WarnAboveMeters)
-                ctx.Warn("visibilityRange", $"{vr} m is above {VisibilityRangeRuntime.WarnAboveMeters} m: Kiln applies it as asked, but the server area sleeps past ~242-258 m (AI and flight pause), volumetric fog fades contrast around 350 m, and many far creatures add client animation and network cost (docs/kiln/modding/limits.md)");
+                ctx.Warn("visibilityRange", $"{vr} m is above {VisibilityRangeRuntime.WarnAboveMeters} m: Kiln applies it as asked, but the server unloads 256 m cells once all four corners are over 258 m from every player (roughly 258-620 m depending on position in the cell, pausing AI and flight), volumetric fog fades contrast around 350 m, and many far creatures add client animation and network cost (docs/kiln/modding/limits.md)");
         }
 
         // the template: a game body's own, or a new one for a body of yours
