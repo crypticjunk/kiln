@@ -6401,6 +6401,11 @@ void test_a_place_order_after_a_pause() {
         CHECK(std::abs(apart(t.body->position, was) - 0.3) < 1e-3);
         t.step(1, [] {});
         CHECK(apart(t.body->position, was) < 0.31);  // and it goes no farther
+        // A place that is near enough is reached in the one step, however long that is.
+        const KilnVec3 at = t.body->position, near{at.x + 0.2, at.y, at.z - 0.1};
+        t.step(1, [&] { t.h.fly_to(t.a, near, 6); });
+        t.step(clocks, [] {});
+        CHECK(apart(t.body->position, near) < 0.001);
     }
 }
 
