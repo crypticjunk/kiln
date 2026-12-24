@@ -977,7 +977,7 @@ var resolved = Markers.Icons.Resolve("icon_chest");
 if (!resolved.Ok || resolved.Icon is not { } chest) return;
 using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec(
     "herb", "Herb Spot", chest.Icon) { IconPath = "icons/herb.png", DefaultRgba = 0x99d999ffu });
-if (MapCustomPins.FindKind(Info.Id, "herb") is { } kind && MapCustomPins.ActiveCharacter is not null)
+if (MapCustomPins.FindKind("my-map-mod", "herb") is { } kind && MapCustomPins.ActiveCharacter is not null)
 {
     var pin = MapCustomPins.Place(kind, new WorldPosition(3670, 820, 1500), "Saffron patch");
     _ = MapCustomPins.Update(pin.Id, note: "Saffron + Chamomile", showOnCompass: true);
