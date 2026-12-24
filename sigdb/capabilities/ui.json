@@ -1113,7 +1113,7 @@
       "evidence": [
         "native/services/ui/gpu_frames_core.h:122-156",
         "native/services/ui/gpu_frames.cpp:159-176",
-        "native/services/ui/character_preview.cpp:1354-1356",
+        "native/services/ui/character_preview.cpp:1379-1381",
         "managed/services/Kiln.Ui/UiCapabilities.cs:116-136"
       ],
       "confidence": "checked",
@@ -1456,11 +1456,11 @@
       "writes": [
         {
           "what": "see ui.character_preview_backend",
-          "at": "native/services/ui/character_preview.cpp:1065"
+          "at": "native/services/ui/character_preview.cpp:1086"
         }
       ],
       "evidence": [
-        "native/services/ui/character_preview.cpp:1065",
+        "native/services/ui/character_preview.cpp:1086",
         "managed/services/Kiln.Ui/UiCharacterPreview.cs:170"
       ],
       "confidence": "guess",
@@ -1477,22 +1477,22 @@
         {
           "symbol": "preview/RecordHook",
           "mode": "steer",
-          "at": "native/services/ui/character_preview.cpp:1600"
+          "at": "native/services/ui/character_preview.cpp:1626"
         },
         {
           "symbol": "preview/TeardownHook",
           "mode": "steer",
-          "at": "native/services/ui/character_preview.cpp:1594"
+          "at": "native/services/ui/character_preview.cpp:1620"
         },
         {
           "symbol": "preview/UiSlotHook",
           "mode": "observe",
-          "at": "native/services/ui/character_preview.cpp:1610"
+          "at": "native/services/ui/character_preview.cpp:1636"
         },
         {
           "symbol": "preview/RendererInit",
           "mode": "steer",
-          "at": "native/services/ui/character_preview.cpp:1615"
+          "at": "native/services/ui/character_preview.cpp:1641"
         }
       ],
       "writes": [
@@ -1501,7 +1501,7 @@
           "via": [
             "preview/RendererInit"
           ],
-          "at": "native/services/ui/character_preview.cpp:1401-1435"
+          "at": "native/services/ui/character_preview.cpp:1426-1460"
         },
         {
           "what": "a preview scene created, updated and rendered into Kiln's image through the game's preview functions",
@@ -1512,20 +1512,20 @@
             "preview/ImageAllocate",
             "preview/Destroy"
           ],
-          "at": "native/services/ui/character_preview.cpp:1452-1482"
+          "at": "native/services/ui/character_preview.cpp:1477-1507"
         },
         {
           "what": "sets the auto-size flag on the 3D scene of Kiln's own preview, right after the factory, so the recorder builds that scene's picture targets",
           "via": [
             "preview/Factory"
           ],
-          "at": "native/services/ui/character_preview.cpp:729-730"
+          "at": "native/services/ui/character_preview.cpp:735-736"
         }
       ],
       "evidence": [
-        "native/services/ui/character_preview.cpp:230-232",
-        "native/services/ui/character_preview.cpp:1452-1482",
-        "native/services/ui/character_preview.cpp:1593-1612"
+        "native/services/ui/character_preview.cpp:235-237",
+        "native/services/ui/character_preview.cpp:1477-1507",
+        "native/services/ui/character_preview.cpp:1619-1638"
       ],
       "confidence": "guess",
       "note": "a local-character preview rendered with the game's preview factory; its record and teardown hooks steer the frame"
@@ -2274,7 +2274,7 @@
       ],
       "evidence": [
         "native/services/ui/native_images.cpp:354-366",
-        "native/services/ui/character_preview.cpp:1360-1368",
+        "native/services/ui/character_preview.cpp:1385-1393",
         "native/services/ui/game.cpp:815"
       ],
       "confidence": "guess",
@@ -3517,17 +3517,17 @@
         {
           "symbol": "visuals/ResolveEquipmentVisuals",
           "mode": "observe",
-          "at": "native/services/ui/character_preview.cpp:529"
+          "at": "native/services/ui/character_preview.cpp:534"
         },
         {
           "symbol": "world/EntityRetire",
           "mode": "observe",
-          "at": "native/services/ui/character_preview.cpp:522"
+          "at": "native/services/ui/character_preview.cpp:527"
         },
         {
           "symbol": "world/EntityMapEmplace",
           "mode": "observe",
-          "at": "native/services/ui/character_preview.cpp:524"
+          "at": "native/services/ui/character_preview.cpp:529"
         }
       ],
       "writes": [
@@ -3536,15 +3536,15 @@
           "via": [
             "preview/AppearancePrefix"
           ],
-          "at": "native/services/ui/character_preview.cpp:434"
+          "at": "native/services/ui/character_preview.cpp:439"
         }
       ],
       "evidence": [
-        "native/services/ui/character_preview.cpp:452",
-        "native/services/ui/character_preview.cpp:434",
-        "native/services/ui/character_preview.cpp:529",
-        "native/services/ui/character_preview.cpp:349",
-        "native/services/ui/character_preview.cpp:318"
+        "native/services/ui/character_preview.cpp:457",
+        "native/services/ui/character_preview.cpp:439",
+        "native/services/ui/character_preview.cpp:534",
+        "native/services/ui/character_preview.cpp:354",
+        "native/services/ui/character_preview.cpp:323"
       ],
       "confidence": "checked",
       "note": "Only render_equipment_models_ag2 supplies the resolved equipment span. Client storage retirement or map insertion ends old bindings independently of the server ledger. The recording stage verifies visible models against the preview skeleton."
@@ -3567,12 +3567,12 @@
       "writes": [
         {
           "what": "An equipped character rendered into a Kiln preview target",
-          "at": "native/services/ui/character_preview.cpp:1062"
+          "at": "native/services/ui/character_preview.cpp:1083"
         }
       ],
       "evidence": [
-        "native/services/ui/character_preview.cpp:1062",
-        "native/services/ui/character_preview.cpp:1654",
+        "native/services/ui/character_preview.cpp:1083",
+        "native/services/ui/character_preview.cpp:1680",
         "managed/services/Kiln.Ui/UiCharacterPreview.cs:181",
         "managed/services/Kiln.Ui/UiCapabilities.cs:235"
       ],
