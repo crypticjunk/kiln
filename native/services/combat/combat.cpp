@@ -70,6 +70,7 @@
 #include "services/kiln_villager_guard.h"
 #include "services/kiln_world.h"
 #include "../world/rider_fall_internal.h"
+#include "../play_clock.h"
 
 using namespace kc;
 namespace kc::speed {  // action_speed.cpp: kiln.combat.speed, published by this plugin too
@@ -116,10 +117,10 @@ namespace {
 
 constexpr const char* kName = "kiln.combat";
 constexpr uint32_t kKilnImpactTag = 0xCB000000u;  // impact ids of damage() hits: 0xCBxxxxxx
-constexpr uint64_t kKillMemorySteps = 750;        // ~30 s: a killing blow names the killer of a death this recent
-constexpr uint64_t kStatusSteps = 1500;           // ~60 s: hit_status keeps finished requests this long
-constexpr uint64_t kDyingSteps = 50;              // a candidate not marked dead within ~2 s survived
-constexpr uint64_t kCorpseSteps = 750;            // ~30 s: loot containers near a corpse count as its drops
+constexpr uint64_t kKillMemoryMs = 30000;         // a killing blow names the killer of a death this recent
+constexpr uint64_t kStatusMs = 60000;             // hit_status keeps finished requests this long
+constexpr uint64_t kDyingMs = 2000;               // a candidate not marked dead within this survived; an unapplied fall is forgotten
+constexpr uint64_t kCorpseMs = 30000;             // loot containers near a corpse count as its drops
 constexpr uint32_t kMaxImpactsPerTarget = 4;      // the conclusion's per-target impact map holds 4 (docs/re/combat.md)
 constexpr uint32_t kPlayerSlots = 16;             // dedicated server: player entities are slot + 1
 constexpr uint32_t kDestroyOnLootHash = fnv1a("keen::ecs::DestroyOnLoot");
@@ -285,7 +286,7 @@ struct Request {
 };
 struct Kill {
     uint32_t attacker, source;
-    uint64_t step;
+    uint64_t at_ms;  // kiln::play_clock
     uint8_t origin;
     uint32_t flags;
 };
@@ -293,6 +294,7 @@ struct ReqState {
     KilnHitStatus st;
     uint64_t step_req, step_done;
     KilnOwner owner;
+    uint64_t done_ms = 0;  // kiln::play_clock at the first Pre that found it finished
 };
 
 std::mutex g_mu;  // everything below
@@ -310,7 +312,7 @@ std::vector<kc::damaged::DamagedParts> g_damaged_parts;
 std::unordered_map<uint32_t, Kill> g_kills;
 std::vector<uint32_t> g_died;                                           // the game's EntityDiedEvents
 std::vector<kc::RevivePair> g_revived;                                  // the game's RevivedPlayerEvents (player, reviver)
-std::unordered_map<uint32_t, uint64_t> g_dying;                         // may have died (killing blow, set 0) -> step
+std::unordered_map<uint32_t, uint64_t> g_dying;                         // may have died (killing blow, set 0) -> play ms
 std::unordered_map<uint32_t, uint64_t> g_reported;                      // DIED sent -> step (until alive again)
 std::unordered_map<uint32_t, uint64_t> g_watch;                         // dead players -> step they died
 using kc::drops::Corpse;  // drops_core.h
@@ -334,7 +336,7 @@ struct FallDecision {
     bool canceled;
     float orig_pct;   // the game's fraction (restored, negated, after the infliction: the game's "applied" mark)
     float pct;        // the fraction to apply now (orig_pct, or the decided amount converted)
-    uint64_t step;
+    uint64_t at_ms;   // kiln::play_clock
 };
 std::vector<FallHeld> g_fall_held;
 std::unordered_map<uint32_t, FallDecision> g_fall_decided;
@@ -1077,9 +1079,9 @@ void on_apply_hit_after(gf::combat::applyHit::AfterEvent& ev) {
         uint32_t attacker = 0, source = 0;
         read_u32(hit + H.root_source, &attacker);
         read_u32(hit + H.source, &source);
-        g_kills[frame.target] = Kill{attacker, source, g_step.load(),
+        g_kills[frame.target] = Kill{attacker, source, kiln::play_clock.ms(),
                                      static_cast<uint8_t>(frame.kiln ? KILN_ORIGIN_KILN : KILN_ORIGIN_GAME), frame.flags};
-        g_dying[frame.target] = g_step.load();
+        g_dying[frame.target] = kiln::play_clock.ms();
     }
     if (frame.kiln) {
         if (auto r = g_req_by_impact.find(frame.impact); r != g_req_by_impact.end()) {
@@ -1519,15 +1521,15 @@ bool is_loot_container(uint32_t e) {
 
 // Watch a non-player's corpse for its drops (under g_mu). Its first scan takes the baseline: what lies near it then is
 // never reported (before 0.2.0-dev.32.37 the brace-initialization left `baseline` false, so it never was).
-void watch_corpse(uint32_t e, const KilnVec3& at, uint64_t step, uint32_t killer) {
+void watch_corpse(uint32_t e, const KilnVec3& at, uint32_t killer) {
     Corpse c;
-    c.at = at, c.step = step, c.killer = killer;
+    c.at = at, c.at_ms = kiln::play_clock.ms(), c.killer = killer;
     g_corpses[e] = std::move(c);
 }
 
 // Loot near watched corpses. Containers must be seen in two scans (>= 12 steps old) before they are reported, so
 // the game's default_inventory init program has filled them.
-void scan_corpses(uintptr_t w, uint64_t step, uint32_t interest, std::vector<KilnCombatEvent>& events) {
+void scan_corpses(uintptr_t w, uint32_t interest, std::vector<KilnCombatEvent>& events) {
     static std::vector<KilnEntity> buf(4096);
     uint32_t n = 0;
     KilnResult rc = g_world_api->find(kDestroyOnLootHash, buf.data(), static_cast<uint32_t>(buf.size()), &n);
@@ -1567,7 +1569,7 @@ void scan_corpses(uintptr_t w, uint64_t step, uint32_t interest, std::vector<Kil
             position_of(e, &ev.position);
             events.push_back(ev);
         }
-        it = step > c.step + kCorpseSteps ? g_corpses.erase(it) : std::next(it);
+        it = kiln::play_clock.ms() > c.at_ms + kCorpseMs ? g_corpses.erase(it) : std::next(it);
     }
 }
 
@@ -1575,6 +1577,7 @@ void resolve_attributes_if_due(uint64_t step);  // attributes (v2) section below
 
 void on_pre_impl(const KilnTickInfo* tick) {
     g_step.store(tick->step);
+    kiln::play_clock.tick();  // the limits meant in seconds
     inline_caps();
     if (g_falls_ok && !g_rider_fall.load(std::memory_order_acquire)) {
         constexpr const char name[] = KILN_RIDER_FALL_SERVICE;
@@ -1616,12 +1619,13 @@ void on_pre_impl(const KilnTickInfo* tick) {
         died.swap(g_died);
         revived.swap(g_revived);
         // Prune memory.
-        const uint64_t step = tick->step;
+        const uint64_t played = kiln::play_clock.ms();
         for (auto it = g_kills.begin(); it != g_kills.end();)
-            it = step > it->second.step + kKillMemorySteps ? g_kills.erase(it) : std::next(it);
+            it = played > it->second.at_ms + kKillMemoryMs ? g_kills.erase(it) : std::next(it);
         for (auto it = g_req_state.begin(); it != g_req_state.end();) {
             const bool done = it->second.st.state == KILN_HIT_APPLIED || it->second.st.state == KILN_HIT_DROPPED;
-            if (done && step > it->second.step_done + kStatusSteps) {
+            if (done && !it->second.done_ms) it->second.done_ms = played;
+            if (done && played > it->second.done_ms + kStatusMs) {
                 g_req_by_impact.erase(static_cast<uint32_t>(kKilnImpactTag | (it->first & 0xFFFFFF)));
                 it = g_req_state.erase(it);
             } else {
@@ -1708,7 +1712,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         attr.swap(g_attr);
         // decisions the program never applied (the entity went away): forget them after ~2 s
         for (auto it = g_fall_decided.begin(); it != g_fall_decided.end();) {
-            if (tick->step > it->second.step + 50) {
+            if (kiln::play_clock.ms() > it->second.at_ms + kDyingMs) {
                 it = g_fall_decided.erase(it);
                 g_fall_pending.fetch_sub(1, std::memory_order_relaxed);
             } else {
@@ -1791,7 +1795,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         for (uint32_t p = 1; p <= kPlayerSlots; ++p)
             if (!g_reported.count(p) && !g_dying.count(p)) {
                 bool has_actor = false;
-                if (actor_dead(w, p, &has_actor)) g_dying[p] = tick->step;
+                if (actor_dead(w, p, &has_actor)) g_dying[p] = kiln::play_clock.ms();
             }
         for (auto it = g_dying.begin(); it != g_dying.end();) {
             bool has_actor = false;
@@ -1799,7 +1803,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
             if (dead && !g_reported.count(it->first)) {
                 now_dead.push_back(it->first);
                 it = g_dying.erase(it);
-            } else if (!has_actor || dead || tick->step > it->second + kDyingSteps) {
+            } else if (!has_actor || dead || kiln::play_clock.ms() > it->second + kDyingMs) {
                 it = g_dying.erase(it);  // no actor (a prop), already reported, or it survived
             } else {
                 ++it;
@@ -1834,7 +1838,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
             if (read_health(w, registry(), e, &cur, &max)) ev.health_after = cur, ev.health_max = max;
             position_of(e, &ev.position);
             if ((interest & KILN_COMBAT_MASK(KILN_COMBAT_DROPS)) && !ev.is_player && g_world_api)
-                watch_corpse(e, ev.position, tick->step, ev.attacker);
+                watch_corpse(e, ev.position, ev.attacker);
             if (interest & KILN_COMBAT_MASK(KILN_COMBAT_DIED)) events.push_back(ev);
         }
     }
@@ -1895,7 +1899,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         std::lock_guard lock(g_mu);
         for (auto& [e, c] : g_corpses) baseline |= c.baseline;
     }
-    if (!g_corpses.empty() && (baseline || tick->step % 12 == 0)) scan_corpses(w, tick->step, interest, events);
+    if (!g_corpses.empty() && (baseline || tick->step % 12 == 0)) scan_corpses(w, interest, events);
 
     // Deliver. Every step, so the listener can change its interest.
     uint32_t next = interest;
@@ -1921,7 +1925,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         std::lock_guard lock(g_mu);
         for (const auto& ev : events)
             if (ev.kind == KILN_COMBAT_DIED && !ev.is_player && !g_corpses.count(ev.target))
-                watch_corpse(ev.target, ev.position, tick->step, ev.attacker);
+                watch_corpse(ev.target, ev.position, ev.attacker);
     }
 
     // Canceled drops: destroy the container (kiln.spawn, tick thread).
@@ -1935,7 +1939,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
         for (size_t i = 0; i < falls.size(); ++i) {
             const KilnCombatEvent& ev = events[fall_base + i];
             const FallHeld& f = falls[i];
-            FallDecision d{false, f.pct, f.pct, tick->step};
+            FallDecision d{false, f.pct, f.pct, kiln::play_clock.ms()};
             if (ev.canceled) {
                 d.canceled = true;
                 c_falls_canceled.fetch_add(1, std::memory_order_relaxed);
@@ -1951,7 +1955,7 @@ void on_pre_impl(const KilnTickInfo* tick) {
                     d.pct = static_cast<float>((static_cast<double>(ev.amount) - 0.5) / static_cast<double>(ev.health_max));
                     c_falls_modified.fetch_add(1, std::memory_order_relaxed);
                 }
-                if (!d.canceled && ev.health_before > 0 && ev.amount >= ev.health_before) g_dying[f.entity] = tick->step + 2;
+                if (!d.canceled && ev.health_before > 0 && ev.amount >= ev.health_before) g_dying[f.entity] = kiln::play_clock.ms() + 80;  // the fall is applied two steps on
             }
             // the decision replaces the held entry in the pending count
             if (!g_fall_decided.insert_or_assign(f.entity, d).second) g_fall_pending.fetch_sub(1, std::memory_order_relaxed);
@@ -3075,7 +3079,7 @@ KilnResult t_set_health(KilnEntity e, int32_t value, int32_t* applied) {
     {
         std::lock_guard lock(g_mu);
         if (auto f = g_god_floor.find(e); f != g_god_floor.end() && cur > f->second) f->second = cur;
-        if (cur <= 0) g_dying[e] = g_step.load();
+        if (cur <= 0) g_dying[e] = kiln::play_clock.ms();
     }
     if (applied) *applied = cur;
     return KILN_OK;

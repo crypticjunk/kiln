@@ -631,7 +631,7 @@ applies nothing by itself: **a request is written only when a server-side mod ca
 `Refuse(reason)` vetoes it. An accepted request runs under the accepting mod's owner at the next Gate turn, exactly like
 that mod's own write, and reports name it `client:<account id> via <mod>`. The client's ticket gets the outcome:
 `APPLIED`, `CLAMPED` (a hold changed it), `REFUSED` with the reason (`gate:server_owned` when no mod accepted it,
-`gate:refused_by:<mod>: ...`, the Gate's own refusals), or `UNCERTAIN` when the server's Gate gave none within 10 s.
+`gate:refused_by:<mod>: ...`, the Gate's own refusals), or `UNCERTAIN` when the server's Gate gave none within 12 s.
 
 ```csharp
 [Subscribe]
