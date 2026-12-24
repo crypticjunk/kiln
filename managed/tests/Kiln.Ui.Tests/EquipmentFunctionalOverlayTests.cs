@@ -221,7 +221,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
         Assert.Same(_sheet, PlayerStorageMirror.Sheet);
         Assert.True(_gate.Pending(_sheet));
         Assert.False(_gate.Status(_sheet).Enabled);
-        Assert.Contains(FakeUiTable.Texts, text => text.Contains("Waiting for equipment"));
+        Assert.Contains(FakeUiTable.Texts, text => text.Contains("Waiting for the server"));
     }
 
     [Fact]
@@ -413,7 +413,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
         for (int i = 0; i < 32; ++i) Frame(buttons: WidgetsNative.PadA);
         Assert.False(EquipmentOverlayVisit.Armed);
         Ready();
-        Assert.Contains(FakeUiTable.Texts, s => s.Contains("Inventory changed"));
+        Assert.Contains(FakeUiTable.Texts, s => s.Contains("backpack changed"));
         Assert.Single(_picks);
         BackToMenu();
     }

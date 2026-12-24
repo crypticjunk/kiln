@@ -53,22 +53,17 @@ internal static class EquipmentMoves
         // Fail closed on a stalled host. An intent is valid only for the immediately
         // following server step, even when multiple steps run in the same UI frame.
         internal const int MaxStepMs = 120;
-        // This delay changes only the explanation. A timer never retires a pick.
+        // Without a newer sheet for this long the player may try again. Two picks of one sheet cannot both move an item:
+        // the server takes one pick per sheet (Kiln.Items' EquipmentSheet).
         internal const int AnswerMs = 5000;
-        private static string Unconfirmed => KilnText.T("equipment_manager.move_unclear_rejoin_and_check");
         private sealed record Request(int Number, EquipmentSheet Sheet, int Slot, int Choice, Session Session, long Started)
         {
-            // A new snapshot is the authority on current contents, not a receipt.
-            // Registration order can change; the same position or label is insufficient.
-            internal bool MatchesState(EquipmentSheet next)
+            // By the slot's own id: slots of other mods can come and go around it.
+            internal bool Changed(EquipmentSheet next)
             {
+                var old = Sheet.Slots[Slot];
                 foreach (var row in next.Slots)
-                {
-                    if (row.FullId != Sheet.Slots[Slot].FullId) continue;
-                    if (Choice == -1) return row.Item.IsNone && row.Count == 0;
-                    var wanted = Sheet.Pack[Choice];
-                    return row.Item == wanted.Item && row.Count == 1 && row.Level == wanted.Level;
-                }
+                    if (row.FullId == old.FullId) return (row.Item, row.Count, row.Level) != (old.Item, old.Count, old.Level);
                 return false;
             }
         }
@@ -83,41 +78,36 @@ internal static class EquipmentMoves
         private EquipmentSheet? _bound;
         private string? _message;
 
-        // Also called by the mirror with no window open. Only the published
-        // object can advance the gate. A new sheet supersedes the old pick, but
-        // storage v1 has no request ID and Done also occurs on ordinary refresh.
+        // Also called by the mirror with no window open.
         internal void Refresh()
         {
             lock (_sync) Reconcile();
         }
 
+        // Under _sync, before every read. The server sends no newer sheet of a view while it carries out a pick, and drops a
+        // pick of an older one: any newer sheet ends the wait, whatever it shows.
         private void Reconcile()
         {
             var next = PlayerStorageMirror.Sheet;
-            if (ReferenceEquals(next, _bound)) return;
+            if (ReferenceEquals(next, _bound))
+            {
+                if (_sent is not { } waiting || time() - waiting.Started < AnswerMs) return;
+                _sent = null;
+                _message = KilnText.T("equipment_manager.no_answer");
+                log?.Invoke(LogLevel.Warn, $"Equipment move #{waiting.Number}: no answer from the server");
+                return;
+            }
             var sent = _sent;
             if (next == null || _bound == null || next.View != _bound.View || next.Seq <= _bound.Seq)
                 _owner = default;
             _bound = next;
             _intent = null;
-            _message = null;
-            if (sent == null) return;
-            if (next != null && next.View == sent.Sheet.View && next.Seq > sent.Sheet.Seq)
-            {
-                // Ordinary inventory changes also publish Done. Keep the gate across
-                // intervening updates, close and reopen until the expected state is
-                // visible, the server reports a refusal, or the view is retired.
-                if (next.Result is ItemsStatus.Done or ItemsStatus.Partial && !sent.MatchesState(next))
-                {
-                    _message = Unconfirmed;
-                    return;
-                }
-                _sent = null;
-                log?.Invoke(LogLevel.Info, $"Equipment move #{sent.Number} refreshed, sheet status={next.Result}");
-                return;
-            }
             _sent = null;
-            log?.Invoke(LogLevel.Info, $"Equipment move #{sent.Number} view retired, outcome unconfirmed");
+            _message = null;
+            if (sent == null || next == null || next.View != sent.Sheet.View) return;
+            log?.Invoke(LogLevel.Debug, $"Equipment move #{sent.Number} answered: {next.Result}");
+            // Done is also the status of an ordinary update: the slot itself says whether the pick got there in time.
+            if (next.Result == ItemsStatus.Done && !sent.Changed(next)) _message = KilnText.T("equipment_manager.inventory_changed");
         }
 
         internal bool Pending(EquipmentSheet shown)
@@ -155,9 +145,7 @@ internal static class EquipmentMoves
                 Reconcile();
                 if (!ReferenceEquals(_bound, shown) || shown.Slots.Length == 0)
                     return (false, KilnText.T("equipment_manager.waiting_for_equipment_data"));
-                if (_sent is { } sent)
-                    return (false, _message ?? (now - sent.Started >= AnswerMs
-                        ? Unconfirmed : KilnText.T("equipment_manager.waiting_for_equipment_update")));
+                if (_sent != null) return (false, KilnText.T("equipment_manager.waiting_for_server"));
                 if (!StorageAvailable(shown)) return (false, KilnText.T("equipment_manager.storage_unavailable_rejoin_if_needed"));
                 if (!Ready(session, now))
                 {
@@ -261,16 +249,13 @@ internal static class EquipmentMoves
             }
             catch (Exception)
             {
-                lock (_sync)
-                {
-                    if (ReferenceEquals(_sent, pick)) _message = Unconfirmed;
-                }
+                // It may have gone out: wait for the answer like any other.
                 log?.Invoke(LogLevel.Warn, $"Equipment move #{pick.Number} outcome unknown, no retry");
                 return false;
             }
             if (accepted)
             {
-                log?.Invoke(LogLevel.Info, $"Equipment move #{pick.Number} submitted ({pick.Session.State}, {(pick.Choice == -1 ? "unequip" : "equip")})");
+                log?.Invoke(LogLevel.Debug, $"Equipment move #{pick.Number} submitted ({pick.Session.State}, {(pick.Choice == -1 ? "unequip" : "equip")})");
                 return true;
             }
             lock (_sync)
@@ -286,7 +271,7 @@ internal static class EquipmentMoves
     {
         ItemsStatus.Done => "",
         ItemsStatus.NoRoom => KilnText.T("equipment_manager.no_room_free_a_backpack"),
-        ItemsStatus.SlotChanged or ItemsStatus.NotEnough => KilnText.T("equipment_manager.inventory_changed_select_the_item"),
+        ItemsStatus.SlotChanged or ItemsStatus.NotEnough => KilnText.T("equipment_manager.inventory_changed"),
         ItemsStatus.NoInventory or ItemsStatus.Unavailable => KilnText.T("equipment_manager.equipment_storage_unavailable"),
         ItemsStatus.UnknownItem or ItemsStatus.Filtered or ItemsStatus.Invalid => KilnText.T("equipment_manager.item_unavailable_or_incompatible"),
         ItemsStatus.Dropped => KilnText.T("equipment_manager.move_dropped_check_the_current"),

@@ -1,8 +1,8 @@
 {
   "equipment_manager": {
-    "move_unclear_rejoin_and_check": "Move unclear. Rejoin and check equipment.",
+    "no_answer": "The server did not answer. Try again.",
     "waiting_for_equipment_data": "Waiting for equipment data.",
-    "waiting_for_equipment_update": "Waiting for equipment update.",
+    "waiting_for_server": "Waiting for the server…",
     "storage_unavailable_rejoin_if_needed": "Storage unavailable. Rejoin if needed.",
     "read_only_waiting_for_an": "Read only. Waiting for an active world.",
     "checking_equipment": "Checking equipment…",
@@ -14,7 +14,7 @@
     "move_interrupted_select_the_item": "Move interrupted. Select the item again.",
     "move_unavailable_check_your_selection": "Move unavailable. Check your selection and connection.",
     "no_room_free_a_backpack": "No room. Free a backpack or equipment slot.",
-    "inventory_changed_select_the_item": "Inventory changed. Select the item again.",
+    "inventory_changed": "Your backpack changed. Select the item again.",
     "equipment_storage_unavailable": "Equipment storage unavailable.",
     "item_unavailable_or_incompatible": "Item unavailable or incompatible.",
     "move_dropped_check_the_current": "Move dropped. Check the current inventory.",
