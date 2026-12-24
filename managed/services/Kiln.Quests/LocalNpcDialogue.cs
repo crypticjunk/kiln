@@ -88,7 +88,7 @@ public sealed class LocalNpcDialogueSnapshot
         LocalNpcDialogueOption[] options)
     {
         Npc = npc;
-        DisplayName = npc.IsNone ? "NPC (none)" : $"NPC #{npc.Raw}";
+        DisplayName = npc.IsNone ? "NPC (none)" : $"NPC #{npc.Value}";
         Status = status;
         Reason = reason;
         Revision = revision;
@@ -301,7 +301,7 @@ public static unsafe class LocalNpcDialogue
             int rc;
             fixed (KnowledgeNative.NpcDialogueOption* op = opts)
             fixed (uint* qp = quests)
-                rc = t->LocalNpcDialogueRead(npc.Raw, op, optCap, qp, questCap, &info);
+                rc = t->LocalNpcDialogueRead(npc.Value, op, optCap, qp, questCap, &info);
 
             if (rc == KnowledgeNative.BufferTooSmall)
             {
@@ -414,7 +414,7 @@ public static unsafe class LocalNpcDialogue
         },
     };
 
-    private static void OnClientTick(TickInfo _) => PollChanged();
+    private static void OnClientTick(in TickInfo _) => PollChanged();
 
     internal static void PollChanged()
     {

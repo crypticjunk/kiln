@@ -98,7 +98,7 @@ Kiln.LocalNpcDialogueSnapshot.IsFlame.get -> bool
 Kiln.LocalNpcDialogueSnapshot.IsReady.get -> bool
 Kiln.LocalNpcDialogueSnapshot.KnowledgeVersion.get -> uint
 Kiln.LocalNpcDialogueSnapshot.Npc.get -> Kiln.EntityId
-Kiln.LocalNpcDialogueSnapshot.Options.get -> System.Collections.Generic.IReadOnlyList<Kiln.LocalNpcDialogueOption>!
+Kiln.LocalNpcDialogueSnapshot.Options.get -> System.Collections.Generic.IReadOnlyList<Kiln.LocalNpcDialogueOption!>!
 Kiln.LocalNpcDialogueSnapshot.OverheadHint.get -> Kiln.LocalNpcDialogueHint
 Kiln.LocalNpcDialogueSnapshot.Reason.get -> string?
 Kiln.LocalNpcDialogueSnapshot.Revision.get -> ulong
