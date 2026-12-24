@@ -142,7 +142,7 @@ public sealed partial class PlayerStorageStoreTests
             v.Rejoin(inTime: "from home");
             Assert.Equal(4, v.LiveItem);
             Assert.Equal([6], ItemsOf(v.Native.Parked));
-            Assert.Equal(StorageNative.ParkStale, v.Native.Parked!["mod:bag"]!["nativeParkReason"]!.GetValue<int>());
+            Assert.Equal(17L, PlayerStorageDocument.ParkReason(v.Native.Parked!["mod:bag"]!.AsObject()));
             Assert.Contains("What only this server had for you (1 stack(s)) is held", InstanceHarness.Store.Storage.Notice(v.Key));
             Assert.Contains("look at what the player carries", Assert.Single(tap.With("went separate ways")).Text);
             Assert.Contains("mod:bag: 1 stacks held (changed elsewhere since this server's copy); admin release: /playerstorage release", Assert.Single(tap.With("stacks held")).Text);
