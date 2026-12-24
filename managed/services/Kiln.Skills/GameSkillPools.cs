@@ -253,9 +253,14 @@ internal static unsafe class GameSkillPoolsRuntime
         try
         {
             if (!Players.Available) return;
-            Events.On<PlayerJoinedEvent>(static e => Joined(e.Player));
-            Events.On<PlayerLeftEvent>(static e => Left(e.Player));
-            Events.On<WorldSavingEvent>(static e => Saving(e));
+            // Kiln's own subscriptions, whoever's call starts the service: a mod's unload must not take the handlers away from
+            // the other mods' pools.
+            SkillsInternals.RunAs(null, static () =>
+            {
+                Events.On<PlayerJoinedEvent>(static e => Joined(e.Player));
+                Events.On<PlayerLeftEvent>(static e => Left(e.Player));
+                Events.On<WorldSavingEvent>(static e => Saving(e));
+            });
             // Only arm pool_wait when pools are defined, skills/*.json uses "pool", or this world/install has saved
             // skillPoolPaid records (so worlds that never use pools incur zero hook/scan/login-wait overhead, while
             // removing a previously used pool mod still holds LoginCheck until saved discounts load).
