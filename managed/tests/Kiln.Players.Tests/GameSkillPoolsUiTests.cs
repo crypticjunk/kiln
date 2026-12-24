@@ -64,4 +64,18 @@ public sealed class GameSkillPoolsUiTests
         Assert.Equal("Utility  (3 / 5)", fallback.Text);
         Assert.True(fallback.Bounds.X >= 0 && fallback.Bounds.Y >= 0);
     }
+
+    [Fact]
+    public void PanelWidensForLongLocalizedPoolNamesWithoutOverflowingVisibleBounds()
+    {
+        var visible = new UiRect(40, 40, 1840, 1000);
+        var shortLayout = GameSkillPoolsUi.ComputePanelLayout(visible, new Vector2(1920, 1080),
+            [new GamePoolPoints("u", "Util", 5, 2, null)]);
+        var longLayout = GameSkillPoolsUi.ComputePanelLayout(visible, new Vector2(1920, 1080),
+            [new GamePoolPoints("craft", "Handwerkspunkte für Spezialisierung", 120, 45, null)]);
+
+        Assert.True(longLayout.Bounds.Width > shortLayout.Bounds.Width);
+        Assert.True(longLayout.Bounds.X >= visible.X);
+        Assert.True(longLayout.Bounds.X + longLayout.Bounds.Width <= visible.X + visible.Width);
+    }
 }

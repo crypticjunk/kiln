@@ -127,6 +127,13 @@ internal static unsafe class SkillsNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct ClientNodePool
+    {
+        public uint Node;
+        public fixed byte PoolId[64];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct Table10Pools
     {
         public Table10Guard Guard;
@@ -143,6 +150,8 @@ internal static unsafe class SkillsNative
         public delegate* unmanaged[Cdecl]<ClientPool*, uint, int, int> PoolClientSet;
         public delegate* unmanaged[Cdecl]<ulong> PoolSeq;
         public delegate* unmanaged[Cdecl]<uint*, long*, int> HoveredNode;
+        public delegate* unmanaged[Cdecl]<uint, uint, int*, int> PoolDiscount;
+        public delegate* unmanaged[Cdecl]<ClientNodePool*, uint, int> PoolClientNodes;
     }
 
     [StructLayout(LayoutKind.Sequential)]

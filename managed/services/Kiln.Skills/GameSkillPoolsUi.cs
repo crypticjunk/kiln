@@ -125,9 +125,25 @@ internal static class GameSkillPoolsUi
         var visible = SkillTreeCanvasMath.VisibleRect(frame);
         var client = new Vector2(f.Width, f.Height);
 
-        // 1. Named point pools summary panel (spent / total per pool)
+        // 1. Named point pools summary panel (spent / total per pool); widen if localized text needs room.
         var panel = ComputePanelLayout(visible, client, pools);
         var b = panel.Bounds;
+        var neededW = b.Width;
+        foreach (var row in panel.Rows)
+        {
+            var leftW = f.Draw.MeasureText(row.Name, panel.FontSize).Width;
+            var rightW = f.Draw.MeasureText($"{row.CountText}  ({row.DetailText})", panel.FontSize * 0.92f).Width;
+            var rowNeed = 26f + leftW + 16f + rightW + 12f;
+            if (rowNeed > neededW) neededW = rowNeed;
+        }
+        var area = visible.Width > 80 && visible.Height > 80 ? visible : new UiRect(0, 0, Math.Max(320f, client.X), Math.Max(240f, client.Y));
+        var maxPanelW = Math.Max(b.Width, area.Width * 0.45f);
+        if (neededW > b.Width)
+        {
+            var w = MathF.Ceiling(Math.Min(neededW, maxPanelW));
+            var nx = Math.Clamp(b.X + b.Width - w, area.X + 8f, Math.Max(area.X + 8f, area.X + area.Width - w - 8f));
+            b = new UiRect(nx, b.Y, w, b.Height);
+        }
         f.Draw.FillRect(b.X, b.Y, b.X + b.Width, b.Y + b.Height, PanelBackground, rounding: 4f);
         f.Draw.Rect(b.X, b.Y, b.X + b.Width, b.Y + b.Height, PanelBorder, thickness: 1f, rounding: 4f);
         f.Draw.Text(b.X + 12f, panel.HeaderY, KilnText.T("talents.pools.header"), HeaderColor, panel.FontSize * 0.88f, TextAlign.Left, TextStyle.Shadow);
@@ -173,6 +189,12 @@ internal static class GameSkillPoolsUi
         f.Draw.Rect(bb.X, bb.Y, bb.X + bb.Width, bb.Y + bb.Height, badge.Accent with { A = 0xcc }, thickness: 1f, rounding: 4f);
         f.Draw.Text(bb.X + 12f, bb.Y + bb.Height * 0.5f, badge.Text, badge.TextInk, badge.FontSize,
             TextAlign.Left, TextStyle.Shadow, middle: true);
+    }
+
+    internal static void ClearCache()
+    {
+        _costCache = new();
+        _costCacheAt = 0;
     }
 
     private static int? LookupNodeCost(uint nodeId)

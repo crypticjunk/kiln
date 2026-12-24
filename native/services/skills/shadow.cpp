@@ -164,6 +164,7 @@ Pub<GuardSnap> g_guard;
 std::mutex g_refusal_mu;
 std::vector<KilnSkillsUnlockRefusal> g_refusals;  // ring of 64
 uint64_t g_refusal_seq = 0;
+std::atomic<uint64_t> g_refusal_seq_atomic{0};
 thread_local std::string t_last_refusal;
 thread_local int t_force_unlock = 0;
 
@@ -181,7 +182,8 @@ void record_refusal(uint64_t key, uint32_t node, std::string_view reason) {
     std::lock_guard lock(g_refusal_mu);
     r.seq = ++g_refusal_seq;
     if (g_refusals.size() < 64) g_refusals.push_back(r);
-    else g_refusals[r.seq % 64] = r;
+    else g_refusals[(r.seq - 1) % 64] = r;
+    g_refusal_seq_atomic.store(r.seq, std::memory_order_release);
 }
 
 int32_t call_guard_seh(KilnSkillsUnlockGuardFn cb, uint32_t world, KilnEntity entity, uint32_t node,
@@ -254,6 +256,7 @@ void sync_shadow_active_locked();
 std::mutex g_wait_mu;
 std::unordered_set<uint64_t> g_given;
 std::unordered_set<uint64_t> g_pool_given;          // kiln#393: players whose saved pool ledger was delivered
+std::unordered_map<uintptr_t, uint64_t> g_pool_backfill_tried;  // UnlockedSkillNodes addr -> key already backfilled once
 std::unordered_set<uint64_t> g_recorded;            // the players' records' entities (pre_server): joined players
 std::unordered_map<uintptr_t, uint64_t> g_waiting;  // UnlockedSkillNodes address -> since (GetTickCount64)
 struct ShadowWait {
@@ -380,11 +383,13 @@ struct ClientPoolInfo {
 };
 struct ClientPoolSnap {
     std::unordered_map<std::string, ClientPoolInfo> pools;
+    std::unordered_map<uint32_t, std::string> node_pools;
     int32_t discount = 0;
 };
 Pub<PoolDefsSnap> g_pool_defs;
 Pub<PoolSnap> g_pools;
 Pub<ClientPoolSnap> g_client_pools;
+std::atomic<void (*)(bool)> g_pool_active_cb{nullptr};
 
 const PoolEntry* pool_of(uint64_t key) {
     if (!key) return nullptr;
@@ -405,18 +410,23 @@ std::string raw_pool_of(uint32_t node) {
 bool client_side(uint64_t key);
 
 bool active_pool_of(uint64_t key, uint32_t node, std::string* out_id, std::string* out_display) {
-    const std::string pid = raw_pool_of(node);
-    if (pid.empty()) return false;
     if (client_side(key)) {
         const ClientPoolSnap* cp = g_client_pools.get();
         if (cp) {
-            if (auto it = cp->pools.find(pid); it != cp->pools.end()) {
-                if (out_id) *out_id = pid;
-                if (out_display) *out_display = it->second.display_name.empty() ? pid : it->second.display_name;
-                return true;
+            std::string pid;
+            if (auto nit = cp->node_pools.find(node); nit != cp->node_pools.end()) pid = nit->second;
+            else pid = raw_pool_of(node);
+            if (!pid.empty()) {
+                if (auto it = cp->pools.find(pid); it != cp->pools.end()) {
+                    if (out_id) *out_id = pid;
+                    if (out_display) *out_display = it->second.display_name.empty() ? pid : it->second.display_name;
+                    return true;
+                }
             }
         }
     }
+    const std::string pid = raw_pool_of(node);
+    if (pid.empty()) return false;
     const PoolDefsSnap* ds = g_pool_defs.get();
     if (!ds) return false;
     auto it = ds->defined.find(pid);
@@ -430,10 +440,12 @@ void update_pool_any_locked() {
     const PoolDefsSnap* ds = g_pool_defs.get();
     const PoolSnap* ps = g_pools.get();
     const ClientPoolSnap* cp = g_client_pools.get();
-    const bool has_client = cp && (!cp->pools.empty() || cp->discount != 0);
+    const bool has_client = cp && (!cp->pools.empty() || !cp->node_pools.empty() || cp->discount != 0);
     const bool has_server = (ds && !ds->defined.empty()) || (ps && !ps->m.empty());
+    const bool any = has_server || has_client;
     g_client_pool_any.store(has_client, std::memory_order_release);
-    g_pool_any.store(has_server || has_client, std::memory_order_release);
+    g_pool_any.store(any, std::memory_order_release);
+    if (auto cb = g_pool_active_cb.load(std::memory_order_acquire)) cb(any);
     sync_shadow_active_locked();
 }
 
@@ -629,14 +641,20 @@ bool unlocked_any(uint32_t id, const uint8_t* ui, void* tree, const NodesSnap* n
     return r.ok() && r.value;  // the game's own bit test (a native node: index < 256)
 }
 
-// The node's price: a shadow node's from the table, a game node's from the tree (0 when it cannot be read).
-uint16_t price_of(uint32_t id, void* tree) {
+// The node's current price (>= 0) when readable from the shadow table or game tree, or -1 when unreadable.
+int32_t current_price_of(uint32_t id, void* tree) {
     if (const NodesSnap* ns = g_nodes.get(); ns) {
         auto it = ns->m.find(id);
-        if (it != ns->m.end()) return it->second.cost;
+        if (it != ns->m.end()) return static_cast<int32_t>(it->second.cost);
     }
     NativeNode n{};
-    return g_native_node && g_native_node(id, tree, &n) ? n.cost : 0;
+    return (tree && g_native_node && g_native_node(id, tree, &n)) ? static_cast<int32_t>(n.cost) : -1;
+}
+
+// The node's price: a shadow node's from the table, a game node's from the tree (0 when it cannot be read).
+uint16_t price_of(uint32_t id, void* tree) {
+    const int32_t p = current_price_of(id, tree);
+    return p > 0 ? static_cast<uint16_t>(p) : uint16_t{0};
 }
 
 // A game node's level as PointsSpent sees it (S 0x9222f0): 0 not taken, 1 a node without levels, else the level byte at
@@ -1169,11 +1187,13 @@ int64_t counted_for(uint64_t key, const CostEntry* e, const uint8_t* masks, cons
 int64_t pool_counted_discount_for(uint64_t key, const PoolEntry* e, const uint8_t* masks, const uint8_t* levels, void* tree) {
     if (!e || e->ledger.empty()) return 0;
     const NodesSnap* ns = g_nodes.get();
-    return e->ledger.counted_discount([&](uint32_t id) -> int64_t {
-        if (ns && ns->m.count(id)) return t_native_only ? -1 : level_of(key, id);
-        const int l = ui_level(id, masks, levels, tree);
-        return l < 0 ? 255 : l;
-    });
+    return e->ledger.counted_discount(
+        [&](uint32_t id) -> int64_t {
+            if (ns && ns->m.count(id)) return t_native_only ? -1 : level_of(key, id);
+            const int l = ui_level(id, masks, levels, tree);
+            return l < 0 ? 255 : l;
+        },
+        [&](uint32_t id) -> int32_t { return current_price_of(id, tree); });
 }
 
 void on_spent_after(gf::skills::pointsSpent::AfterEvent& ev) {
@@ -1610,7 +1630,9 @@ bool init(const KilnApi* api, KilnOwner owner) {
         std::lock_guard lock(g_refusal_mu);
         g_refusals.clear();
         g_refusal_seq = 0;
+        g_refusal_seq_atomic.store(0, std::memory_order_release);
     }
+    if (auto cb = g_pool_active_cb.load(std::memory_order_acquire)) cb(false);
     g_lazy_hooks_ready.store(false, std::memory_order_release);
     g_faulted.store(false, std::memory_order_release);
     g_conn_faulted.store(false, std::memory_order_release);
@@ -1675,6 +1697,7 @@ bool prepare_tree() {
 void native_costs_only(bool on) {
     t_native_only = on;
     t_pending.on = false;  // the join check is no unlock
+    t_pending_pool.on = false;
 }
 
 void set_tree(const std::vector<ShadowNode>& nodes, const std::vector<RepairNode>& native_nodes) {
@@ -1938,6 +1961,7 @@ void server_world_stopping() {
     std::lock_guard wait(g_wait_mu);
     g_given.clear();
     g_pool_given.clear();
+    g_pool_backfill_tried.clear();
     g_recorded.clear();
     g_waiting.clear();
     g_shadow_waiting.clear();
@@ -2423,6 +2447,10 @@ KilnResult t_set_unlock_guard(KilnOwner, KilnSkillsUnlockGuardFn cb, void* user)
 }
 
 KilnResult t_unlock_refusals(uint64_t after_seq, KilnSkillsUnlockRefusal* out, uint32_t cap, uint32_t* n) {
+    if (g_refusal_seq_atomic.load(std::memory_order_acquire) <= after_seq) {
+        if (n) *n = 0;
+        return KILN_OK;
+    }
     std::lock_guard lock(g_refusal_mu);
     std::vector<KilnSkillsUnlockRefusal> v;
     for (const auto& r : g_refusals)
@@ -2460,6 +2488,101 @@ void put_str_fixed(char (&dst)[N], std::string_view s) {
     dst[n] = '\0';
 }
 }  // namespace
+
+void set_pool_active_cb(void (*cb)(bool)) {
+    g_pool_active_cb.store(cb, std::memory_order_release);
+    if (cb) cb(g_pool_any.load(std::memory_order_acquire));
+}
+
+bool backfill_missing_pools(const void* unlocked, void* tree) {
+    if (!unlocked || !tree) return false;
+    const uint64_t key = owner_of(unlocked);
+    if (!key || (key >> 32) != KILN_WORLD_SERVER) return false;
+    const PoolDefsSnap* ds = g_pool_defs.get();
+    if (!ds || ds->defined.empty()) return false;
+    const auto addr = reinterpret_cast<uintptr_t>(unlocked);
+    {
+        std::lock_guard wait(g_wait_mu);
+        auto it = g_pool_backfill_tried.find(addr);
+        if (it != g_pool_backfill_tried.end() && it->second == key) return false;
+        if (g_pool_backfill_tried.size() >= 64) g_pool_backfill_tried.clear();
+        g_pool_backfill_tried[addr] = key;
+    }
+    uint32_t ids[256];
+    uint8_t levels[256];
+    int slots = 0;
+    if (!read_unlocked_list(unlocked, ids, levels, 256, &slots)) return false;
+
+    struct Missing {
+        uint32_t id;
+        int lv;
+        uint16_t price;
+        std::string pool_id;
+    };
+    std::vector<Missing> to_add;
+    for (int i = 0; i < slots; ++i) {
+        const uint32_t id = ids[i];
+        if (!id) continue;
+        std::string pid;
+        if (!active_pool_of(key, id, &pid, nullptr)) continue;
+        NativeNode nn{};
+        const bool have_nn = g_native_node && g_native_node(id, tree, &nn);
+        int lv = levels[i] >> 5;
+        if (have_nn && nn.max == 0) lv = 1;
+        else if (lv < 1) lv = 1;
+        else if (have_nn && nn.max > 0 && lv > nn.max) lv = nn.max;
+        const int32_t cp = current_price_of(id, tree);
+        const uint16_t price = cp > 0 ? static_cast<uint16_t>(cp) : uint16_t{0};
+        to_add.push_back(Missing{id, lv, price, std::move(pid)});
+    }
+    if (to_add.empty()) return false;
+
+    size_t recovered = 0;
+    bool was_server = false, was_client = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        pool_edit_locked(key, [&](PoolEntry& pe) {
+            for (const auto& m : to_add) {
+                auto& rows = pe.ledger.nodes[m.id];
+                const size_t target = std::min(static_cast<size_t>(m.lv), cost::PoolLedger::kMaxRows);
+                for (size_t i = 0; i < std::min(rows.size(), target); ++i) {
+                    if (rows[i].pool_id.empty() && rows[i].discount == 0) {
+                        rows[i] = cost::PoolPayment{m.price, m.price, m.pool_id};
+                        ++recovered;
+                    }
+                }
+                while (rows.size() < target) {
+                    rows.push_back(cost::PoolPayment{m.price, m.price, m.pool_id});
+                    ++recovered;
+                }
+            }
+            return recovered > 0;
+        });
+    }
+    if (!recovered) return false;
+    sync_shadow_hooks();
+    refresh_activated_worlds(was_server, was_client);
+    logf(KILN_LOG_INFO,
+         "skill pools: recovered %zu missing pool-paid level(s) for entity %u from active pool definitions before join check",
+         recovered, static_cast<unsigned>(key & 0xffffffffu));
+    return true;
+}
+
+bool record_login_reset_notice(const void* unlocked) {
+    if (!unlocked) return false;
+    const uint64_t key = owner_of(unlocked);
+    if (!key || (key >> 32) != KILN_WORLD_SERVER) return false;
+    record_refusal(key, 0, "Your skill tree exceeded available points and was reset for free (all skill points refunded).");
+    return true;
+}
+
+void record_login_reset_notice_entity(KilnEntity entity) {
+    if (!entity) return;
+    record_refusal(key_of(KILN_WORLD_SERVER, entity), 0,
+                   "Your skill tree exceeded available points and was reset for free (all skill points refunded).");
+}
 
 void set_tree_pools(std::unordered_map<uint32_t, std::string> node_pools) {
     std::lock_guard lock(g_mu);
@@ -2567,7 +2690,7 @@ KilnResult t_pool_spent(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t* 
         return KILN_OK;
     }
     int64_t s = pe->ledger.total_pool_spent(id);
-    if (world == KILN_WORLD_SERVER && W && g_api && g_api->on_tick_thread()) {
+    if (world == KILN_WORLD_SERVER && W && g_api && g_api->on_tick_thread && g_api->on_tick_thread()) {
         uint32_t sz = 0;
         void* tree = server_tree();
         const auto* ui = static_cast<const uint8_t*>(W->component(e, H_UI, &sz));
@@ -2582,6 +2705,28 @@ KilnResult t_pool_spent(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t* 
         }
     }
     *out_spent = s > INT32_MAX ? INT32_MAX : static_cast<int32_t>(s);
+    return KILN_OK;
+}
+
+KilnResult t_pool_discount(uint32_t world, KilnEntity e, int32_t* out_discount) {
+    if (!out_discount || !e) return KILN_ERR_INVALID_ARGUMENT;
+    const uint64_t key = key_of(world, e);
+    const PoolEntry* pe = pool_of(key);
+    if (!pe || pe->ledger.empty()) {
+        *out_discount = 0;
+        return KILN_OK;
+    }
+    int64_t d = pe->ledger.total_discount();
+    if (world == KILN_WORLD_SERVER && W && g_api && g_api->on_tick_thread && g_api->on_tick_thread()) {
+        uint32_t sz = 0;
+        void* tree = server_tree();
+        const auto* ui = static_cast<const uint8_t*>(W->component(e, H_UI, &sz));
+        if (tree && ui && sz == 136) {
+            // kiln-game-value: kiln.types PlayerSkillsUi.levels (checked by sz == 136 above)
+            d = pool_counted_discount_for(key, pe, ui, ui + 0x20, tree);
+        }
+    }
+    *out_discount = d > INT32_MAX ? INT32_MAX : static_cast<int32_t>(d);
     return KILN_OK;
 }
 
@@ -2615,10 +2760,14 @@ KilnResult t_pool_paid_set(uint32_t world, KilnEntity e, const KilnSkillsPoolPai
         was_client = g_shadow_active.client();
         was_wait = g_pool_wait.load(std::memory_order_relaxed);
         if (n) g_pool_wait.store(true, std::memory_order_release);
-        pool_edit_locked(key_of(world, e), [&](PoolEntry& pe) {
-            pe.ledger.assign(rows.data(), rows.size());
-            return true;
-        });
+        pool_edit_locked(
+            key_of(world, e),
+            [&](PoolEntry& pe) {
+                if (rows.empty() && pe.ledger.empty()) return false;
+                pe.ledger.assign(rows.data(), rows.size());
+                return true;
+            },
+            /*bump_seq=*/false);
     }
     sync_shadow_hooks();
     if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
@@ -2662,6 +2811,10 @@ KilnResult t_pool_forget(uint32_t world, KilnEntity e) {
     sync_shadow_hooks();
     std::lock_guard wait(g_wait_mu);
     g_pool_given.erase(key);
+    for (auto it = g_pool_backfill_tried.begin(); it != g_pool_backfill_tried.end();) {
+        if (it->second == key) it = g_pool_backfill_tried.erase(it);
+        else ++it;
+    }
     return KILN_OK;
 }
 
@@ -2672,8 +2825,10 @@ KilnResult t_pool_client_set(const KilnSkillsClientPool* pools, uint32_t count, 
         std::lock_guard lock(g_mu);
         was_server = g_shadow_active.server();
         was_client = g_shadow_active.client();
+        const ClientPoolSnap* cur = g_client_pools.get();
         auto next = std::make_unique<ClientPoolSnap>();
         next->discount = total_discount;
+        if (cur && (count > 0 || total_discount > 0)) next->node_pools = cur->node_pools;
         for (uint32_t i = 0; i < count; ++i) {
             const size_t id_len = strnlen(pools[i].pool_id, sizeof(pools[i].pool_id));
             if (!id_len) continue;
@@ -2695,6 +2850,30 @@ KilnResult t_pool_client_set(const KilnSkillsClientPool* pools, uint32_t count, 
                 },
                 /*bump_seq=*/false);
         }
+        update_pool_any_locked();
+    }
+    sync_shadow_hooks();
+    refresh_activated_worlds(was_server, was_client);
+    return KILN_OK;
+}
+
+KilnResult t_pool_client_nodes(const KilnSkillsClientNodePool* nodes, uint32_t count) {
+    if ((count && !nodes) || count > 4096) return KILN_ERR_INVALID_ARGUMENT;
+    bool was_server = false, was_client = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        const ClientPoolSnap* cur = g_client_pools.get();
+        auto next = std::make_unique<ClientPoolSnap>(cur ? *cur : ClientPoolSnap{});
+        next->node_pools.clear();
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!nodes[i].node) continue;
+            const size_t id_len = strnlen(nodes[i].pool_id, sizeof(nodes[i].pool_id));
+            if (!id_len) continue;
+            next->node_pools[nodes[i].node] = std::string(nodes[i].pool_id, id_len);
+        }
+        g_client_pools.publish(std::move(next));
         update_pool_any_locked();
     }
     sync_shadow_hooks();

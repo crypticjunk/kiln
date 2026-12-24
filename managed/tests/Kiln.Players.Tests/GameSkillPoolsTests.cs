@@ -103,8 +103,10 @@ public sealed class GameSkillPoolsTests : IDisposable
         Assert.Equal(72, sizeof(SkillsNative.PoolPaid));
         // char[64] + char[64] + int32 total + int32 spent = 136
         Assert.Equal(136, sizeof(SkillsNative.ClientPool));
-        // Table10Guard (304) + 13 pointers (104) = 408
-        Assert.Equal(408, sizeof(SkillsNative.Table10Pools));
+        // uint32 node (4) + char[64] (64) = 68
+        Assert.Equal(68, sizeof(SkillsNative.ClientNodePool));
+        // Table10Guard (304) + 15 pointers (120) = 424
+        Assert.Equal(424, sizeof(SkillsNative.Table10Pools));
     }
 
     [Fact]
@@ -132,5 +134,90 @@ public sealed class GameSkillPoolsTests : IDisposable
         GameSkillPoolsRuntime.ForgetClientSide();
         Assert.Empty(GameSkillPoolsRuntime.ClientPoolsSnapshot());
         Assert.Null(GameTree.PoolOf(0xabcdef01u));
+    }
+
+    [Fact]
+    public void DisplayNameIsNeverNullOnDefaultOrBlankPoolRecords()
+    {
+        GamePoolPoints def = default;
+        Assert.NotNull(def.PoolId);
+        Assert.NotNull(def.DisplayName);
+
+        var blankPts = new GamePoolPoints("utility", "   ", 5, 1, null);
+        Assert.Equal("utility", blankPts.DisplayName);
+
+        var nullPts = new GamePoolPoints("utility", null!, 5, 1, null);
+        Assert.Equal("utility", nullPts.DisplayName);
+
+        var blankEntry = new GamePoolClientEntry("craft", "", 4, 0, null);
+        Assert.Equal("craft", blankEntry.DisplayName);
+
+        var nullKnown = new KnownModInfo("mod.a", null!, "1.0.0", ModLoader.Kiln, true);
+        Assert.Equal("mod.a", nullKnown.DisplayName);
+    }
+
+    [Fact]
+    public void SyncClientSendsZeroMessagesWhenUnusedAndSendsSingleClearOnRemoval()
+    {
+        var sent = new List<GamePoolsStateMessage>();
+        GameSkillPoolsRuntime.SendPoolsOverrideForTests = (_, m) => sent.Add(m);
+        var player = new EntityId(11);
+
+        // No pools defined, no node pools, 0 discount -> 0 messages sent (even when forced).
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: true);
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: false);
+        Assert.Empty(sent);
+
+        // Define pool -> message sent.
+        GameTree.DefinePool(new GameSkillPool { Id = "utility", DisplayName = "Utility", TotalFor = _ => 6 });
+        GameTree.SetNodePool(0x22223333u, "utility");
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: true);
+        Assert.Single(sent);
+        Assert.Single(sent[0].Pools);
+        Assert.Equal("utility", sent[0].NodePools["0x22223333"]);
+
+        // Remove pool & node assignment -> exactly 1 clear message sent, then 0 afterwards.
+        GameTree.RemovePool("utility");
+        GameTree.SetNodePool(0x22223333u, null);
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: true);
+        Assert.Equal(2, sent.Count);
+        Assert.Empty(sent[1].Pools);
+        Assert.Empty(sent[1].NodePools);
+
+        GameSkillPoolsRuntime.SyncClientForPlayer(player, force: true);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public void ModUnloadRetiresPoolsAndNodeOverridesAndLateCallsDoNothing()
+    {
+        var tmp = Path.GetTempPath();
+        var ctx = new ModContext(new ModInfo("test.poolmod", "Pool Mod", "1.0.0", tmp), new Logger(0), tmp);
+        var prev = ModContext.CurrentMod;
+        ModContext.CurrentMod = ctx;
+        try
+        {
+            GameTree.DefinePool(new GameSkillPool { Id = "utility", DisplayName = "Utility", TotalFor = _ => 5 });
+            GameTree.SetNodePool(0x33445566u, "utility");
+            Assert.Single(GameTree.Pools);
+            Assert.Equal("utility", GameTree.PoolOf(0x33445566u));
+
+            ctx.Retire();
+            // Both pool definitions and code node-pool overrides are retired when the owning mod unloads.
+            Assert.Empty(GameTree.Pools);
+            Assert.Null(GameTree.PoolOf(0x33445566u));
+
+            // Late calls after unload do nothing and never throw.
+            GameTree.DefinePool(new GameSkillPool { Id = "late", DisplayName = "Late", TotalFor = _ => 9 });
+            GameTree.SetNodePool(0x33445566u, "late");
+            Assert.False(GameTree.RemovePool("utility"));
+            GameTree.RefreshPools(new EntityId(7));
+            Assert.Empty(GameTree.Pools);
+            Assert.Null(GameTree.PoolOf(0x33445566u));
+        }
+        finally
+        {
+            ModContext.CurrentMod = prev;
+        }
     }
 }

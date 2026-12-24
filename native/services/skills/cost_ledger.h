@@ -176,12 +176,30 @@ struct PoolLedger {
 
     template <class LevelFn>
     int64_t counted_discount(LevelFn&& level) const {
+        return counted_discount(std::forward<LevelFn>(level), [](uint32_t) -> int32_t { return -1; });
+    }
+
+    // Live game-point discount for PointsSpent: for any level paid from a named pool (non-empty pool_id),
+    // the player paid 0 vanilla skill points for that level, so discount by the node's current tree price
+    // when readable (>= 0) rather than the historical unlock-time discount. This prevents both LoginCheck
+    // tree resets when a node's price rises (or reverts on mod removal) and phantom free vanilla points
+    // when a node's price drops. Levels without a pool_id (vanilla filler rows) use their stored discount.
+    template <class LevelFn, class PriceFn>
+    int64_t counted_discount(LevelFn&& level, PriceFn&& current_price) const {
         int64_t sum = 0;
         for (const auto& [node, rows] : nodes) {
             const int64_t l = level(node);
             if (l <= 0) continue;
             const size_t n = std::min<size_t>(rows.size(), static_cast<size_t>(l));
-            for (size_t i = 0; i < n; ++i) sum += rows[i].discount;
+            int32_t cur = -2;  // -2 = unread, -1 = unreadable, >= 0 = current tree price
+            for (size_t i = 0; i < n; ++i) {
+                if (!rows[i].pool_id.empty()) {
+                    if (cur == -2) cur = current_price(node);
+                    sum += cur >= 0 ? static_cast<int64_t>(cur) : static_cast<int64_t>(rows[i].discount);
+                } else {
+                    sum += rows[i].discount;
+                }
+            }
         }
         return sum;
     }

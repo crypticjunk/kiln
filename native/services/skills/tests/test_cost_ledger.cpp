@@ -132,6 +132,28 @@ int main() {
         // respec clears every pool
         pl2.clear();
         check(pl2.empty() && pl2.total_discount() == 0 && pl2.total_pool_spent("utility") == 0, "pool clear");
+
+        // live current-price discounting: pool-paid levels discount by current tree price (never stale unlock-time
+        // discount), preventing LoginCheck resets on price increases and phantom free vanilla points on price drops.
+        PoolLedger live;
+        live.taken(0x201, 2, "utility", 2, 1);  // level 1 paid from utility when price was 2
+        live.taken(0x202, 4, "utility", 4, 2);  // level 1 vanilla filler (0, 0, ""), level 2 paid from utility at price 4
+        auto all_lv = [](uint32_t) { return 2; };
+        // price increased: 0x201 2->5, 0x202 4->6 -> discounts follow current prices (5 + 6 = 11), vanilla filler stays 0
+        check(live.counted_discount(all_lv, [](uint32_t n) { return n == 0x201 ? 5 : 6; }) == 11,
+              "pool counted_discount tracks price increases without losing vanilla filler 0");
+        // price decreased: 0x201 2->1, 0x202 4->2 -> discounts shrink to 1 + 2 = 3 (no phantom free vanilla points!)
+        check(live.counted_discount(all_lv, [](uint32_t n) { return n == 0x201 ? 1 : 2; }) == 3,
+              "pool counted_discount tracks price decreases (no phantom vanilla points)");
+        // price dropped to 0 -> discount is 0
+        check(live.counted_discount(all_lv, [](uint32_t) { return 0; }) == 0,
+              "pool counted_discount handles 0-cost nodes");
+        // unreadable price (< 0) -> falls back to stored discount (2 + 4 = 6)
+        check(live.counted_discount(all_lv, [](uint32_t) { return -1; }) == 6,
+              "pool counted_discount falls back to stored discount when price unreadable");
+        // pool spent always stays exact (what was actually charged to the pool: 2 + 4 = 6)
+        check(live.counted_pool_spent("utility", all_lv) == 6,
+              "pool spent stays exact across tree price changes");
     }
 
     if (g_fail) {

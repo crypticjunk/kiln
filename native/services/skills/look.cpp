@@ -510,11 +510,12 @@ void hk_visual(void* entry, void* state, uint64_t flag) {
     swap_out(sw, "a node's glow colours could not be put back");
 }
 
+std::atomic<bool> g_hover_track{false};
 std::atomic<uint32_t> g_hovered_node{0};
 std::atomic<uint64_t> g_hovered_at{0};
 
 void hk_tooltip(void* frame, void* state, void* entry) {
-    if (entry && L.entry_id >= 0) {
+    if (g_hover_track.load(std::memory_order_relaxed) && entry && L.entry_id >= 0) {
         uint32_t hovered = 0;
         if (rd(reinterpret_cast<uintptr_t>(entry) + static_cast<uintptr_t>(L.entry_id), &hovered) && hovered) {
             g_hovered_node.store(hovered, std::memory_order_relaxed);
@@ -813,6 +814,14 @@ KilnResult labels(std::vector<KilnSkillsCanvasLabel>* out) {
         out->push_back(l);
     }
     return KILN_OK;
+}
+
+void set_hover_track(bool on) {
+    g_hover_track.store(on, std::memory_order_release);
+    if (!on) {
+        g_hovered_at.store(0, std::memory_order_release);
+        g_hovered_node.store(0, std::memory_order_relaxed);
+    }
 }
 
 KilnResult hovered_node(uint32_t* out_node, int64_t* out_age_ms) {

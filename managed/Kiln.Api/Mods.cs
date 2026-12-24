@@ -224,7 +224,7 @@ public sealed record KnownModInfo
     /// <summary>Display name of the mod; never null or empty (falls back to <see cref="Id"/>).</summary>
     public string DisplayName
     {
-        get => string.IsNullOrWhiteSpace(_displayName) ? Id : _displayName;
+        get => string.IsNullOrWhiteSpace(_displayName) ? (Id ?? "") : _displayName;
         init => _displayName = value ?? "";
     }
 

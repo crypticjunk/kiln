@@ -184,6 +184,12 @@ typedef struct KilnSkillsClientPool {
     int32_t spent;
 } KilnSkillsClientPool;
 
+/* Remote client node -> named pool assignment synced from the server (1.0, kiln#393). */
+typedef struct KilnSkillsClientNodePool {
+    uint32_t node;
+    char pool_id[64];
+} KilnSkillsClientNodePool;
+
 typedef struct KilnSkillsApi {
     KilnServiceHeader header; /* { sizeof(KilnSkillsApi), KILN_SKILLS_VERSION } */
     KilnResult(KILN_CALL* status)(KilnSkillsStatus* out);
@@ -374,6 +380,12 @@ typedef struct KilnSkillsApi {
     uint64_t(KILN_CALL* pool_seq)(void);
     /* Client SKILLS page: last hovered node id (observed by look.cpp hk_tooltip) and age in ms. Appended (1.0, kiln#393). */
     KilnResult(KILN_CALL* hovered_node)(uint32_t* out_node, int64_t* out_age_ms);
+    /* Live-counted vanilla skill-point discount of a player's pool-paid levels (current tree prices, live unlocked levels).
+     * Mirrors cost_discount for named point pools. Any thread. Appended (1.0, kiln#393). */
+    KilnResult(KILN_CALL* pool_discount)(uint32_t world, KilnEntity entity, int32_t* out_discount);
+    /* Remote client: server-authoritative node -> pool assignments (including code-assigned GameTree.SetNodePool nodes)
+     * so client unlock prediction works even at 0 vanilla skill points. Any thread. Appended (1.0, kiln#393). */
+    KilnResult(KILN_CALL* pool_client_nodes)(const KilnSkillsClientNodePool* nodes, uint32_t count);
 } KilnSkillsApi;
 
 #ifdef __cplusplus

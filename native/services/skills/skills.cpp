@@ -1113,6 +1113,7 @@ struct StripPending {
     bool repair = false;  // kiln#236: the repair of a saved tree for the edited tree (not unknown ids)
 };
 std::vector<StripPending> g_strip_pending;
+std::vector<uintptr_t> g_reset_notice_pending;  // over-budget login resets when shadow::owner_of was idle
 uint64_t g_strip_seq = 0;
 std::atomic<uint64_t> g_stripped{0};
 std::atomic<uint64_t> g_step{0};
@@ -1335,6 +1336,19 @@ void handle_failed_check(uint8_t* out, uint8_t* iter) {
     }
     const auto r_lvl = rebuilt ? gf::skills::levelsValid::call(g_owner, u, ui, tree) : gf::CallResult<bool>{};
     const bool levels = r_lvl.ok() && r_lvl.value;
+    // kiln#393: if the tree failed ONLY on points over budget (crash between unlock and save, missing/old skillPoolPaid,
+    // or character arriving from another server with the same pool mod), backfill unlocked pool-assigned nodes into
+    // PoolLedger and ask the join check again instead of resetting the tree.
+    if (rebuilt && connected && levels && !foreign && shadow::backfill_missing_pools(u, tree)) {
+        out[0] = 1;
+        std::memset(out + 4, 0, 4);
+        out[8] = 0;
+        return;
+    }
+    if (rebuilt && connected && levels && !foreign && !shadow::record_login_reset_notice(u)) {
+        std::lock_guard lock(g_strip_mu);
+        if (g_reset_notice_pending.size() < 64) g_reset_notice_pending.push_back(reinterpret_cast<uintptr_t>(u));
+    }
     SW("the game's join check rejected a character's tree (%u nodes): %s; %s", count,
        !rebuilt ? "a node id the tree does not know" : !connected ? "some nodes are not linked to a root (an admin force unlock?)"
        : !levels ? "a level above a node's maxLevel" : "it costs more than the character's skill points",
@@ -2272,6 +2286,12 @@ uint64_t KILN_CALL t_pool_seq() { return shadow::t_pool_seq(); }
 KilnResult KILN_CALL t_hovered_node(uint32_t* out_node, int64_t* out_age_ms) {
     return look::hovered_node(out_node, out_age_ms);
 }
+KilnResult KILN_CALL t_pool_discount(uint32_t w, KilnEntity e, int32_t* out) {
+    return shadow::t_pool_discount(w, e, out);
+}
+KilnResult KILN_CALL t_pool_client_nodes(const KilnSkillsClientNodePool* nodes, uint32_t count) {
+    return shadow::t_pool_client_nodes(nodes, count);
+}
 
 // A node of the game's tree: its price (SkillNodeById + F::cost, the u16 the unlock handler compares; S 0xbbcd9), its
 // max level and its levelIndex (the byte PointsSpent reads, S 0x922367).
@@ -2292,6 +2312,7 @@ const KilnSkillsApi kTable = {
     &t_set_unlock_guard, &t_unlock_refusals, &t_last_unlock_refusal, &t_unlock_force_scope,
     &t_pool_define, &t_pool_remove, &t_pool_set_node, &t_pool_node_of, &t_pool_set_total, &t_pool_spent,
     &t_pool_paid, &t_pool_paid_set, &t_pool_wait, &t_pool_forget, &t_pool_client_set, &t_pool_seq, &t_hovered_node,
+    &t_pool_discount, &t_pool_client_nodes,
 };
 
 // ------------------------------------------------------------------------------------------------ ticks ---------
@@ -2300,14 +2321,25 @@ void KILN_CALL on_pre(const KilnTickInfo* tick, void*) {
     g_step.store(tick->step);
     shadow::pre_server();
     std::vector<StripPending> todo;
+    std::vector<uintptr_t> notices;
     {
         std::lock_guard lock(g_strip_mu);
         todo.swap(g_strip_pending);
+        notices.swap(g_reset_notice_pending);
     }
-    if (todo.empty() || !W) return;
+    if ((todo.empty() && notices.empty()) || !W) return;
     KilnEntity players[64];
     uint32_t n = 0;
     if (W->find(H_PLAYERSTATE, players, 64, &n) != KILN_OK) n = std::min<uint32_t>(n, 64);
+    for (uintptr_t comp : notices) {
+        for (uint32_t i = 0; i < n && i < 64; ++i) {
+            uint32_t sz = 0;
+            if (reinterpret_cast<uintptr_t>(W->component(players[i], H_UNLOCKED, &sz)) == comp) {
+                shadow::record_login_reset_notice_entity(players[i]);
+                break;
+            }
+        }
+    }
     for (auto& p : todo) {
         KilnEntity who = 0;
         for (uint32_t i = 0; i < n && i < 64; ++i) {
@@ -2524,6 +2556,7 @@ extern "C" KILN_EXPORT KilnResult KILN_CALL kiln_plugin_main(const KilnApi* api,
     }
     shadow::init(api, owner);
     shadow::set_native_cost(&native_cost);
+    shadow::set_pool_active_cb(&look::set_hover_track);
     client_view::init(api, owner);  // kiln.skills.client (0.2.0-dev.31.13): the local player's tree as the client holds it
     canvas::init(api, owner);  // kiln.skills.canvas (0.2.0-dev.32.14): the game's skill-tree page and its view's glide
     page_overflow::init(api, owner);  // kiln#274: expands the SKILLS page past its 256-node inline cap on clients
