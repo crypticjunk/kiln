@@ -427,14 +427,7 @@ fn publish_staged_dir(staging: &Path, dst: &Path) -> Result<()> {
     let old = parent.join(format!(".{leaf}.old.{tag}"));
     let had_old = match std::fs::symlink_metadata(dst) {
         Ok(md) => {
-            #[cfg(windows)]
-            let reparse = {
-                use std::os::windows::fs::MetadataExt;
-                md.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let reparse = false;
-            if md.file_type().is_symlink() || reparse {
+            if crate::util::is_link_path(dst, &md) {
                 return Err(Error::new(
                     ErrorCode::Refused,
                     format!("{}: symlinks are not allowed", dst.display()),

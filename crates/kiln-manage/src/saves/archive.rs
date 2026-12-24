@@ -413,11 +413,11 @@ fn collect_kiln_sidecars(
                         continue;
                     }
                     let sub_path = e.path();
-                    let ft = std::fs::symlink_metadata(&sub_path)?.file_type();
-                    if ft.is_symlink() {
+                    let md = std::fs::symlink_metadata(&sub_path)?;
+                    if crate::util::is_link_path(&sub_path, &md) {
                         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", sub_path.display())));
                     }
-                    if ft.is_dir() {
+                    if md.file_type().is_dir() {
                         let d = SaveDir { label: label.into(), path: sub_path, steam_id: None, recursive: true };
                         for (rel, abs) in files_of(&d)? {
                             out.push((label.to_string(), format!("{name}/{rel}"), abs));
@@ -443,11 +443,11 @@ fn collect_kiln_sidecars(
                         continue;
                     }
                     let path = e.path();
-                    let ft = std::fs::symlink_metadata(&path)?.file_type();
-                    if ft.is_symlink() {
+                    let md = std::fs::symlink_metadata(&path)?;
+                    if crate::util::is_link_path(&path, &md) {
                         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", path.display())));
                     }
-                    if ft.is_file() {
+                    if md.file_type().is_file() {
                         out.push((label.to_string(), name, path));
                     }
                 }
@@ -476,11 +476,11 @@ fn collect_kiln_sidecars(
                             continue;
                         }
                         let path = e.path();
-                        let ft = std::fs::symlink_metadata(&path)?.file_type();
-                        if ft.is_symlink() {
+                        let md = std::fs::symlink_metadata(&path)?;
+                        if crate::util::is_link_path(&path, &md) {
                             return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", path.display())));
                         }
-                        if ft.is_file() {
+                        if md.file_type().is_file() {
                             out.push(("kiln-characters".into(), name, path));
                         }
                     }
@@ -492,14 +492,14 @@ fn collect_kiln_sidecars(
                             continue;
                         }
                         let path = e.path();
-                        let ft = std::fs::symlink_metadata(&path)?.file_type();
-                        if ft.is_symlink() {
+                        let md = std::fs::symlink_metadata(&path)?;
+                        if crate::util::is_link_path(&path, &md) {
                             return Err(Error::new(
                                 ErrorCode::Refused,
                                 format!("refusing symlinked Kiln data: {}", path.display()),
                             ));
                         }
-                        if ft.is_file() {
+                        if md.file_type().is_file() {
                             out.push(("kiln-characters".into(), name, path));
                         }
                     }
@@ -635,9 +635,10 @@ pub fn archive_dir(dirs: &DataDirs, install: &GameInstall, archive_id: &str) -> 
     check_archive_id(archive_id)?;
     let dir = archives_root(dirs, install).join(archive_id);
     crate::engine_mods::refuse_symlink_path(&dirs.backups(), &dir)?;
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        || !std::fs::symlink_metadata(dir.join(ARCHIVE_JSON))
-            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    let archive_json = dir.join(ARCHIVE_JSON);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !crate::util::is_link_path(&dir, &m))
+        || !std::fs::symlink_metadata(&archive_json)
+            .is_ok_and(|m| m.is_file() && !crate::util::is_link_path(&archive_json, &m))
     {
         return Err(Error::not_found(format!("no save archive {archive_id} for {}", install.id)));
     }
@@ -836,7 +837,7 @@ pub fn archive_slot_in(
     }
     crate::game::check_install_id(&install.id)?;
     let req_path = Path::new(path);
-    if std::fs::symlink_metadata(req_path).is_ok_and(|m| m.file_type().is_symlink()) {
+    if std::fs::symlink_metadata(req_path).is_ok_and(|m| crate::util::is_link_path(req_path, &m)) {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save path: {}", req_path.display())));
     }
     let _lock = backup_lock(dirs, install)?;
@@ -857,7 +858,7 @@ pub fn archive_slot_in(
         .ok_or_else(|| Error::not_found(format!("no archivable world or character save at {path}")))?;
 
     // Reject symlinks anywhere along the target save directory or its slot files.
-    if std::fs::symlink_metadata(&group.dir.path)?.file_type().is_symlink() {
+    if crate::util::is_link_path(&group.dir.path, &std::fs::symlink_metadata(&group.dir.path)?) {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save folder: {}", group.dir.path.display())));
     }
     for (_, _, abs, _, _) in &group.files {
@@ -1300,7 +1301,7 @@ pub fn restore_archive_in(
     // Verify EVERY archived file before touching any live file.
     let m = verify_archive_dir(&dir)?;
     let target_dir = resolve_target_dir(saves, &m.archive)?;
-    if std::fs::symlink_metadata(&target_dir.path)?.file_type().is_symlink() {
+    if crate::util::is_link_path(&target_dir.path, &std::fs::symlink_metadata(&target_dir.path)?) {
         return Err(Error::new(
             ErrorCode::Refused,
             format!("refusing symlinked target save folder: {}", target_dir.path.display()),

@@ -528,19 +528,22 @@ fn remove_staging(server: &Path, progress: &mut dyn Progress) {
     }
 }
 
-/// A link (on Windows a junction too). A trailing slash would be followed, so it is dropped first.
+/// A link (on Windows a junction or non-storage reparse point too). A trailing slash would be followed, so it is dropped first.
 fn is_link(p: &Path) -> bool {
-    crate::util::clean(p).symlink_metadata().is_ok_and(|m| m.file_type().is_symlink())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| crate::util::is_link_path(&cleaned, &m))
 }
 
 /// A folder itself, not a link to one.
 fn real_dir(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_dir())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| m.is_dir() && !crate::util::is_link_path(&cleaned, &m))
 }
 
 /// A file itself, not a link to one.
 fn real_file(p: &Path) -> bool {
-    p.symlink_metadata().is_ok_and(|m| m.is_file())
+    let cleaned = crate::util::clean(p);
+    cleaned.symlink_metadata().is_ok_and(|m| m.is_file() && !crate::util::is_link_path(&cleaned, &m))
 }
 
 fn entries(dir: &Path) -> Result<Vec<std::fs::DirEntry>> {
@@ -702,7 +705,7 @@ fn staged_save(staging: &Path, save: &Path) -> Result<Option<PathBuf>> {
     let own = found.iter().find(|p| p.file_name() == save.file_name());
     match own.or_else(|| (found.len() == 1).then(|| &found[0])) {
         Some(p) if real_dir(p) => Ok(Some(p.clone())),
-        Some(p) if p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) => Err(Error::new(ErrorCode::Schema,
+        Some(p) if is_link(p) => Err(Error::new(ErrorCode::Schema,
             "the backup holds only a link for the save folder, not the save itself")),
         _ => Err(Error::new(ErrorCode::Schema, "the backup does not hold one save folder")),
     }
@@ -1196,6 +1199,8 @@ fn copy_entry(from: &Path, to: &Path) -> Result<()> {
         } else {
             std::os::windows::fs::symlink_file(&target, to).map_err(crate::util::io_at(to, "linking"))?;
         }
+    } else if crate::util::is_link_path(from, &meta) {
+        return Err(Error::new(ErrorCode::Refused, format!("{} is an unsupported link or reparse point", from.display())));
     } else if meta.is_dir() {
         std::fs::create_dir_all(to).map_err(crate::util::io_at(to, "creating"))?;
         for e in entries(from)? {

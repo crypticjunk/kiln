@@ -278,7 +278,7 @@ fn discover_save_dirs(install: &GameInstall, roots: &[SteamRoot], guarded: bool)
             return false;
         }
         match std::fs::symlink_metadata(path) {
-            Ok(md) if md.is_dir() && !crate::quick::import_is_link(&md) => true,
+            Ok(md) if md.is_dir() && !crate::util::is_link_path(path, &md) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             _ => { *incomplete = true; false }
         }
@@ -451,19 +451,24 @@ fn walk(dir: &Path, prefix: &str, recursive: bool, guarded: bool, out: &mut Vec<
         let e = e?;
         let name = e.file_name().to_string_lossy().into_owned();
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
-        let md = std::fs::symlink_metadata(e.path())?;
-        if guarded && (crate::quick::import_is_link(&md) || e.file_name().to_str().is_none()
+        let path = e.path();
+        let md = std::fs::symlink_metadata(&path)?;
+        let is_link = crate::util::is_link_path(&path, &md);
+        if guarded && (is_link || e.file_name().to_str().is_none()
             || (voxel_envelope::is_world_ksd(&name) && !md.is_file()))
         {
             return Err(Error::new(ErrorCode::Refused, "A save entry could not be copied safely. Check your worlds and try again."));
         }
+        if is_link {
+            continue;
+        }
         let ft = md.file_type();
         if ft.is_file() {
             if !name.ends_with(".kiln-tmp") && !name.ends_with(".kiln-editor-lock") {
-                out.push((rel, e.path()));
+                out.push((rel, path));
             }
         } else if ft.is_dir() && recursive {
-            walk(&e.path(), &rel, true, guarded, out)?;
+            walk(&path, &rel, true, guarded, out)?;
         }
     }
     Ok(())
@@ -834,16 +839,16 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
-/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
-/// drive holds is restored as any other.)
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. Safe Windows
+/// storage/cloud reparse points (OneDrive/Cloud Files, NTFS deduplication, WOF) are allowed; all symlinks, junctions,
+/// and other redirecting or special reparse points are refused.
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
         p.push(c);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.file_type().is_symlink() => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
+            Ok(m) if crate::util::is_link_path(&p, &m) => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -1052,7 +1057,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             for d in missing.into_iter().rev() { std::fs::create_dir(&d)?; created_dirs.push(d); }
             // refused before any file is replaced
             match std::fs::symlink_metadata(target) {
-                Ok(m) if m.is_file() => {}
+                Ok(m) if m.is_file() && !crate::util::is_link_path(target, &m) => {}
                 Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
@@ -1080,7 +1085,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             }
             let _ = i;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() => {
+                Ok(m) if m.is_file() && !crate::util::is_link_path(&f.target, &m) => {
                     preserve_original(&f.target, &f.original)?;
                     f.preserved = true;
                     // Windows replaces no read-only file
