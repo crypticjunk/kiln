@@ -582,6 +582,9 @@ pub(super) struct Store<'a> {
     game_id: &'a str,
     profile: Option<String>,
     kiln_root: Option<&'a Path>,
+    /// When set, `kiln-transient` and `kiln-spawn` files are collected from `<root>/<label>/` (a stashed save set)
+    /// rather than from the live game folder.
+    world_files_root: Option<&'a Path>,
     /// The pinned recovery copy is the oldest pre-mods-off backup made at or after this time (RFC 3339); None: the oldest
     /// of all (a client). See [`prune_in`].
     pin_since: Option<String>,
@@ -600,6 +603,7 @@ pub(super) fn client_store<'a>(dirs: &DataDirs, install: &'a GameInstall, profil
         game_id: &install.id,
         profile,
         kiln_root: (install.kind == GameKind::Client).then_some(install.path.as_path()),
+        world_files_root: None,
         pin_since: None,
     }
 }
@@ -822,7 +826,11 @@ fn backup_into_checked(
             world_files.clear();
             let mut copied_wf = Vec::new();
             let wf_res = (|| -> Result<()> {
-                for (label, rel, src) in collect_world_files(store.kiln_root, saves, None, expected.is_some())? {
+                let collected_wf = match store.world_files_root {
+                    Some(root) => collect_world_files_in_labeled_root(root, expected.is_some())?,
+                    None => collect_world_files(store.kiln_root, saves, None, expected.is_some())?,
+                };
+                for (label, rel, src) in collected_wf {
                     backup_relative(&rel)?;
                     #[cfg(test)]
                     {
@@ -1081,6 +1089,42 @@ pub(super) fn collect_world_files(
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(wid) = world_file_id(label, &name) else { continue };
             if filter.is_some_and(|set| !set.contains(&wid)) {
+                continue;
+            }
+            let path = entry.path();
+            let md = std::fs::symlink_metadata(&path)?;
+            if md.file_type().is_symlink() {
+                if reject_symlinks {
+                    return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked world file: {}", path.display())));
+                }
+                continue;
+            }
+            if md.file_type().is_file() {
+                out.push((label.to_string(), name, path));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Collects per-world files stored under `<root>/kiln-transient/` and `<root>/kiln-spawn/` (a stashed save set).
+fn collect_world_files_in_labeled_root(
+    root: &Path,
+    reject_symlinks: bool,
+) -> Result<Vec<(String, String, PathBuf)>> {
+    let mut out = Vec::new();
+    for label in [WORLD_FILE_TRANSIENT, WORLD_FILE_SPAWN] {
+        let dir = restore_path(root, label)?;
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        for entry in rd {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if world_file_id(label, &name).is_none() {
                 continue;
             }
             let path = entry.path();
@@ -1857,7 +1901,7 @@ fn server_store<'a>(backup_dir: &Path, server_id: &'a str) -> Store<'a> {
     let starts: ServerStarts = std::fs::read_to_string(dir.join(SERVER_STARTS)).ok()
         .and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     Store { write: dir.clone(), roots: vec![dir], game_roots: Vec::new(), game_id: server_id, profile: None, kiln_root: None,
-            pin_since: starts.last_with_mods }
+            world_files_root: None, pin_since: starts.last_with_mods }
 }
 
 /// One backup, restore or (0.2.0-dev.32.37) world reset of a server's save at a time (server::reset takes it too).
@@ -2014,7 +2058,8 @@ pub(super) fn new_build_lock(game: &Path) -> Result<Option<crate::state::HeldLoc
 
 fn new_build_server_store(server: &Path) -> Store<'static> {
     let dir = new_build_dir(server);
-    Store { write: dir.clone(), roots: Vec::new(), game_roots: vec![dir], game_id: "server", profile: None, kiln_root: None, pin_since: None }
+    Store { write: dir.clone(), roots: Vec::new(), game_roots: vec![dir], game_id: "server", profile: None, kiln_root: None,
+            world_files_root: None, pin_since: None }
 }
 
 /// A dedicated server's backups by Kiln's core before a new game version's first start (and before restores of them),
