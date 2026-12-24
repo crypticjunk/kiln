@@ -102,6 +102,13 @@ uint32_t fnv1a(std::string_view text, uint32_t h) {
 }
 } // namespace kb
 
+// kiln.saves' table for the pass's note (terrain_note.h): the last one, and how many came.
+int notes = 0;
+uint32_t note_enlarged = 0, note_left = 0;
+const KilnSavesTerrainApi saves_terrain = {
+    {sizeof(KilnSavesTerrainApi), KILN_SAVES_TERRAIN_VERSION},
+    [](uint32_t enlarged, uint32_t left) { ++notes, note_enlarged = enlarged, note_left = left; }};
+
 int main(int argc, char** argv) {
     using namespace kb;
     using namespace kb::voxel_save;
@@ -123,6 +130,7 @@ int main(int argc, char** argv) {
         if (sv(name) == KILN_TYPES_SERVICE) return &types;
         if (sv(name) == KILN_BASE_RULES_SERVICE) return &rules;
         if (sv(name) == KILN_TICKSTATS_HOST_SERVICE) return active_ts_table;
+        if (sv(name) == KILN_SAVES_TERRAIN_SERVICE) return &saves_terrain;
         return nullptr;
     };
     api.session = [](KilnSessionInfo* info) -> KilnResult {
@@ -551,6 +559,7 @@ int main(int argc, char** argv) {
         prepare();
         save(false); // Tier 1 Unchanged hit
         assert(reads == r0 && decodes == d0 && infos == i0);
+        assert(note_enlarged == 1 && note_left == 1);  // nothing of it could go
 
         // Scope change (world_id) clears cache.
         ++world_id;
@@ -638,6 +647,7 @@ int main(int argc, char** argv) {
         missing = false;
         assert(infos == i0 + 2); // 1 for compacted record 0 + 1 pass summary
         assert(last_info.find("1 record(s) keep 1 chunk(s)") != std::string::npos);
+        assert(note_enlarged == 2 && note_left == 1);  // one shrunk, one as the game built it
         active_bzs = &bzs;
 
         // Terrain loaded for one chunk and not for the other: the proven one goes, the other stays, and every pass says so
@@ -667,6 +677,11 @@ int main(int argc, char** argv) {
         prepare();
         save(true);  // header only: both cleared now
         assert(reads == r0 + 1 && last_info.find("keep") == std::string::npos);
+        const int n0 = notes;
+        ++step;
+        prepare();
+        save(true);  // the exact record again, from the cache: still a shrunk one
+        assert(notes == n0 + 1 && note_enlarged == 1 && note_left == 0);
         original.assign(header_size, 0);  // the one-chunk record the cases below start from
         original[0] = 6;
         std::memcpy(original.data() + 1, editor.guids.data(), sizeof editor.guids);

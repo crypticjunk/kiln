@@ -8,6 +8,7 @@
 #include "game_functions/build.g.h"
 #include "kiln_game_enum.hpp"
 #include "services/kiln_base_rules.h"
+#include "../saves/terrain_note.h"
 #include "../../core/src/tickstats_internal.h"
 #include "nlohmann/json.hpp"
 #include <chrono>
@@ -50,6 +51,7 @@ struct PassStats {
     size_t unchanged = 0;
     size_t unread_records = 0;  // records, and their chunks, with blocks kept because their terrain was not loaded
     size_t unread_chunks = 0;
+    size_t shrunk = 0;  // enlarged records this pass published smaller
     std::chrono::steady_clock::duration elapsed{};
     float noted_ms = 0.0f;
 };
@@ -104,6 +106,15 @@ struct HoldScope {
     HoldScope(const HoldScope&) = delete;
     HoldScope& operator=(const HoldScope&) = delete;
 };
+
+// kiln.saves says how much of the game's save buffer this save takes (terrain_note.h).
+void note_pass(const PassStats& s) noexcept {
+    if (!g_api || !g_api->service) return;
+    const auto* saves = static_cast<const KilnSavesTerrainApi*>(
+        g_api->service(kstr(KILN_SAVES_TERRAIN_SERVICE), KILN_SAVES_TERRAIN_VERSION));
+    if (saves && saves->header.size >= sizeof *saves && saves->note)
+        saves->note(static_cast<uint32_t>(s.enlarged), static_cast<uint32_t>(s.enlarged - s.shrunk));
+}
 
 void clear_cache_and_bump_epoch() noexcept {
     reset_epoch.fetch_add(1, std::memory_order_acq_rel);
@@ -384,6 +395,7 @@ void after(Event& ev) {
                 plan.records.empty() || plan.next != plan.records.size()) return;
             const auto& s = plan.stats;
             if (!s.enlarged) return;
+            note_pass(s);
             const float total_ms = std::chrono::duration<float, std::milli>(s.elapsed).count();
             if (total_ms >= kSlowNoteMs && total_ms > s.noted_ms && note_voxel_save_slow(ts, total_ms))
                 plan.stats.noted_ms = total_ms;
@@ -466,6 +478,7 @@ void after(Event& ev) {
         if (!publish(ev.blob, a, original, lk.exact_result.bytes))
             return warn(Skip::Publish, "could not publish terrain");
         ++plan.stats.cached;
+        ++plan.stats.shrunk;
         KB_D("voxel save: compacted record %zu (altar %u), %zu -> %zu chunks (cached)",
              index, entry.altar, lk.exact_result.before, lk.exact_result.after);
         return;
@@ -479,8 +492,10 @@ void after(Event& ev) {
     if (result.status != Status::Compacted && result.status != Status::Unchanged)
         return warn(Skip::Invalid, "v6 terrain decode or validation failed");
     if (!live_guards_ok()) return warn(Skip::Publish, "world or material mapping changed during compaction");
-    if (result.status == Status::Compacted && !publish(ev.blob, a, original, result.bytes))
-        return warn(Skip::Publish, "could not publish terrain");
+    if (result.status == Status::Compacted) {
+        if (!publish(ev.blob, a, original, result.bytes)) return warn(Skip::Publish, "could not publish terrain");
+        ++plan.stats.shrunk;
+    }
 
     if (lk.cacheable) {
         std::lock_guard lock(cache_mu);
