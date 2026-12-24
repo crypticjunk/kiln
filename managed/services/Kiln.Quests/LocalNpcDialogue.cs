@@ -268,7 +268,7 @@ public static unsafe class LocalNpcDialogue
     [AnyThread]
     public static IReadOnlyList<EntityId> LoadedNpcs()
     {
-        if (ModContext.CurrentMod is { Alive: false }) return [];
+        if (!ModContext.TryCaller("LocalNpcDialogue.LoadedNpcs", out _)) return [];
         var t = KnowledgeNative.NpcDialogue(KnowledgeNative.T);
         if (t == null) return [];
 
@@ -342,7 +342,7 @@ public static unsafe class LocalNpcDialogue
     [AnyThread]
     public static LocalNpcDialogueSnapshot Read(EntityId npc)
     {
-        if (ModContext.CurrentMod is { Alive: false })
+        if (!ModContext.TryCaller("LocalNpcDialogue.Read", out _))
         {
             return new LocalNpcDialogueSnapshot(npc, LocalNpcDialogueStatus.Off,
                 "the mod has unloaded", 0, 0,
