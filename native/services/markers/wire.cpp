@@ -192,7 +192,11 @@ void encode_record(Writer& w, const Record& r, uint16_t schema) {
     w.f32(r.max_distance);
     w.str16(r.text);
     if (schema >= kStyleSchema) { w.u32(r.text_style); w.u8(r.show_icon); }
-    if (schema >= 3) { w.u32(r.appearance); w.f32(r.bar); w.u32(r.shape); }
+    if (schema >= 3) {
+        w.u32(schema >= 4 ? r.appearance : (r.appearance & ~KILN_MARKER_APPEAR_SCALE));
+        w.f32(r.bar);
+        w.u32(r.shape);
+    }
     if (schema >= 4) { w.f32(r.scale); }
 }
 
