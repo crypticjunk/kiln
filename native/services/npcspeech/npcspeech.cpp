@@ -55,6 +55,7 @@ void creature_bubble_ready();
 void creature_bubble_text(uint32_t tag, const char* json, size_t len);
 void creature_bubble_say(KilnEntity entity, uint32_t tag, uint32_t ms, uint64_t now_ms);
 void creature_bubble_mark_native(KilnEntity entity);
+bool creature_bubble_has_work();
 void creature_bubble_clear();
 void creature_bubble_unload();
 }  // namespace npcspeech
@@ -163,7 +164,7 @@ std::atomic<uint32_t> g_voice_faults{0};
 void on_bubble_before(gf::npcspeech::npcBubble::BeforeEvent& ev) {
     if (!ev.npcLayerEntry) return;
     const KilnEntity npc = *static_cast<const uint32_t*>(ev.npcLayerEntry);
-    npcspeech::creature_bubble_mark_native(npc);
+    if (npcspeech::creature_bubble_has_work()) npcspeech::creature_bubble_mark_native(npc);
     if (!g_core.active()) return;
     if (g_voice_ok && g_voice_faults.load(std::memory_order_relaxed) < 8) {
         auto* record = *reinterpret_cast<uint8_t**>(static_cast<uint8_t*>(ev.npcLayerEntry) + g_lay.entry_record);

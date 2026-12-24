@@ -21,10 +21,12 @@
 #include "creature_bubble_core.h"
 #include "game_functions/world.g.h"
 #include "kiln_api.h"
+#include "services/kiln_client.h"
 #include "services/kiln_content.h"
 #include "services/kiln_render.h"
 #include "services/kiln_types.h"
 #include "services/kiln_ui.h"
+#include "services/kiln_ui_theme.h"
 
 namespace npcspeech {
 
@@ -38,13 +40,16 @@ KilnOwner g_owner = 0;
 
 const KilnUiApi* g_ui = nullptr;
 const KilnRenderApi* g_render = nullptr;
+const KilnUiThemeApi* g_theme = nullptr;
 const KilnContentApi* g_content = nullptr;
+const KilnClientApi* g_client = nullptr;
 
 KilnHandle g_h_post = 0;
 KilnHandle g_h_world = 0;
 KilnHandle g_h_frame = 0;
 KilnHandle g_h_frame_hold = 0;
 std::mutex g_hold_mu;
+std::atomic<bool> g_frame_held{false};
 
 cb::TextCatalog g_texts;
 cb::CreatureBubbleStore g_store;
@@ -57,6 +62,22 @@ struct ReflectedTransformLayout {
     uint32_t pos_z_offset = 0;
     uint32_t scale_offset = 0;
     uint32_t dynamic_npc_dialog_hash = 0;
+
+    // Optional UiOffsets.healthBarOffset.{localOffset, worldOffset} (each float3): lifts bubble above health bar.
+    uint32_t ui_offsets_hash = 0;
+    uint32_t ui_offsets_size = 0;
+    uint32_t hb_local_offset = 0;
+    uint32_t hb_world_offset = 0;
+    bool has_ui_offsets = false;
+
+    // Optional EntityAttachment.{attachedToEntityId, offset.{localOffset, worldOffset}}: detects mounted riders.
+    uint32_t attachment_hash = 0;
+    uint32_t attachment_size = 0;
+    uint32_t attach_parent_offset = 0;
+    uint32_t attach_local_offset = 0;
+    uint32_t attach_world_offset = 0;
+    bool has_attachment = false;
+
     bool ok = false;
 } g_tlay;
 
@@ -157,6 +178,63 @@ bool reflect_transform_layout(const KilnTypesApi* T, ReflectedTransformLayout& o
     out.pos_z_offset = static_cast<uint32_t>(abs_z);
     out.scale_offset = static_cast<uint32_t>(abs_scale);
     out.dynamic_npc_dialog_hash = dti.hash;
+
+    // Optional: keen::ecs::UiOffsets.healthBarOffset.{localOffset, worldOffset} (float3 each).
+    if (const KilnType* ui_off = T->type_by_name(S("keen::ecs::UiOffsets"))) {
+        KilnTypeInfo uti{};
+        const KilnType* hb_ty = nullptr;
+        uint64_t hb_off = 0;
+        if (get_info(ui_off, uti) && uti.hash && uti.type_size >= 24 && uti.type_size <= 512 &&
+            find_field(ui_off, "healthBarOffset", hb_ty, hb_off)) {
+            const KilnType* lo_ty = nullptr;
+            const KilnType* wo_ty = nullptr;
+            uint64_t lo_off = 0, wo_off = 0;
+            KilnTypeInfo loi{}, woi{};
+            if (find_field(hb_ty, "localOffset", lo_ty, lo_off) && find_field(hb_ty, "worldOffset", wo_ty, wo_off) &&
+                get_info(unwrap(lo_ty), loi) && loi.type_size >= 3 * sizeof(float) &&
+                get_info(unwrap(wo_ty), woi) && woi.type_size >= 3 * sizeof(float) &&
+                hb_off + lo_off + 3 * sizeof(float) <= uti.type_size &&
+                hb_off + wo_off + 3 * sizeof(float) <= uti.type_size) {
+                out.ui_offsets_hash = uti.hash;
+                out.ui_offsets_size = uti.type_size;
+                out.hb_local_offset = static_cast<uint32_t>(hb_off + lo_off);
+                out.hb_world_offset = static_cast<uint32_t>(hb_off + wo_off);
+                out.has_ui_offsets = true;
+            }
+        }
+    }
+
+    // Optional: keen::ecs::EntityAttachment.{attachedToEntityId, offset.{localOffset, worldOffset}}.
+    if (const KilnType* att = T->type_by_name(S("keen::ecs::EntityAttachment"))) {
+        KilnTypeInfo ati{};
+        const KilnType* par_ty = nullptr;
+        const KilnType* off_ty = nullptr;
+        uint64_t par_off = 0, off_off = 0;
+        KilnTypeInfo pari{};
+        if (get_info(att, ati) && ati.hash && ati.type_size >= 28 && ati.type_size <= 256 &&
+            find_field(att, "attachedToEntityId", par_ty, par_off) && get_info(unwrap(par_ty), pari) &&
+            pari.kind == KILN_TYPE_U32 && pari.type_size == sizeof(uint32_t) &&
+            find_field(att, "offset", off_ty, off_off)) {
+            const KilnType* lo_ty = nullptr;
+            const KilnType* wo_ty = nullptr;
+            uint64_t lo_off = 0, wo_off = 0;
+            KilnTypeInfo loi{}, woi{};
+            if (find_field(off_ty, "localOffset", lo_ty, lo_off) && find_field(off_ty, "worldOffset", wo_ty, wo_off) &&
+                get_info(unwrap(lo_ty), loi) && loi.type_size >= 3 * sizeof(float) &&
+                get_info(unwrap(wo_ty), woi) && woi.type_size >= 3 * sizeof(float) &&
+                par_off + sizeof(uint32_t) <= ati.type_size &&
+                off_off + lo_off + 3 * sizeof(float) <= ati.type_size &&
+                off_off + wo_off + 3 * sizeof(float) <= ati.type_size) {
+                out.attachment_hash = ati.hash;
+                out.attachment_size = ati.type_size;
+                out.attach_parent_offset = static_cast<uint32_t>(par_off);
+                out.attach_local_offset = static_cast<uint32_t>(off_off + lo_off);
+                out.attach_world_offset = static_cast<uint32_t>(off_off + wo_off);
+                out.has_attachment = true;
+            }
+        }
+    }
+
     out.ok = true;
     return true;
 }
@@ -192,17 +270,70 @@ int seh_read_transform(uintptr_t world, uint32_t entity, int64_t out_fixed[3], f
     }
 }
 
+int seh_read_ui_offsets(uintptr_t world, uint32_t entity, float& out_local_y, float& out_world_y) {
+    __try {
+        ComponentSlice s{nullptr, 0};
+        if (!gf::world::getComponent::call(g_owner, &s, reinterpret_cast<void*>(world), g_tlay.ui_offsets_hash, entity).ok())
+            return -1;
+        if (!s.data) return 0;
+        if (s.size != g_tlay.ui_offsets_size) return 0;
+        const auto* bytes = static_cast<const uint8_t*>(s.data);
+        float lo[3] = {}, wo[3] = {};
+        std::memcpy(lo, bytes + g_tlay.hb_local_offset, sizeof lo);
+        std::memcpy(wo, bytes + g_tlay.hb_world_offset, sizeof wo);
+        out_local_y = lo[1];
+        out_world_y = wo[1];
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+int seh_read_attachment(uintptr_t world, uint32_t entity, uint32_t& out_parent, float& out_local_y, float& out_world_y) {
+    __try {
+        ComponentSlice s{nullptr, 0};
+        if (!gf::world::getComponent::call(g_owner, &s, reinterpret_cast<void*>(world), g_tlay.attachment_hash, entity).ok())
+            return -1;
+        if (!s.data) return 0;
+        if (s.size != g_tlay.attachment_size) return 0;
+        const auto* bytes = static_cast<const uint8_t*>(s.data);
+        uint32_t parent = 0;
+        float lo[3] = {}, wo[3] = {};
+        std::memcpy(&parent, bytes + g_tlay.attach_parent_offset, sizeof parent);
+        std::memcpy(lo, bytes + g_tlay.attach_local_offset, sizeof lo);
+        std::memcpy(wo, bytes + g_tlay.attach_world_offset, sizeof wo);
+        out_parent = parent;
+        out_local_y = lo[1];
+        out_world_y = wo[1];
+        return parent ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 void sync_frame_hold(bool want) {
+    if (g_frame_held.load(std::memory_order_acquire) == want) return;
     if (!g_render || !g_render->acquire_frames || !g_render->release) return;
     std::lock_guard lk(g_hold_mu);
     if (want && !g_h_frame_hold) {
         KilnHandle h = 0;
-        if (g_render->acquire_frames(g_owner, &h) == KILN_OK) g_h_frame_hold = h;
+        if (g_render->acquire_frames(g_owner, &h) == KILN_OK) {
+            g_h_frame_hold = h;
+            g_frame_held.store(true, std::memory_order_release);
+        }
     } else if (!want && g_h_frame_hold) {
         g_render->release(g_h_frame_hold);
         g_h_frame_hold = 0;
+        g_frame_held.store(false, std::memory_order_release);
     }
 }
+
+struct ActiveRider {
+    uint32_t parent = 0;
+    float offset_y = 0.0f;
+    bool has_pos = false;
+    double pos_y = 0.0;
+};
 
 void KILN_CALL on_client_post(const KilnTickInfo*, void*) {
     if (!g_ready.load(std::memory_order_acquire) || g_faulted.load(std::memory_order_acquire)) return;
@@ -217,6 +348,46 @@ void KILN_CALL on_client_post(const KilnTickInfo*, void*) {
     }
     const uint64_t now = GetTickCount64();
     const auto entities = g_store.entities_to_track(now);
+    if (entities.empty()) {
+        sync_frame_hold(false);
+        return;
+    }
+
+    constexpr double kInvFixed = 1.0 / 4294967296.0;
+
+    // Collect mounted player riders once per tick only while at least one creature bubble is active.
+    ActiveRider riders[17]{};
+    size_t rider_count = 0;
+    if (g_tlay.has_attachment) {
+        uint32_t local_player = 0;
+        if (g_client && g_client->state) {
+            KilnClientState cs{};
+            cs.size = sizeof cs;
+            if (g_client->state(&cs) == KILN_OK && (cs.flags & KILN_CLIENT_LOCAL_PLAYER)) local_player = cs.local_player;
+        }
+        auto probe_rider = [&](uint32_t pid) {
+            if (!pid || rider_count >= 17) return;
+            uint32_t parent = 0;
+            float lo_y = 0.0f, wo_y = 0.0f;
+            if (seh_read_attachment(world, pid, parent, lo_y, wo_y) != 1 || !parent) return;
+            ActiveRider r{};
+            r.parent = parent;
+            r.offset_y = (std::isfinite(lo_y) ? lo_y : 0.0f) + (std::isfinite(wo_y) ? wo_y : 0.0f);
+            int64_t rf[3] = {};
+            float rs[3] = {};
+            if (seh_read_transform(world, pid, rf, rs) == 1) {
+                const double py = static_cast<double>(rf[1]) * kInvFixed;
+                if (std::isfinite(py)) {
+                    r.has_pos = true;
+                    r.pos_y = py;
+                }
+            }
+            riders[rider_count++] = r;
+        };
+        for (uint32_t pid = 1; pid <= 16; ++pid) probe_rider(pid);
+        if (local_player > 16) probe_rider(local_player);
+    }
+
     bool any_live = false;
     for (uint32_t entity : entities) {
         const int is_npc = seh_has_component(world, g_tlay.dynamic_npc_dialog_hash, entity);
@@ -241,7 +412,6 @@ void KILN_CALL on_client_post(const KilnTickInfo*, void*) {
             g_store.update_entity(entity, false, false, nullptr, 0.0f);
             continue;
         }
-        constexpr double kInvFixed = 1.0 / 4294967296.0;
         const double pos[3] = {
             static_cast<double>(fixed[0]) * kInvFixed,
             static_cast<double>(fixed[1]) * kInvFixed,
@@ -251,10 +421,31 @@ void KILN_CALL on_client_post(const KilnTickInfo*, void*) {
             g_store.update_entity(entity, false, false, nullptr, 0.0f);
             continue;
         }
-        g_store.update_entity(entity, false, true, pos, cb::head_height_for_scale(scale[1]));
+
+        bool has_ui = false;
+        float ui_lo_y = 0.0f, ui_wo_y = 0.0f;
+        if (g_tlay.has_ui_offsets) has_ui = seh_read_ui_offsets(world, entity, ui_lo_y, ui_wo_y) == 1;
+
+        bool has_rider = false;
+        float rider_rel_y = 0.0f;
+        for (size_t i = 0; i < rider_count; ++i) {
+            if (riders[i].parent != entity) continue;
+            float ry = riders[i].offset_y;
+            if (riders[i].has_pos) {
+                const float dy = static_cast<float>(riders[i].pos_y - pos[1]);
+                if (std::isfinite(dy) && dy > ry) ry = dy;
+            }
+            if (!has_rider || ry > rider_rel_y) {
+                has_rider = true;
+                rider_rel_y = ry;
+            }
+        }
+
+        const float head_h = cb::head_height_for_entity(scale[1], has_ui, ui_lo_y, ui_wo_y, has_rider, rider_rel_y);
+        g_store.update_entity(entity, false, true, pos, head_h);
         any_live = true;
     }
-    sync_frame_hold(any_live || g_store.has_work());
+    sync_frame_hold(any_live);
 }
 
 void KILN_CALL on_world(const KilnWorldEvent* e, void*) {
@@ -319,42 +510,77 @@ void KILN_CALL on_frame(const KilnUiFrame* frame, void*) {
         return;
     }
 
+    float ui_scale = 0.0f;
+    float text_scale = 1.0f;
+    if (g_theme && g_theme->scale) {
+        KilnUiScale sc{};
+        sc.size = sizeof sc;
+        if (g_theme->scale(&sc) == KILN_OK && std::isfinite(sc.scale) && sc.scale > 0.0f) {
+            ui_scale = sc.scale;
+            if (std::isfinite(sc.text_scale) && sc.text_scale > 0.0f) text_scale = sc.text_scale;
+        }
+    }
+
     const std::string lang = current_language();
     auto measure = [&](std::string_view s, float size, float& w, float& h) {
         g_render->text_size(KilnStr{s.data(), s.size()}, size, &w, &h);
     };
 
+    std::vector<cb::BubbleGeometry> placed;
+    std::vector<float> alphas;
+    placed.reserve(draws.size());
+    alphas.reserve(draws.size());
+
     for (const auto& d : draws) {
         float projected[3] = {};
         if (!g_render->world_to_screen(d.world_pos, frame->width, frame->height, projected)) continue;
-        if (projected[0] < -200.0f || projected[0] > frame->width + 200.0f || projected[1] < -200.0f ||
-            projected[1] > frame->height + 200.0f)
+        if (!std::isfinite(projected[0]) || !std::isfinite(projected[1])) continue;
+        if (projected[0] < 0.0f || projected[0] > frame->width || projected[1] < -40.0f ||
+            projected[1] > frame->height + 40.0f)
             continue;
 
         const std::string text = g_texts.resolve(d.tag, lang);
         if (text.empty()) continue;
 
-        const auto g = cb::layout_bubble(text, projected[0], projected[1], frame->width, frame->height, measure);
+        auto g = cb::layout_bubble(text, projected[0], projected[1], frame->width, frame->height, measure, ui_scale,
+                                   text_scale);
         if (g.lines.empty()) continue;
 
-        const float a = d.alpha;
+        placed.push_back(std::move(g));
+        alphas.push_back(d.alpha);
+    }
+
+    if (placed.empty()) return;
+    const float eff_scale = ui_scale > 0.0f ? ui_scale
+                                            : std::clamp(std::min(frame->width / 1920.0f, frame->height / 1080.0f), 0.65f, 2.0f);
+    cb::resolve_overlaps(placed, frame->height, eff_scale);
+
+    // Draw back-to-front (farthest first, nearest on top).
+    for (size_t idx = placed.size(); idx-- > 0;) {
+        const auto& g = placed[idx];
+        const float a = alphas[idx];
         const uint32_t shadow_col = cb::rgba_with_alpha(cb::kColorShadowRgb, 0.35f * a);
         const uint32_t bg_col = cb::rgba_with_alpha(cb::kColorBgRgb, 0.86f * a);
         const uint32_t border_col = cb::rgba_with_alpha(cb::kColorBorderRgb, 0.50f * a);
         const uint32_t text_col = cb::rgba_with_alpha(cb::kColorTextRgb, 0.98f * a);
 
         // Soft drop shadow
-        g_render->rect(g.x0 + 2.0f, g.y0 + 3.0f, g.x1 + 2.0f, g.y1 + 3.0f, shadow_col, g.radius, 0.0f, 1);
+        g_render->rect(g.x0 + g.shadow_dx, g.y0 + g.shadow_dy, g.x1 + g.shadow_dx, g.y1 + g.shadow_dy, shadow_col,
+                       g.radius, 0.0f, 1);
         // Rounded dark warm charcoal bubble
         g_render->rect(g.x0, g.y0, g.x1, g.y1, bg_col, g.radius, 0.0f, 1);
         // Subtle warm stone border
-        g_render->rect(g.x0, g.y0, g.x1, g.y1, border_col, g.radius, 1.25f, 0);
-        // Centered downward pointer triangle
-        g_render->triangle(g.tail_left_x, g.tail_base_y, g.tail_right_x, g.tail_base_y, g.tail_tip_x, g.tail_tip_y,
-                           bg_col, 0.0f, 1);
-        if (g_render->line) {
-            g_render->line(g.tail_left_x, g.tail_base_y + 1.0f, g.tail_tip_x, g.tail_tip_y, border_col, 1.25f);
-            g_render->line(g.tail_right_x, g.tail_base_y + 1.0f, g.tail_tip_x, g.tail_tip_y, border_col, 1.25f);
+        g_render->rect(g.x0, g.y0, g.x1, g.y1, border_col, g.radius, g.border_thickness, 0);
+        // Centered downward pointer triangle (hidden when shifted away by overlap resolution)
+        if (g.show_tail) {
+            g_render->triangle(g.tail_left_x, g.tail_base_y, g.tail_right_x, g.tail_base_y, g.tail_tip_x, g.tail_tip_y,
+                               bg_col, 0.0f, 1);
+            if (g_render->line) {
+                g_render->line(g.tail_left_x, g.tail_base_y + 1.0f, g.tail_tip_x, g.tail_tip_y, border_col,
+                               g.border_thickness);
+                g_render->line(g.tail_right_x, g.tail_base_y + 1.0f, g.tail_tip_x, g.tail_tip_y, border_col,
+                               g.border_thickness);
+            }
         }
 
         // Cream wrapped text lines, horizontally centered
@@ -390,7 +616,9 @@ void creature_bubble_ready() {
 
     g_ui = ui;
     g_render = render;
+    g_theme = static_cast<const KilnUiThemeApi*>(g_api->service(S(KILN_UI_THEME_SERVICE), KILN_UI_THEME_VERSION));
     g_content = static_cast<const KilnContentApi*>(g_api->service(S(KILN_CONTENT_SERVICE), 1));
+    g_client = static_cast<const KilnClientApi*>(g_api->service(S(KILN_CLIENT_SERVICE), KILN_CLIENT_VERSION));
 
     if (!g_api->subscribe_world_tick ||
         g_api->subscribe_world_tick(g_owner, KILN_WORLD_CLIENT, KILN_TICK_POST, &on_client_post, nullptr, &g_h_post) !=
@@ -413,11 +641,13 @@ void creature_bubble_text(uint32_t tag, const char* json, size_t len) {
 void creature_bubble_say(KilnEntity entity, uint32_t tag, uint32_t ms, uint64_t now_ms) {
     if (!entity) return;
     g_store.say(entity, tag, ms, now_ms);
-    if (tag && ms && g_ready.load(std::memory_order_acquire) && !g_faulted.load(std::memory_order_acquire))
-        sync_frame_hold(true);
+    // Do not acquire overlay frames here: on_client_post verifies the entity is a streamed non-NPC creature first so
+    // real NPCs never wake the Vulkan overlay.
 }
 
 void creature_bubble_mark_native(KilnEntity entity) { g_store.mark_native_npc(entity); }
+
+bool creature_bubble_has_work() { return g_store.has_work(); }
 
 void creature_bubble_clear() {
     g_store.clear_all();
