@@ -363,6 +363,32 @@
       "confidence": "checked",
       "note": "the joined client's journal (kiln#329): watched queries evaluated with the client's own journal query (quests/LocalQueryEval) against the client world's G38Knowledge copy, again when its version (quests/LocalKnowledgeVersion) changes; a read, nothing written or sent"
     },
+    "quests.local_npc_dialogue": {
+      "kind": "sigdb-feature",
+      "sides": [
+        "client"
+      ],
+      "producer": "kiln.knowledge",
+      "class": 1,
+      "inputs": {
+        "capabilities": [
+          "quests.local_journal",
+          "singletons"
+        ]
+      },
+      "api": [
+        "LocalNpcDialogue.Read",
+        "LocalNpcDialogue.LoadedNpcs",
+        "LocalNpcDialogue.Revision",
+        "LocalNpcDialogue.Changed"
+      ],
+      "evidence": [
+        "native/services/quests/local_npc_dialogue.cpp:210-370",
+        "native/services/quests/tests/local_npc_dialogue_sigdb_test.py:55-80"
+      ],
+      "confidence": "checked",
+      "note": "read-only per-NPC dialogue snapshot on the client (kiln#435): reads ui_dialog's record map in G38UiPlayData, evaluates heard state via quests/LocalQueryEval when static hint is None, and matches options against journal quests from kiln.assets; nothing written or sent"
+    },
     "quests.knowledge": {
       "kind": "sigdb-feature",
       "sides": [
