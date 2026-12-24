@@ -28,8 +28,10 @@ for (const [width, height] of [[1024, 640], [960, 540], [900, 860], [700, 860], 
     const at = await page.evaluate(() => {
       const box = (s: string) => { const r = document.querySelector(s)!.getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right) }; };
       const acts = [...document.querySelectorAll(".k-hero .k-mods-acts > *")].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).sort((a, b) => a.left - b.left);
-      return { hero: box(".k-hero"), mouth: box(".k-door.play"), bar: box(".k-hero .k-mods-bar"), acts: acts.map((r) => [Math.round(r.left), Math.round(r.right)]) };
+      return { hero: box(".k-hero"), mouth: box(".k-door.play"), bar: box(".k-hero .k-mods-bar"), acts: acts.map((r) => [Math.round(r.left), Math.round(r.right)]),
+        name: Math.round(document.querySelector(".k-hero li.k-mod .k-mod-text")!.getBoundingClientRect().width) };
     });
+    expect(at.name, `room for a mod's name: ${JSON.stringify(at)}`).toBeGreaterThan(60);
     expect(at.hero.right, JSON.stringify(at)).toBeLessThanOrEqual(at.mouth.left);
     expect(Math.max(...at.acts.map((a) => a[1])), JSON.stringify(at)).toBeLessThanOrEqual(at.bar.right + 1);
     at.acts.slice(1).forEach((a, i) => expect(a[0], `no action lies over the one before it: ${JSON.stringify(at)}`).toBeGreaterThanOrEqual(at.acts[i][1] - 1));
