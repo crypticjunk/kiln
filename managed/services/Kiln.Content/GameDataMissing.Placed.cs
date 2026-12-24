@@ -130,8 +130,9 @@ internal static unsafe partial class GameDataMissing
             _unidentified = _unsureTries = 0;
             _unidentifiedAsked = false;
             _loadedWorld = new LoadedWorld(e.WorldId, e.Revision, e.WorldFile) { Checked = e.NewWorld };
-            if (e.NewWorld || !HasServerWorld) return;
-            MissingContent.WorldLoaded();  // a hosted world's item stand-ins are placed now: which came too late is part of the answer
+            if (!HasServerWorld) return;
+            MissingContent.WorldLoaded(e.NewWorld);  // a hosted world's item stand-ins are placed now: which came too late is part of the answer
+            if (e.NewWorld) return;
             CheckLoaded(force: false);
         }
         catch (Exception ex)
