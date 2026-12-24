@@ -186,6 +186,7 @@ internal static unsafe class GameSkillPoolsRuntime
             _syncDirty = true;
         }
         PushPoolDefineNative(pool);
+        if (Kiln.Client.Available && Kiln.Client.IsClient) SkillTreeCanvas.EnsureDrawing();
     }
 
     internal static bool RemovePool(string poolId)
@@ -439,11 +440,11 @@ internal static unsafe class GameSkillPoolsRuntime
         var rec = new SavedPoolRecord();
         foreach (var row in rows)
         {
-            var key = $"0x{row.Node:x8}";
+            var copy = row;
+            var key = $"0x{copy.Node:x8}";
             if (!rec.Nodes.TryGetValue(key, out var list)) rec.Nodes[key] = list = [];
-            string pid;
-            fixed (byte* p = row.PoolId) pid = ReadUtf8(p, 64);
-            list.Add(new SavedPoolRow { Discount = row.Discount, PoolPaid = row.PoolPaidPoints, PoolId = pid });
+            var pid = ReadUtf8(copy.PoolId, 64);
+            list.Add(new SavedPoolRow { Discount = copy.Discount, PoolPaid = copy.PoolPaidPoints, PoolId = pid });
         }
         return rec;
     }
@@ -781,6 +782,7 @@ internal static unsafe class GameSkillPoolsRuntime
         }
         _clientPools = list;
         _clientNodePools = nodeMap;
+        if (list.Length > 0) SkillTreeCanvas.EnsureDrawing();
         var pt = PoolsTable();
         if (pt != null && pt->PoolClientSet != null)
         {
