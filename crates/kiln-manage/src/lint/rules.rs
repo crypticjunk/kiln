@@ -730,16 +730,26 @@ fn mod_name(mods: &[LMod], i: usize) -> String {
 struct Code {
     sources: String,
     assemblies: Vec<Vec<u8>>,
+    /// The mods have code, also where it isn't read here: a big DLL, another language, a project that compiles files of another folder.
+    any: bool,
 }
 
 impl Code {
     fn collect(mods: &[LMod]) -> Code {
-        let mut c = Code { sources: String::new(), assemblies: vec![] };
+        let mut c = Code { sources: String::new(), assemblies: vec![], any: false };
         for m in mods {
             let mut all = Vec::new();
             walk_files(&m.root, 0, &mut all);
             for p in all {
-                match p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).as_deref() {
+                let ext = p.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+                c.any |= match ext.as_deref() {
+                    Some("cs" | "fs" | "vb" | "dll") => true,
+                    Some("csproj" | "fsproj" | "vbproj" | "props" | "targets") => {
+                        std::fs::read_to_string(&p).map_or(true, |t| ["<Compile", "<ProjectReference", "<Reference", "<Import"].iter().any(|x| t.contains(x)))
+                    }
+                    _ => false,
+                };
+                match ext.as_deref() {
                     Some("cs") => {
                         if let Ok(t) = std::fs::read_to_string(&p) {
                             c.sources.push_str(&t);
@@ -2513,8 +2523,6 @@ fn quests(out: &mut Out, m: &LMod) {
     }
 }
 
-/// Names inside a mod's blocks/*.json: a block field takes a block inline or by name. A name with ':' is another mod's and is not checked; blocks the
-/// mod's code defines count when the name appears in its code, so these are warnings. The rest is what Kiln.Blocks refuses at load, said earlier.
 /// KL327: what an animation or body block of one file asks of the cook that is not there. The cook fails on it, and a player's game
 /// goes on without the block (tools/animcook/anicook/blocks.py): a clips or model file the mod does not have (a warning), and a
 /// clip the glTF has no animation by the name of. A block written in code is not seen.
@@ -2621,6 +2629,8 @@ fn gltf_animations(path: &Path) -> Option<HashSet<String>> {
     Some(animations.enumerate().map(|(i, a)| a.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map_or_else(|| format!("animation{i}"), str::to_owned)).collect())
 }
 
+/// Names inside a mod's blocks/*.json: a block field takes a block inline or by name. A name with ':' is another mod's and is not checked; blocks the
+/// mod's code defines count when the name appears in its code, so these are warnings. The rest is what Kiln.Blocks refuses at load, said earlier.
 fn blocks(out: &mut Out, m: &LMod, code: &Code, cat: Option<&Catalog>) {
     let files: Vec<&LFile> = m.files.iter().filter(|f| f.kind == "blocks").collect();
     if files.is_empty() {
@@ -2965,7 +2975,7 @@ fn blocks(out: &mut Out, m: &LMod, code: &Code, cat: Option<&Catalog>) {
         }
         // what Kiln.Blocks refuses at load for certain is an error: the block goes. A name the mod has no code to make is certain too
         out.diags.extend(missing.into_iter().map(|(message, span)| Diagnostic::new(&f.display, codes::BLOCK_REF, span, &message).severity(Severity::Error)));
-        let sure = if !super::isolated() && code.sources.is_empty() && code.assemblies.is_empty() { Severity::Error } else { Severity::Warning };
+        let sure = if !super::isolated() && !code.any { Severity::Error } else { Severity::Warning };
         block_cook(out, m, f);
         for (name, kinds, what, span) in names {
             if states.contains(&span.start) || name.contains(':') || code.mentions(&name) || (kinds.contains(&"vfx") && is_guid(&name)) {
