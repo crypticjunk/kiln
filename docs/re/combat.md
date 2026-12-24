@@ -263,8 +263,14 @@ into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whate
 - A record that leaves the pending list before the conclusion (kiln.combat's canceled hit), or that is dropped before the
   apply body runs (god mode, shelter, villager guard, pet rule), is never inserted. The program's next `applyDamage` on that
   target is not filtered, so the blow is made again, in each step it lasts (lab: docs/kiln/services/combat.md, god mode).
-- A hit whose health change was set to 0 reaches the apply and, by this read, is inserted: no repeat. Not tested in a
-  running game. `EntityHurtEvent.IsRepeat` marks it either way.
+- **A hit whose health change was set to 0 does not come again.** The conclusion has no test of the amount, and the insert is
+  before the apply looks at it. Kiln's hold puts the hit back one step late, so the program can have made one more record in
+  between, which is offered too where the call has no `ignoreConsecutive` (Kiln drops the others: `PendingImpacts`). The HitEvent
+  goes out as for any hit, so reaction and push-back still come. Not tested in a running game.
+- **Strikes without a filter.** 56 of the 161 programs that call `applyDamage` can call it again from the same instance with neither
+  `filterConsecutiveHits` nor `ignoreConsecutive`: damage over time that waits between strikes (`433ed73d` 90 ms, `462c2dad` 144 ms,
+  most 0.5 or 1 s) and perks that strike at each HitEvent. Each is a new blow with the same impact id, so
+  `EntityHurtEvent.IsRepeat` looks back two steps only.
 - **What one blow is** (vanilla programs, server): a creature's ordinary swing is one impact instance per strike (the
   sequence spawns an impact for each). 14 impact programs call `clearConsecutiveHits`, on a timer: zone spells and a few
   creature attacks, which strike again from the same instance. A canceled strike of those is offered every step anyway

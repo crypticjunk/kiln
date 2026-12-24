@@ -574,8 +574,8 @@ target in god mode, `SetInvulnerable`) is offered again in each step the swing s
 Since 0.2.0-dev.33.31 `EntityHurtEvent.IsRepeat` marks those offers.
 
 **One blow, offered again (`IsRepeat`, since 0.2.0-dev.33.31).** False the first time a blow (one `ImpactId` on one
-`Target`) is offered; true when Kiln offers it again because it did not land: a handler canceled it or set `Amount` to 0, or
-the target is in god mode. A repeat still applies unless you cancel it too:
+`Target`) is offered; true when it comes again because it did not land: a handler canceled it, or the target is in god mode. A
+repeat still applies unless you cancel it too:
 
 ```csharp
 Events.On<EntityHurtEvent>(e =>
@@ -587,9 +587,13 @@ Events.On<EntityHurtEvent>(e =>
 });
 ```
 
-- Kiln remembers the blow while the game goes on offering it, and forgets it 60 steps after the last offer.
-- An attack that strikes again on a timer from the same impact (a zone spell, a few creature attacks) is one blow while
-  its strikes are refused: the later strikes are marked too.
+- **Ending a blow: `e.Amount = 0` without `Cancel()`.** The game applies a hit of 0 and counts the target as hit, so it does not
+  make the blow again; at most one more offer, already on its way, comes and is marked. The hit's reaction and push-back still
+  come: cancel `EntityKnockbackEvent` for those. (Read from the game's code, not yet seen in a running game.)
+- Kiln remembers a blow for two steps after its last offer: the game offers a lasting one in every step. Damage over time that
+  strikes from the same impact after a pause (90 ms and more in the game's programs) is a new blow each time.
+- A zone spell, or one of the few creature attacks that strike again on a timer, is offered in every step while you cancel it,
+  so its later strikes are marked too. With `Amount = 0` they are not.
 - A hit Kiln drops for another rule (a sheltered player, a civilian villager, a pet's target rule) is not marked.
 - `Combat.Damage` hits are never marked. A creature's ordinary swing is one blow per strike.
 

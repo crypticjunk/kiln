@@ -6,9 +6,11 @@ namespace Kiln;
 
 public static unsafe partial class Combat
 {
-    /// <summary>Steps (hit batches) a refused blow is remembered after its last offer: a bound on the memory, far above the
-    /// one or two steps between two offers of a blow that lasts.</summary>
-    internal const int RepeatMemorySteps = 60;
+    /// <summary>Steps (hit batches) a refused blow is remembered after its last offer. A blow that lasts is offered in every step.
+    /// Longer would mark new blows: some of the game's programs strike the same target again from the same impact with no hit
+    /// filter (damage over time after 90 ms and more, a perk's extra hit at each hit), and a mod that takes such a blow for a
+    /// repeat misses it. Two steps also end the memory before a new world, where the ids start over, has a hit.</summary>
+    internal const int RepeatMemorySteps = 2;
 
     // (impact, target) of a blow that did not land -> the batch it was last offered in (tick thread only)
     private static readonly Dictionary<(uint Impact, uint Target), ulong> RefusedBlows = new();

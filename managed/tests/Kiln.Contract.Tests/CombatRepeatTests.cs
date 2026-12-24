@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// EntityHurtEvent.IsRepeat (0.2.0-dev.33.31): the game counts a target as hit only when something arrives, so a blow a handler
-// cancels or takes to 0 is offered again in each step it lasts (native kiln.combat holds it anew each time). The batches here are
-// kiln.combat's; that the game really offers it again is its own behaviour.
+// EntityHurtEvent.IsRepeat (0.2.0-dev.33.31): the game counts a target as hit only when it applies the hit, so a blow a handler
+// cancels is offered again in each step it lasts (native kiln.combat holds it anew each time). The batches here are kiln.combat's;
+// that the game really offers it again is its own behaviour.
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Xunit;
@@ -161,6 +161,26 @@ public sealed unsafe class CombatRepeatTests : FakeTableTest
         for (var i = 0; i < Combat.RepeatMemorySteps; i++) Batch();
         Batch(Blow(bite));
         Assert.Equal([false, true, false], seen);
+    }
+
+    [Fact]
+    public void A_tick_on_a_timer_is_a_new_blow()
+    {
+        // damage over time in the game's programs: one impact strikes its target again every 90 to 1000 ms with no hit filter
+        // (program 433ed73d waits 90 ms, 462c2dad 144 ms). At 60 steps a second 90 ms are 6 steps, at 20 still more than 2
+        var seen = new List<bool>();
+        using var on = Events.On<EntityHurtEvent>(e =>
+        {
+            seen.Add(e.IsRepeat);
+            e.Cancel();
+        });
+        var tick = NextImpact();
+        for (var strike = 0; strike < 3; strike++)
+        {
+            Batch(Blow(tick));
+            for (var i = 0; i < 5; i++) Batch();
+        }
+        Assert.Equal([false, false, false], seen);
     }
 
     [Fact]
