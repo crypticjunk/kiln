@@ -160,4 +160,5 @@ the player's Steam id instead.
 - `inst+0x18AA` (requests refused while set): when is it set? Not seen set on the dedicated server.
 - The dispatcher's message type for the "player left" save (no client in the lab: client checklist).
 - Not seen in a running game: Kiln's setting the retry count back, its save-size lines, and a retry's mod data and
-  storage batch (unit tests only).
+  storage batch (unit tests only). The lab for it: `mods/tests/bigsave-test/drive.py` (its first lines say how to run it;
+  it makes a save fail by holding the world file open without sharing it for writing).
