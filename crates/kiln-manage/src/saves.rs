@@ -453,15 +453,13 @@ fn walk(dir: &Path, prefix: &str, recursive: bool, guarded: bool, out: &mut Vec<
         let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let path = e.path();
         let md = std::fs::symlink_metadata(&path)?;
-        let is_link = crate::util::is_link_path(&path, &md);
-        if guarded && (is_link || e.file_name().to_str().is_none()
+        if guarded && (crate::util::is_link_path(&path, &md) || e.file_name().to_str().is_none()
             || (voxel_envelope::is_world_ksd(&name) && !md.is_file()))
         {
             return Err(Error::new(ErrorCode::Refused, "A save entry could not be copied safely. Check your worlds and try again."));
         }
-        if is_link {
-            continue;
-        }
+        // A link is neither. A file a storage driver Kiln does not know keeps elsewhere is a file here: it is read as the
+        // game reads it, never left out of a backup without a word.
         let ft = md.file_type();
         if ft.is_file() {
             if !name.ends_with(".kiln-tmp") && !name.ends_with(".kiln-editor-lock") {
