@@ -168,8 +168,7 @@ struct Request {
     uint64_t ticket = 0;
     KilnOwner owner = 0;
     KilnGemRequest r{};
-    uint64_t submitted = 0;
-    uint64_t at_ms = 0;  // kiln::play_clock when it was submitted
+    uint64_t submitted = 0, at_ms = 0;  // the step, and kiln::play_clock then
     bool session = false;
     uint32_t handle = 0;
     uint64_t verified_step = 0;
