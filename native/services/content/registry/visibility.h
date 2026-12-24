@@ -15,7 +15,8 @@ struct Visibility {
 struct FilteredArray { uintptr_t data = 0; size_t count = 0; };
 struct FilterIo {
     std::function<bool(uintptr_t, void*, size_t)> read;
-    std::function<void*(uintptr_t, size_t)> allocate;
+    // (target, lo, hi, n): as near_alloc_between (content.h).
+    std::function<void*(uintptr_t, uintptr_t, uintptr_t, size_t)> allocate;
 };
 // Build a new immutable array, retaining original records and rebasing every self-relative field.
 // Empty output is valid; allocation/read/relocation failure never returns the unfiltered input.
