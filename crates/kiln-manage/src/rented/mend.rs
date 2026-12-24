@@ -57,18 +57,22 @@ pub(super) struct Broken {
 }
 
 /// The damaged files of the launcher's mods in `mirror` (the host's bytes, on this PC) whose Library entry is still here.
+/// This is a repair on the way to a change the player asked for: a file or an entry that can't be read proves nothing and
+/// is left out, it never stops the change.
 pub(super) fn mods(dirs: &DataDirs, mirror: &Path) -> Result<Vec<Broken>> {
     let mut out = Vec::new();
     for (unit, library) in crate::server::control::placed(mirror)? {
+        // a path also for an entry that is gone: an update or the player took it out of the Library
         let Ok(src) = crate::library::path_of(dirs, &library) else { continue };
         let pairs = if unit.is_file() {
             let Ok(rec) = crate::library::record(dirs, &library) else { continue };
             crate::mod_package::payload(&rec).map(|name| (src.join(name), unit.clone())).into_iter().collect()
         } else {
-            files_of(&src, &unit)?
+            let Ok(files) = files_of(&src, &unit) else { continue };
+            files
         };
         for (ours, there) in pairs {
-            if damaged(&ours, &there)? {
+            if damaged(&ours, &there).unwrap_or(false) {
                 out.push(Broken { unit: unit.clone(), library: library.clone(), ours, there });
             }
         }
