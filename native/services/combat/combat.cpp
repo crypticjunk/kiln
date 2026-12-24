@@ -519,24 +519,32 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
                 uint8_t kind = 0xFF;
                 if (!read_u8(rec + H.kind, &kind)) break;
                 if (kind != 0) continue;
-                uint32_t part_id = 0;
-                if (!read_u32(rec + H.target, &part_id) || part_id == 0) continue;
+                uint32_t target_id = 0, part_id = 0;
+                if (!read_u32(rec + H.target, &target_id)) continue;
+                if (H.part >= 0) read_u32(rec + H.part, &part_id);
+                if (part_id == 0) part_id = target_id;
+                if (part_id == 0) continue;
                 KilnHitShapeHitInfo hs{};
                 hs.size = sizeof hs;
-                if (hs_api->lookup_part(part_id, &hs) == 0 || !hs.found) continue;
+                const bool is_hs = hs_api->lookup_part(part_id, &hs) != 0 && hs.found != 0;
                 int32_t orig_hc = 0;
                 if (!read_i32(reinterpret_cast<const int32_t*>(rec + H.health_change), &orig_hc)) continue;
-                bool zh = false;
-                const int32_t scaled_hc = kc::hitshape::apply_factor(orig_hc, hs.damage_factor, &zh);
-                if (scaled_hc != orig_hc) copy_bytes(rec + H.health_change, &scaled_hc, sizeof scaled_hc);
-                if (zh) {
-                    if (zeroed_hurt.empty()) zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
-                    zeroed_hurt[static_cast<size_t>(i)] = true;
+                int32_t scaled_hc = orig_hc;
+                if (is_hs) {
+                    bool zh = false;
+                    scaled_hc = kc::hitshape::apply_factor(orig_hc, hs.damage_factor, &zh);
+                    if (scaled_hc != orig_hc) copy_bytes(rec + H.health_change, &scaled_hc, sizeof scaled_hc);
+                    if (zh) {
+                        if (zeroed_hurt.empty()) zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
+                        zeroed_hurt[static_cast<size_t>(i)] = true;
+                    }
+                } else {
+                    hs = {};
                 }
                 uint32_t root_id = 0, imp_id = 0;
                 read_u32(rec + H.root_target, &root_id);
                 read_u32(rec + H.impact, &imp_id);
-                const uint64_t grp = (static_cast<uint64_t>(root_id ? root_id : part_id) << 32) | imp_id;
+                const uint64_t grp = (static_cast<uint64_t>(root_id ? root_id : target_id) << 32) | imp_id;
                 fresh_shapes.push_back(FreshHitShape{grp, scaled_hc, hs});
             }
         }
@@ -616,11 +624,11 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
             const uint64_t grp = hit_group(h.rec.b, H);
             if (!h.request) kc::damaged::stage_released(g_active_landings, grp, h.program_id, h.has_damage_parts, h.damage_parts);
             if (hs_active) {
-                const uint32_t part_id = get<uint32_t>(h.rec.b, H.target);
+                const uint32_t part_id = hit_part_id(h.rec.b, H);
                 KilnHitShapeHitInfo hs{};
                 hs.size = sizeof hs;
-                if (part_id != 0 && hs_api->lookup_part(part_id, &hs) != 0 && hs.found)
-                    kc::hitshape::stage_active(g_active_hit_shapes, grp, get<int32_t>(h.rec.b, H.health_change), hs);
+                if (part_id == 0 || hs_api->lookup_part(part_id, &hs) == 0 || !hs.found) hs = {};
+                kc::hitshape::stage_active(g_active_hit_shapes, grp, get<int32_t>(h.rec.b, H.health_change), hs);
             }
         }
         if (h.request) {
@@ -3719,13 +3727,14 @@ void resolve() {
         E.attr_min = (std::max)({int64_t{sizeof(uint32_t)}, storage + int64_t{sizeof(uint16_t)}, aflags + 1, count + 1});
     }
     int64_t size = 0, kind = 0, flags = 0, hc = 0;
-    HitFields ent;  // the entity ids (since 0.2.0-dev.32.16 captured: @combat/HitConclusion.entities, inputs of combat.hits)
+    HitFields ent;  // the entity ids (captured: @combat/HitConclusion.entities + @combat/ApplyDamage.part, inputs of combat.hits)
     g_hits_ok = g_health_ok && feat("combat.hits") && gf::combat::allocPendingHit::is_resolved() &&
                 gf::combat::applyHit::is_resolved() && gf::combat::hitConclusion::is_resolved() &&
                 gf::world::getEntityTransform::is_resolved() &&
                 cst("combat/hits.pool", &E.hits_pool) && cst("combat/hits.count", &E.hits_count) &&
                 cst("combat/hit.size", &size) && cst("combat/hit.kind", &kind) && cst("combat/hit.flags", &flags) &&
                 cst("combat/hit.health_change", &hc) && cst("combat/hit.target", &ent.target) &&
+                cst("combat/hit.part", &ent.part) && ent.part >= 0 &&
                 cst("combat/hit.root_target", &ent.root_target) && cst("combat/hit.source", &ent.source) &&
                 cst("combat/hit.root_source", &ent.root_source) && cst("combat/hit.impact", &ent.impact) &&
                 E.hits_count == E.hits_pool + 8 &&
