@@ -557,4 +557,66 @@ public sealed class AreaPropTests : IDisposable
         Assert.Equal(1, warnings.Count(w => w.Contains("prop hits in one step")));
         Assert.Equal(1, warnings.Count(w => w.Contains("deferred queue reached")));
     }
+
+    [Fact]
+    public void ProcessTick_reads_components_only_of_breakable_props_in_the_shape_and_stops_once_both_queues_are_full()
+    {
+        AreaPropRuntime.ResetForTest();
+        Guid breakable = Guid.NewGuid(), furniture = Guid.NewGuid();
+        var caster = new EntityId(1);
+        EntityId crate = new(10000), farCrate = new(10001), table = new(10002);
+        var positions = new Dictionary<EntityId, WorldPosition>
+        {
+            [crate] = new WorldPosition(1, 0, 0),
+            [farCrate] = new WorldPosition(9, 0, 0),
+            [table] = new WorldPosition(2, 0, 0),
+        };
+        var inspected = 0;
+        var asked = new HashSet<EntityId>();
+        var protectionAsked = new HashSet<EntityId>();
+        AreaPropRuntime.ExistsOf = e => e == caster || positions.ContainsKey(e);
+        AreaPropRuntime.PositionOf = e => positions.TryGetValue(e, out var p) ? p : null;
+        AreaPropRuntime.HasComponent = (e, _) => { asked.Add(e); return false; };
+        AreaPropRuntime.InspectOf = e =>
+        {
+            inspected++;
+            return positions.TryGetValue(e, out var at)
+                ? new EntityInfo(e, e == table ? furniture : breakable, "Prop", at, 0, false, 0, null, EntityId.None)
+                : null;
+        };
+        AreaPropRuntime.IsBreakableTemplateOf = (template, _) => template == breakable;
+        AreaPropRuntime.IsBreakProtectedOf = (_, prop, _) => { protectionAsked.Add(prop); return false; };
+        var queries = 0;
+        AreaPropRuntime.QueryColliders = (_, _, _) =>
+        {
+            queries++;
+            return new EntityQueryResult(true, null, positions.Keys.ToArray(), positions.Count, false);
+        };
+        var hits = new List<EntityId>();
+        AreaPropRuntime.DispatchOverride = (_, _, _, h) => hits.AddRange(h.Select(x => x.Target));
+        var warnings = new List<string>();
+        AreaPropRuntime.WarnSink = warnings.Add;
+        var spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
+            PropAreaKind.Circle, PropTargets.Props, 5, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
+        var dmg = new DamageSetup { Wood = 10 }.ToBytes();
+        void Burst(uint impact) =>
+            AreaPropRuntime.EnqueueForTest(new(impact, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+
+        Burst(1);
+        AreaPropRuntime.ProcessTick(10);
+        Assert.Equal([crate], hits);
+        Assert.Equal([crate], asked);  // neither the furniture (its template answers) nor the crate out of reach
+        Assert.Equal([crate], protectionAsked);
+
+        // A dense place: nothing more can be hit or kept, so the rest of this burst and the bursts after it cost nothing.
+        for (uint i = 0; i < 700; i++) positions[new EntityId(20000 + i)] = new WorldPosition(1, 0, 0);
+        hits.Clear();
+        (inspected, queries) = (0, 0);
+        for (uint i = 2; i < 12; i++) Burst(i);
+        AreaPropRuntime.ProcessTick(11);
+        Assert.Equal(AreaPropRuntime.MaxHitsPerStep, hits.Count);
+        Assert.Equal(1, queries);
+        Assert.InRange(inspected, 1, AreaPropRuntime.MaxHitsPerStep + AreaPropRuntime.MaxDeferred + 3);
+        Assert.Single(warnings, w => w.Contains("deferred queue reached"));
+    }
 }
