@@ -2744,7 +2744,7 @@
         {
           "symbol": "npcdialog/DialogUpdate",
           "mode": "steer",
-          "at": "native/services/npcspeech/npcspeech.cpp:606"
+          "at": "native/services/npcspeech/npcspeech.cpp:607"
         }
       ],
       "writes": [
@@ -2767,8 +2767,8 @@
         "SpeechNative.FarewellCapability"
       ],
       "evidence": [
-        "native/services/npcspeech/npcspeech.cpp:240-250",
-        "native/services/npcspeech/npcspeech.cpp:324-363",
+        "native/services/npcspeech/npcspeech.cpp:241-251",
+        "native/services/npcspeech/npcspeech.cpp:325-364",
         "native/services/npcspeech/npcspeech_core.h:389-400",
         "managed/services/Kiln.Blocks/Npc/Speech/SpeechNative.cs:17"
       ],

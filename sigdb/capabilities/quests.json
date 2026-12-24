@@ -383,7 +383,7 @@
         "LocalNpcDialogue.Changed"
       ],
       "evidence": [
-        "native/services/quests/local_npc_dialogue.cpp:210-370",
+        "native/services/quests/local_npc_dialogue.cpp:234-394",
         "native/services/quests/tests/local_npc_dialogue_sigdb_test.py:55-80"
       ],
       "confidence": "checked",

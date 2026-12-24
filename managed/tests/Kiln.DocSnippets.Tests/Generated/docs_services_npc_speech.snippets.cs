@@ -93,7 +93,7 @@ namespace DocSnippets.docs_services_npc_speech_3
     {
         public async Task Run()
         {
-#line 214 "docs/kiln/services/npc-speech.md"
+#line 225 "docs/kiln/services/npc-speech.md"
 // Hostile creature combat callout:
 _ = Npcs.Say(wolf, UiText.Of(("en", "Intruders!"), ("de", "Eindringlinge!")), TimeSpan.FromSeconds(4));
 
@@ -129,7 +129,7 @@ namespace DocSnippets.docs_services_npc_speech_4
     {
         public void Run()
         {
-#line 400 "docs/kiln/services/npc-speech.md"
+#line 411 "docs/kiln/services/npc-speech.md"
 using var h = new KilnHarness();
 h.Step();
 Assert.True(h.Run(() => Npcs.Say(npc, "I'm starving...", TimeSpan.FromSeconds(30))).Ok);
@@ -157,7 +157,7 @@ namespace DocSnippets.docs_services_npc_speech_5
         public void Run()
         {
             using var h = new KilnHarness();
-#line 414 "docs/kiln/services/npc-speech.md"
+#line 425 "docs/kiln/services/npc-speech.md"
 Assert.True(h.Run(() => Npcs.Topics(npc).Set(new NpcTopic("feed", "Here, have some bread.") { OnPick = ctx => _ = ctx.Reply("Thanks!") })).Ok);
 Assert.Equal(["Here, have some bread."], h.NpcSpeech.TopicsOf(npc));
 Assert.True(h.NpcSpeech.PickTopic(npc, "feed", player));

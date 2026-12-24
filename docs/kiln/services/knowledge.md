@@ -283,11 +283,17 @@ with static hint `None`, Kiln calls `quests/LocalQueryEval` in both scopes and c
 `KnowledgeVersion`.
 
 **Bounds and cache lifetime.** Work is bounded by the NPCs currently loaded in the client's `G38UiPlayData` dialogue
-record map and runs only after a mod calls `LocalNpcDialogue`. All cached NPC records and heard answers are dropped
-immediately on client world stop/start, character switch, and entity despawn. On a dedicated server or a build without
-capability `quests.local_npc_dialogue`, `Read` returns `LocalNpcDialogueStatus.Off` with a plain-English `Reason`.
-The C ABI appends `local_npc_dialogue_summary` (368) and `local_npc_dialogue_read` (376) to `KilnKnowledgeApi`.
-Static RE evidence across all 7 client builds (26404966 to 27410447): [docs/re/quests.md](../../re/quests.md).
+record map and runs only after a mod calls `LocalNpcDialogue`. `LocalNpcDialogue.Read` and `LoadedNpcs` reuse cached
+immutable snapshots while `Revision` is unchanged, so polling every frame allocates nothing when nothing changed. A map
+resize or edit seen mid-read retries on the next client step instead of faulting. All cached NPC records and heard
+answers are dropped immediately on client world stop/start, character switch, and entity despawn. On a dedicated server
+or a build without capability `quests.local_npc_dialogue`, `Read` returns `LocalNpcDialogueStatus.Off` with a
+plain-English `Reason`. The C ABI appends `local_npc_dialogue_summary` (368) and `local_npc_dialogue_read` (376) to
+`KilnKnowledgeApi`. Static RE evidence across all 7 client builds (26404966 to 27410447):
+[docs/re/quests.md](../../re/quests.md).
+
+**Live-game status.** `LocalNpcDialogue` has been verified statically against all 7 client builds and in host/managed
+unit tests; it has not yet been tried in a live game client.
 
 ### Which NPC runs which workshop
 Already readable (confirmed for the GreeneyeDS ports in 0.2.0-dev.32.12; nothing new was needed). `KnowledgeNpc.Workshop` is
