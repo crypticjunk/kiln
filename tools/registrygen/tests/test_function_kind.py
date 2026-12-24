@@ -641,12 +641,10 @@ class FunctionKindTests(unittest.TestCase):
 
             # A function without a mode can be neither called nor hooked, so its first modes may put the signature right;
             # its thread, symbol and taps stay as strict as ever, and so does the signature from then on.
-            bare = copy.deepcopy(SAMPLE)
-            bare["entries"][3].update(modes=[], params=[], returns="void")
-            bare["entries"][3].pop("returnSize", None)
-            bare["entries"][3].pop("stackArgs", None)
-            empty = rg.contract(rg.Row("gameFunctions", "f", "function", "now", "none", True, bare["entries"][3]))
-            full = rg.contract(rg.Row("gameFunctions", "f", "function", "now", "none", True, SAMPLE["entries"][3]))
+            whole = dict(SAMPLE["entries"][3], modes=["observe"])
+            bare = {k: v for k, v in whole.items() if k not in ("returnSize", "stackArgs")}
+            bare.update(modes=[], params=[], returns="void")
+            empty, full = (rg.contract(rg.Row("gameFunctions", "f", "function", "now", "none", True, e)) for e in (bare, whole))
             for change in (rg.contract_change, rg._freeze().field_change):
                 add, brk = change(empty, full)
                 self.assertEqual(brk, [])
