@@ -27,6 +27,7 @@ public sealed class HitShapesLabMod : Mod
     private const string Tag = "hit-shapes-lab";
 
     private int? _overrideAmount;
+    private bool _waiting;
     private bool _autoStarted;
     private int _pass, _fail;
 
@@ -60,8 +61,16 @@ public sealed class HitShapesLabMod : Mod
             usage: "run | inspect <id> | toggle <id> <name> <on|off> | state <id> <name> | scale <id> <factor> | override <amount|off>",
             description: "Inspect, toggle, scale, or run automated checks on custom creature hit shapes");
 
-        if (Game.IsServer)
-            _ = WaitForPlayerAndRunAsync();
+        _subs.Add(Events.On<ServerStartedEvent>(_ => StartAutoWait()));
+        if (Mods.Side == ModSide.Server || Lifecycle.IsServerRunning)
+            StartAutoWait();
+    }
+
+    private void StartAutoWait()
+    {
+        if (_waiting || _autoStarted) return;
+        _waiting = true;
+        _ = WaitForPlayerAndRunAsync();
     }
 
     public override void OnUnload()
@@ -123,7 +132,7 @@ public sealed class HitShapesLabMod : Mod
             while (sw.Elapsed.TotalSeconds < 300)
             {
                 if (_autoStarted) return;
-                if (Spawn.WorldRunning && !FindFirstPlayer().IsNone)
+                if (Lifecycle.IsServerRunning && Spawn.WorldRunning && !FindFirstPlayer().IsNone)
                 {
                     _autoStarted = true;
                     await Steps(180);  // let player/bot settle for ~3 s
