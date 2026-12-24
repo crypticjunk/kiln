@@ -911,6 +911,70 @@ void recipe_records() {
     }
 }
 
+void npc_blocks_own_workshop_and_preview_model() {
+    std::printf("-- npcs_from_blocks: ownWorkshop, workshop, profession and previewModel\n");
+    const std::string guid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const qb::ojson doc = qb::ojson::parse(R"({
+        "npcs": {
+            "baker": {
+                "name": "Bram",
+                "body": "fisher",
+                "roster": {
+                    "ownWorkshop": true,
+                    "profession": {"en": "Baker", "de": "Bäcker"},
+                    "previewModel": "models/baker_preview.glb"
+                }
+            },
+            "smith": {
+                "name": "Orin",
+                "body": "fisher",
+                "roster": {
+                    "workshop": "0x8dca2c49",
+                    "profession": "Forgehand",
+                    "previewModel": "item:NPC_Townsfolk_Male_Villager_01_Blacksmith"
+                }
+            },
+            "guided": {
+                "name": "Nora",
+                "body": "fisher",
+                "roster": {
+                    "ownWorkshop": true,
+                    "previewModel": ")" + guid + R"("
+                }
+            },
+            "plain": {
+                "name": "Toby",
+                "body": "fisher",
+                "roster": {
+                    "previewModel": "item:Prop_Crate.iconModel"
+                }
+            }
+        }
+    })");
+    const qb::ojson out = npcs_from_blocks("village", {doc});
+    const std::string want_baker_ws = "workshop:" + qb::guid_text(qb::derive_guid("village", "npc-workshop", "baker"));
+    const std::string want_model_guid = qb::guid_text(qb::derive_guid("village", "model", "models/baker_preview"));
+    CHECK(out["baker"]["roster"]["workshop"] == want_baker_ws);
+    CHECK(out["baker"]["roster"]["workshopLabel"]["en"] == "Baker");
+    CHECK(out["baker"]["roster"]["workshopLabel"]["de"] == "Bäcker");
+    CHECK(out["baker"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == want_model_guid);
+    CHECK(out["baker"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "none");
+
+    CHECK(out["smith"]["roster"]["workshop"] == "0x8dca2c49");
+    CHECK(out["smith"]["roster"]["workshopLabel"] == "Forgehand");
+    CHECK(out["smith"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == "item:NPC_Townsfolk_Male_Villager_01_Blacksmith");
+    CHECK(out["smith"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "item:NPC_Townsfolk_Male_Villager_01_Blacksmith");
+
+    CHECK(out["guided"]["roster"]["workshop"] == "workshop:" + qb::guid_text(qb::derive_guid("village", "npc-workshop", "guided")));
+    CHECK(!out["guided"]["roster"].contains("workshopLabel"));
+    CHECK(out["guided"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == guid);
+    CHECK(out["guided"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "none");
+
+    CHECK(out["plain"]["roster"]["workshop"] == "0xc4acc104");
+    CHECK(out["plain"]["roster"]["summonItem"]["refs"]["equipment.cursorModel"] == "item:Prop_Crate.iconModel");
+    CHECK(out["plain"]["roster"]["summonItem"]["refs"]["equipment.cursorSkinnedModel"] == "none");
+}
+
 int main(int argc, char** argv) {
     quest_fixture::use();  // the game's quest layouts, as every supported build has them
     t_root = fs::path(argc > 1 ? argv[1] : "/tmp") / "native-pack-test";
@@ -929,6 +993,7 @@ int main(int argc, char** argv) {
     boot_generation();
     texts();
     recipe_records();
+    npc_blocks_own_workshop_and_preview_model();
     std::error_code ec;
     fs::remove_all(t_root, ec);
     std::printf("NATIVE PACK TESTS %d checks, %d FAIL\n", g_checks, g_failures);

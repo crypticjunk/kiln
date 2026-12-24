@@ -42,6 +42,7 @@ KilnKnowledgeQuery game_query(uintptr_t at);
 // ---- catalog (catalog.cpp): names, NPC roster, journal, query db; built on the tick thread at the world's first step.
 struct CatNpc {
     KilnKnowledgeNpc npc{};
+    uint32_t workshop_label = 0;  // NpcResource.workshopLabel (LocaTagId), 0 none
     std::string name;  // debugName
 };
 struct CatQuest {
