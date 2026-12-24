@@ -862,14 +862,14 @@ public sealed unsafe class WindowChromeTests : IDisposable
         UiWindowChrome.LookOverride = UiLook.Kiln;  // exercise deterministic fallback draw in DrawHud
         try
         {
-            using var panel = Hud.Panel("drawer", new HudPanelOptions { Width = 220, Height = 120, Anchor = HudAnchor.BottomRight });
+            using var panel = Kiln.Hud.Panel("drawer", new HudPanelOptions { Width = 220, Height = 120, Anchor = HudAnchor.BottomRight });
             HudPanels.Plan(new UiViewport(900, 600, 1), 991001, covered: false);
-            using var h1 = Hud.Show("l1", "Alpha", HudAnchor.BottomRight);
-            using var h2 = Hud.Show("l2", "Beta", HudAnchor.BottomCenter);
+            using var h1 = Kiln.Hud.Show("l1", "Alpha", HudAnchor.BottomRight);
+            using var h2 = Kiln.Hud.Show("l2", "Beta", HudAnchor.BottomCenter);
             // Place panel so it overlaps both BottomRight and BottomCenter home boxes
             panel.OccupiedRect = new UiRect(300, 500, 600, 90);
             DrawnRects.Clear();
-            UiEngine.DrawHud(ui);
+            UiEngine.DrawHud(ui, [h1, h2]);
             Assert.Equal(2, DrawnRects.Count);
             // Both line boxes stepped above panel top (y = 500) with 8 px gap
             foreach (var r in DrawnRects) Assert.True(r.Y + r.Height <= 500f - 8f + 0.1f);
@@ -879,17 +879,17 @@ public sealed unsafe class WindowChromeTests : IDisposable
                         DrawnRects[0].Y + DrawnRects[0].Height <= DrawnRects[1].Y ||
                         DrawnRects[1].Y + DrawnRects[1].Height <= DrawnRects[0].Y);
             // While arranging, line boxes stay at their home positions without avoidance
-            using (var arrange = Hud.BeginArrangement())
+            using (var arrange = Kiln.Hud.BeginArrangement())
             {
                 Assert.NotNull(arrange);
                 DrawnRects.Clear();
-                UiEngine.DrawHud(ui);
+                UiEngine.DrawHud(ui, [h1, h2]);
                 Assert.Contains(DrawnRects, r => r.Y + r.Height > 500f);
             }
             // When panel disappears, boxes return to home
             panel.Visible = false;
             DrawnRects.Clear();
-            UiEngine.DrawHud(ui);
+            UiEngine.DrawHud(ui, [h1, h2]);
             Assert.Contains(DrawnRects, r => r.Y + r.Height > 500f);
         }
         finally

@@ -139,7 +139,15 @@ public sealed class CompassTests : MarkersFixture
         {
             using var h1 = Markers.Compass.SetScale(2.0);
             using var h2 = Markers.Compass.SetLimit(new CompassStripLimit(MaxCount: 1));
-        });
+        }, () => $"calls={FakeMarkers.Calls.Count}",
+            LateCallShapes.OnTick | LateCallShapes.DeadOnWorker,
+            e => e is KilnUnavailableException && e.Message.Contains("is unloading", StringComparison.Ordinal));
+        LateCalls.LateCall(mod, () =>
+        {
+            using var h1 = Markers.Compass.SetScale(2.0);
+            using var h2 = Markers.Compass.SetLimit(new CompassStripLimit(MaxCount: 1));
+        }, () => $"calls={FakeMarkers.Calls.Count}",
+            LateCallShapes.NullUnderFlow, static _ => false);
         Assert.Equal(beforeCalls, FakeMarkers.Calls.Count);
         Assert.Equal(1.0, Markers.Compass.Scale);
         Assert.Null(Markers.Compass.Limit);

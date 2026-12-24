@@ -95,7 +95,11 @@ public sealed partial record MarkerSpec
             showIcon = si.ValueKind is JsonValueKind.True or JsonValueKind.False ? si.GetBoolean() : throw Bad("showIcon", "must be a boolean");
         float? scale = null;
         if (json.TryGetProperty("scale", out var sc) && sc.ValueKind != JsonValueKind.Null)
-            scale = Single(sc, "scale");
+        {
+            var v = Single(sc, "scale");
+            if (!(v > 0)) throw Bad("scale", "must be greater than 0");
+            scale = v;
+        }
         return new MarkerSpec(id, position, text, icon, surfaces, follow, height, maxDistance, priority, rgba, label)
         { TextStyle = style, ShowIcon = showIcon, Scale = scale };
     }
