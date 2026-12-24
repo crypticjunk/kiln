@@ -1173,8 +1173,10 @@ internal static partial class KilnApis
         "M:Kiln.Spire.get_Unlocked", // Spire.Unlocked.get: via ProgressFact.Holds(EntityId)
         "M:Kiln.StationMenuRegistration.Dispose", // StationMenuRegistration.Dispose(): via StationMenuRuntime.Dispose(StationMenuRegistration)
         "M:Kiln.StationMenus.Define(Kiln.BlockHandle{Kiln.StationBlock},Kiln.StationMenuDefinition)", // StationMenus.Define(BlockHandle<StationBlock>, StationMenuDefinition): via StationMenuRuntime.Define(BlockHandle<StationBlock>, StationMenuDefinition)
+        "M:Kiln.StationMenus.DefineForNpc(Kiln.BlockHandle{Kiln.NpcBlock},Kiln.StationMenuDefinition)", // StationMenus.DefineForNpc(BlockHandle<NpcBlock>, StationMenuDefinition): via StationMenuRuntime.DefineForNpc(BlockHandle<NpcBlock>, StationMenuDefinition)
         "M:Kiln.StationMenus.Find(System.String)", // StationMenus.Find(string): via StationMenuRuntime.Find(string)
         "M:Kiln.StationMenus.Layers(Kiln.BlockHandle{Kiln.StationBlock})", // StationMenus.Layers(BlockHandle<StationBlock>): via StationMenuRuntime.Layers(BlockHandle<StationBlock>)
+        "M:Kiln.StationMenus.LayersForNpc(Kiln.BlockHandle{Kiln.NpcBlock})", // StationMenus.LayersForNpc(BlockHandle<NpcBlock>): via StationMenuRuntime.LayersForNpc(BlockHandle<NpcBlock>)
         "M:Kiln.Stations.All", // Stations.All(): via StationsCore.StationList(int, string)
         "M:Kiln.Stations.Category(System.UInt32)", // Stations.Category(uint): via StationsCore.CheckRead(string)
         "M:Kiln.Stations.Collect(Kiln.EntityId,Kiln.EntityId,System.Nullable{Kiln.ItemId},Kiln.CollectWhat)", // Stations.Collect(EntityId, EntityId, ItemId?, CollectWhat): via StationsCore.CheckRead(string)
@@ -1474,6 +1476,7 @@ internal static partial class KilnApis
         "P:Kiln.MapGameMarkers.CanShowHidden=markers.game_hidden,markers.game_rows,markers.game_rules", // [CapabilityGuard("markers.game_rows")]; [CapabilityGuard("markers.game_rules")]; [CapabilityGuard("markers.game_hidden")]
         "P:Kiln.MapGameMarkers.RulesAvailable=markers.game_rows,markers.game_rules", // [CapabilityGuard("markers.game_rows")]; [CapabilityGuard("markers.game_rules")]
         "P:Kiln.MapPinSize.Available=markers.map_pin_size", // [CapabilityGuard("markers.map_pin_size")]
+        "P:Kiln.Markers.Compass.Available=markers.compass", // [CapabilityGuard("markers.compass")]
         "P:Kiln.Markers.MapDeleteAvailable=markers.map_delete", // [CapabilityGuard("markers.map_delete")]
         "P:Kiln.MarkersLab.Available=kiln.markers.lab", // T != null: Services.Get("kiln.markers.lab")
         "P:Kiln.NativeTaming.Available=taming.native", // Available(): Is("taming.native")

@@ -1852,7 +1852,7 @@
       "writes": [
         {
           "what": "invokes cataloged game functions via SEH frame dispatch and allows subscribers to modify call arguments, return values, or tap registers within declared write_mask",
-          "at": "native/core/src/services/game_functions_service.cpp:311-322"
+          "at": "native/core/src/services/game_functions_service.cpp:326-337"
         }
       ],
       "api": [
@@ -1861,10 +1861,10 @@
         "Kiln.GameFunctionTapDescriptor"
       ],
       "evidence": [
-        "native/core/abi/services/kiln_gate_functions.h:87",
+        "native/core/abi/services/kiln_gate_functions.h:128",
         "native/core/src/services/game_functions_service.cpp:200-258",
-        "native/core/src/services/game_functions_service.cpp:573-605",
-        "native/core/src/services/game_functions_service.cpp:676"
+        "native/core/src/services/game_functions_service.cpp:595-627",
+        "native/core/src/services/game_functions_service.cpp:701"
       ],
       "confidence": "checked",
       "note": "canonical single-hook multiplexer and SEH call gateway for cataloged game functions (schema/registry/gameFunctions.json); each function and tap checks its own sigdb symbol and capability row before resolving or subscribing"

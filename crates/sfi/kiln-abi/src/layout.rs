@@ -3899,7 +3899,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGameFuncTapDesc, label) == 24);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGameFuncTapDesc, destroy_user) == 40);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGameFuncTapDesc, on_disabled) == 48);
-    assert!(core::mem::size_of::<crate::services::kiln_gate_functions::KilnGateFunctionsApi>() == 208);
+    assert!(core::mem::size_of::<crate::services::kiln_gate_functions::KilnGateFunctionsApi>() == 216);
     assert!(core::mem::align_of::<crate::services::kiln_gate_functions::KilnGateFunctionsApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, header) == 0);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, find) == 8);
@@ -3927,6 +3927,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, tap_address) == 184);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, prepare_call) == 192);
     assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, note_call_fault) == 200);
+    assert!(core::mem::offset_of!(crate::services::kiln_gate_functions::KilnGateFunctionsApi, wrap) == 208);
     assert!(core::mem::size_of::<crate::services::kiln_gemcraft::KilnGemRequest>() == 80);
     assert!(core::mem::align_of::<crate::services::kiln_gemcraft::KilnGemRequest>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_gemcraft::KilnGemRequest, size) == 0);
