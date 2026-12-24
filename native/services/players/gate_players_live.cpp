@@ -45,10 +45,11 @@ const KilnRulesApi* rules() {
     return table<KilnRulesApi>(KILN_RULES_SERVICE, KILN_RULES_VERSION, offsetof(KilnRulesApi, set_by) + sizeof(void*));
 }
 
-bool zero_id(const uint8_t id[16]) {
-    for (int i = 0; i < 16; ++i)
-        if (id[i]) return false;
-    return true;
+// True when `info` describes the exact live session in `p` (never a stale character left in the slot by a previous
+// connection while kiln.characters catches up).
+bool char_matches_player(const KilnCharacterInfo& info, const KilnPlayer& p) {
+    static_assert(KILN_CHARACTER_LIVE == 0x01u && KILN_CHARACTER_SIMULATED == 0x02u);
+    return kiln::gate_players::char_matches_player(info.flags, info.handle, info.id, p.handle);
 }
 
 // ---- the Backend ----
@@ -59,8 +60,7 @@ KilnEntity entity_of(void*, uint64_t a, uint64_t b) {
         if (!kiln::players::by_slot(slot, &p) || p.state != KILN_PLAYER_IN_GAME) continue;
         KilnCharacterInfo info{};
         info.size = sizeof info;
-        const bool have = c && c->by_slot(slot, &info) == KILN_OK && (info.flags & (KILN_CHARACTER_LIVE | KILN_CHARACTER_SIMULATED)) &&
-                          !zero_id(info.id);
+        const bool have = c && c->by_slot(slot, &info) == KILN_OK && char_matches_player(info, p);
         if (b == 0) {  // an account-only key (no character id on this build)
             if (!have && p.account_id == a) return p.entity;
             continue;
@@ -78,7 +78,7 @@ bool key_of(void*, KilnEntity e, uint64_t* a, uint64_t* b, uint64_t* account) {
     KilnCharacterInfo info{};
     info.size = sizeof info;
     const KilnCharactersApi* c = characters();
-    if (c && c->by_slot(p.slot, &info) == KILN_OK && (info.flags & (KILN_CHARACTER_LIVE | KILN_CHARACTER_SIMULATED)) && !zero_id(info.id)) {
+    if (c && c->by_slot(p.slot, &info) == KILN_OK && char_matches_player(info, p)) {
         kiln::gate_players::words_of(info.id, a, b);
         *account = info.account ? info.account : p.account_id;
         return true;

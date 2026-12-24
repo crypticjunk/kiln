@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <unordered_set>
 
 #include "../combat/gate_note.h"
 #include "game_functions/content.g.h"
@@ -17,6 +18,7 @@
 #include "game_functions/world.g.h"
 #include "internal.h"
 #include "rows_1_0.h"
+#include "xp_factor.h"
 #include "../owner_retire.h"
 #include "services/kiln_spawn.h"
 #include "services/kiln_world.h"
@@ -351,15 +353,37 @@ KilnContentValue gate_value(uint32_t field, const KilnCreatureValue& v) {
     return c;
 }
 
+// An XP factor xp_factor.h held: one warning per mod, under the mod's own name. Tick thread.
+void warn_xp_held(KilnOwner owner, double asked, double held) {
+    static std::unordered_set<KilnOwner> warned;
+    if (!warned.insert(owner).second) return;
+    char line[256];
+    const int n = std::snprintf(line, sizeof line,
+                                "a creature's XP factor of %g is held at %g: the experience of a kill would not fit the "
+                                "game's number (said once per mod)",
+                                asked, held);
+    if (n > 0) g_api->log(owner ? owner : g_owner, KILN_LOG_WARN, KilnStr{line, std::min(static_cast<size_t>(n), sizeof line - 1)});
+}
+
 KilnResult KILN_CALL t_set(KilnOwner owner, KilnEntity e, uint32_t field, uint32_t index, const KilnCreatureValue* v) {
     TICK_ONLY();
     if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;  // bugs-1206 (owner_retiring)
+    KilnCreatureValue fits{};
+    bool xp_held = false;
+    const double asked = v ? v->number : 0;
+    if (v && field == KILN_CF_XP) {
+        fits = *v;
+        fits.number = hold_xp_factor(asked);
+        xp_held = fits.number != asked;  // NaN too
+        v = &fits;
+    }
     // the Gate (creatureState): the old API's layer stays kiln.creatures' own (the old stack, reverted by its own release);
     // the Gate journals it under the calling mod, as kept (kiln.creatures puts the value back itself)
     const std::string name = owner ? gate_field_name(field, index) : std::string();
     KilnCreatureValue before{};
     const bool noted = !name.empty() && layer_get(e, field, index, &before) == KILN_OK;
     const KilnResult rc = layer_set(owner, e, field, index, v);
+    if (xp_held && rc == KILN_OK) warn_xp_held(owner, asked, fits.number);
     KilnCreatureValue after{};
     if (rc == KILN_OK && noted && layer_get(e, field, index, &after) == KILN_OK)
         g_gate_notes.once(owner, name, e, gate_value(field, before), gate_value(field, after), "CreatureRef", true);
