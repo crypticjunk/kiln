@@ -632,6 +632,10 @@ public static class Commands
         /// <summary>A command a native owner declared through <c>kiln.chat.commands</c> (<see cref="NativeCommands"/>): it
         /// has no mod, its <see cref="CommandInfo.Owner"/> is the native owner's name.</summary>
         public bool Native { get; init; }
+
+        /// <summary>Where the command was registered (the handler, or the <c>[Command]</c> type or method), for the
+        /// duplicate-root warning.</summary>
+        public string? Place { get; init; }
     }
 
     private sealed class SharedHold(Entry entry, ModContext? mod)
@@ -642,6 +646,7 @@ public static class Commands
 
     private static readonly object Lock = new();
     private static long _version;
+    private static readonly HashSet<(string Name, string Now, string Old)> WarnedDuplicates = [];
     private static readonly Dictionary<string, Entry> ByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<Entry> All = new();
     private static (Func<CommandSource, bool> Check, ModContext? Owner)? _adminCheck;
@@ -732,7 +737,7 @@ public static class Commands
         {
             UsageLines = [(primary + " " + (usage ?? "")).TrimEnd()],
         };
-        return Add(new Entry(info, handler, owner), names);
+        return Add(new Entry(info, handler, owner) { Place = FormatMethod(handler.Method) }, names);
     }
 
     /// <summary>A command word: the root of a typed command (its name) or a subcommand.</summary>
@@ -749,9 +754,14 @@ public static class Commands
         string? description = null, params string[] aliases)
     {
         ArgumentNullException.ThrowIfNull(root);
+        var calling = System.Reflection.Assembly.GetCallingAssembly();
         if (aliases is { Length: > 0 }) root.Alias(aliases);
-        return AddTyped(root, permission, description, ModCalls.Caller);
+        return AddTyped(root, permission, description, ModCalls.Caller, TreePlace(root, calling));
     }
+
+    // Kiln's own tree around a mod's [Command] methods: the caller says where the command comes from.
+    internal static CommandRegistration RegisterFrom(LiteralNode root, CommandPermission permission, string? description, string place) =>
+        AddTyped(root, permission, description, ModCalls.Caller, place);
 
     /// <summary>Registers every <see cref="CommandAttribute"/> method of <paramref name="target"/> (a
     /// <see cref="Type"/>: its static methods). Kiln does this for each <see cref="Mod"/> before <c>OnLoad</c>.</summary>
@@ -858,8 +868,9 @@ public static class Commands
         }
     }
 
-    private static CommandRegistration AddTyped(LiteralNode root, CommandPermission permission, string? description, ModContext? owner) =>
-        Add(new Entry(TypedInfo(root, permission, description, ModCalls.OwnerName(owner)), null, owner), [root.Name, .. root.Aliases]);
+    private static CommandRegistration AddTyped(LiteralNode root, CommandPermission permission, string? description, ModContext? owner, string? place = null) =>
+        Add(new Entry(TypedInfo(root, permission, description, ModCalls.OwnerName(owner)), null, owner) { Place = place },
+            [root.Name, .. root.Aliases]);
 
     // A typed command's info; registers the permission nodes of its subcommand requirements.
     private static CommandInfo TypedInfo(LiteralNode root, CommandPermission permission, string? description, string ownerName)
@@ -905,20 +916,105 @@ public static class Commands
         if (names.Any(n => n.StartsWith('/')) && !DoubledPrefixAvailable)
             throw ServiceCaps.Unavailable(DoublePrefixCapability);
         var owner = entry.Owner;
+        List<(string Name, string Now, string Old)>? warnings = null;
         lock (Lock)
         {
             foreach (var n in names)
                 if (ByName.TryGetValue(n, out var other) && (other.Native || !ReferenceEquals(other.Owner, owner)))
                     throw new InvalidOperationException($"command '{n}' is already registered by {other.Info.Owner}");
+            var now = DescribePlace(entry);
             foreach (var n in names)
-                if (ByName.TryGetValue(n, out var mine)) RemoveLocked(mine);
+                if (ByName.TryGetValue(n, out var mine))
+                {
+                    RemoveLocked(mine);
+                    var (hit, old) = (n.ToLowerInvariant(), DescribePlace(mine));
+                    if (WarnedDuplicates.Add((hit, now, old))) (warnings ??= []).Add((hit, now, old));
+                }
             AddLocked(entry);
         }
+        if (warnings is not null)
+            foreach (var (hit, now, old) in warnings)
+                Backend.Current.Log(owner?.Owner ?? 0, LogLevel.Warn,
+                    $"kiln.chat: command '{Prefix}{hit}' registered twice: {now} replaces {old}; the later registration wins");
         RegisterNode(entry.Info.PermissionNode, entry.Info.Permission, $"{Prefix}{entry.Info.Name}");
         ModCalls.Watch(owner);
         EnsureSummarySubscription();
         if (owner is not null) Chat.EnsureSubscribed();
         return new CommandRegistration(entry.Info);
+    }
+
+    private static string DescribePlace(Entry entry) =>
+        entry.Place is { Length: > 0 } place ? $"{entry.Info.Owner} ({place})" : entry.Info.Owner;
+
+    // A typed command's place: its handler; the type when several handlers share one; else the registering assembly.
+    private static string? TreePlace(LiteralNode root, System.Reflection.Assembly? calling)
+    {
+        var seen = new HashSet<CommandNode>();
+        string? firstPlace = null;
+        Type? sharedType = null;
+        var samePlace = true;
+        var sameType = true;
+
+        void Walk(CommandNode node)
+        {
+            if (!seen.Add(node)) return;
+            if (node.Handler?.Method is { } m)
+            {
+                var place = FormatMethod(m);
+                var type = UnwrapDeclaringType(m.DeclaringType);
+                if (firstPlace is null)
+                {
+                    firstPlace = place;
+                    sharedType = type;
+                }
+                else
+                {
+                    if (!string.Equals(firstPlace, place, StringComparison.Ordinal)) samePlace = false;
+                    if (sharedType is null || type != sharedType) sameType = false;
+                }
+            }
+            foreach (var child in node.Children) Walk(child);
+        }
+
+        Walk(root);
+        if (firstPlace is not null)
+            return samePlace ? firstPlace : (sameType && sharedType is not null ? FormatType(sharedType) : firstPlace);
+        return calling is not null && calling != typeof(Commands).Assembly ? calling.GetName().Name : null;
+    }
+
+    private static Type? UnwrapDeclaringType(Type? type)
+    {
+        while (type is not null && type.Name.StartsWith('<')) type = type.DeclaringType;
+        return type;
+    }
+
+    internal static string FormatType(Type type)
+    {
+        var name = type.Name;
+        var tick = name.IndexOf('`');
+        if (tick > 0) name = name[..tick];
+        return type.DeclaringType is { } parent ? $"{FormatType(parent)}.{name}" : name;
+    }
+
+    // "Type.Method"; a lambda or local function reads as the method it is written in.
+    internal static string FormatMethod(System.Reflection.MethodBase method)
+    {
+        var t = method.DeclaringType;
+        var name = method.Name;
+        while (t is not null && t.Name.StartsWith('<'))
+        {
+            if (UnwrapGeneratedName(t.Name) is { } outer) name = outer;
+            t = t.DeclaringType;
+        }
+        if (UnwrapGeneratedName(name) is { } unwrapped) name = unwrapped;
+        return t is not null ? $"{FormatType(t)}.{name}" : name;
+    }
+
+    private static string? UnwrapGeneratedName(string name)
+    {
+        if (name.Length < 3 || name[0] != '<') return null;
+        var close = name.IndexOf('>', 1);
+        return close > 1 ? name[1..close] : null;
     }
 
     /// <summary>Registers a node with Kiln.Permissions (as the calling mod); without Kiln.Permissions nothing happens.</summary>
@@ -1357,6 +1453,7 @@ public static class Commands
         lock (Lock)
         {
             foreach (var e in All.Where(e => e.Info.Owner != "kiln" || e.Owner is not null || e.Holds is not null).ToList()) RemoveLocked(e);
+            WarnedDuplicates.Clear();
             _adminCheck = null;
         }
         NativeCommands.ResetForTests();
