@@ -165,8 +165,11 @@ int main() {
     assert(classify_running_action(tids.primary, sids.melee_weapon, true, RangedWeaponIds::Unknown, tids, sids, rids) == Attack);
     assert(classify_running_action(tids.primary, sids.consumable, true, RangedWeaponIds::Unknown, tids, sids, rids) == UseItem);
     assert(classify_running_action(tids.primary, sids.spell, true, RangedWeaponIds::Unknown, tids, sids, rids) == Cast);
-    assert(classify_running_action(tids.special_ability, 0, false, rids.staff, tids, sids, rids) == Cast);
-    assert(classify_running_action(tids.special_ability, 0, false, rids.bow, tids, sids, rids) == Attack);
+    // A special ability follows its own item, not the last ranged weapon held.
+    assert(classify_running_action(tids.special_ability, 0, false, rids.staff, tids, sids, rids) == Attack);
+    assert(classify_running_action(tids.special_ability, sids.melee_weapon, true, rids.staff, tids, sids, rids) == Attack);
+    assert(classify_running_action(tids.special_ability, sids.range_weapon, true, rids.bow, tids, sids, rids) == Attack);
+    assert(classify_running_action(tids.special_ability, sids.range_weapon, true, rids.staff, tids, sids, rids) == Cast);
     // HitReaction (20), Respawn (21), Death (25), Jump (10), Interact (12) must NEVER be cut!
     for (uint16_t safe : {uint16_t{10}, uint16_t{12}, uint16_t{18}, uint16_t{19}, uint16_t{20}, uint16_t{21}, uint16_t{24}, uint16_t{25}})
         assert(classify_running_action(safe, sids.melee_weapon, true, rids.staff, tids, sids, rids) == 0);
@@ -185,12 +188,12 @@ int main() {
     {
         uint8_t in[4] = {1, 1, 1, 1}, fh = 0;
         apply_ranged_hold(rids.state_aim_and_charge, rids.staff, Cast, 0, rids, in, fh);  // LetFinish lets charge finish
-        assert(fh == 0 && in[0] == 1 && in[1] == 1);
+        assert(fh == 0 && in[0] == 1 && in[1] == 1 && in[2] == 1 && in[3] == 0);  // no new special beside the charge
     }
     {
         uint8_t in[4] = {1, 1, 1, 1}, fh = 0;
         apply_ranged_hold(rids.state_fire, rids.wand, Cast, 0, rids, in, fh);  // LetFinish stops repeat charge after Fire
-        assert(fh == 0 && in[0] == 0 && in[1] == 0 && in[2] == 1 && in[3] == 1);
+        assert(fh == 0 && in[0] == 0 && in[1] == 0 && in[2] == 1 && in[3] == 0);
     }
     {
         uint8_t in[4] = {1, 1, 1, 1}, fh = 0;

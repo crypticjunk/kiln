@@ -512,11 +512,9 @@ void on_special_ability(KilnRegisters& r) {
     ProgramPlayer p{};
     if (!program_player(ctx, p)) return;
     std::lock_guard lock(g_mutex);
-    const auto& keys = g_keys[p.kind][p.key.entity - 1];
-    const uint8_t last_ranged = keys.player == p.key ? keys.last_ranged : RangedWeaponIds::Unknown;
-    const uint32_t ranged = ranged_action_for(last_ranged, g_layout.ranged_ids);
-    const uint32_t act = ranged ? ranged : Attack;
-    if (mask(p) & act) r.rip = g_special_ability_skip;
+    // The game's special abilities are the melee classes' and the bow's: Attack. The weapon in hand is not known here,
+    // and the last ranged weapon would turn a sword's special into Cast for anyone who had held a staff.
+    if (mask(p) & Attack) r.rip = g_special_ability_skip;
 }
 
 void on_action_cut(KilnRegisters& r) {
@@ -616,6 +614,14 @@ void clear_client_keys() {
     clear_keys(KILN_WORLD_PREDICTION);
 }
 
+// A block that a let-finish hold turned away is forgotten when holds change. The callbacks can't do it: they stop
+// running with the last hold, and the next hold would drop a block the player is allowed to finish. A hold that
+// stays turns a new block away again in the same step.
+void unblock_keys() {
+    for (auto& kind : g_keys)
+        for (auto& keys : kind) keys.block_blocked = false;
+}
+
 void KILN_CALL on_world(const KilnWorldEvent* event, void*) {
     std::lock_guard lock(g_mutex);
     if (event->kind == KILN_WORLD_SERVER) {
@@ -659,6 +665,7 @@ void KILN_CALL on_owner_retiring(KilnOwner owner, void*) {
         clear_client_keys();
     }
     g_holds.retire(owner);
+    unblock_keys();
     refresh_active();
 }
 
@@ -780,6 +787,7 @@ KilnResult KILN_CALL acquire(KilnOwner owner, KilnEntity entity, uint64_t player
 KilnResult KILN_CALL release(KilnOwner owner, KilnHandle hold) {
     std::lock_guard lock(g_mutex);
     if (!g_holds.release(owner, hold)) return KILN_ERR_INVALID_ARGUMENT;
+    unblock_keys();
     refresh_active();
     return KILN_OK;
 }
@@ -882,6 +890,7 @@ void KILN_CALL server_peer_ended(KilnOwner owner, KilnEntity entity, uint64_t di
     g_holds.remove_remote(entity, disconnected);
     auto& confirmation = g_confirmed[entity - 1];
     if (confirmation.player.connection == disconnected) confirmation = {};
+    unblock_keys();
     refresh_active();
 }
 
@@ -906,6 +915,7 @@ KilnResult KILN_CALL client_replace_ex(KilnOwner owner, uint64_t link, uint64_t 
         !g_projection.matches(session, entity, link, revision, actions, cut))
         return KILN_ERR_NOT_FOUND;
     if (link != g_client_link || previous_player != entity) clear_client_keys();
+    if (!(actions & Block)) unblock_keys();
     g_client_link = link;
     g_projecting = actions != 0;
     refresh_active();

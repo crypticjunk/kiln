@@ -88,12 +88,9 @@ inline uint32_t classify_running_action(uint16_t trigger, uint8_t item_slot, boo
     if (trigger == tids.block || trigger == tids.parry) return Block;
     if (trigger == tids.evade) return Dodge;
     if (trigger == tids.glider) return Glide;
-    if (trigger == tids.special_ability) {
-        const uint32_t ranged = ranged_action_for(last_ranged_type, rids);
-        return ranged ? ranged : Attack;
-    }
+    // A special ability counts as what its weapon is: the last ranged weapon says nothing about a sword or an axe.
     if (trigger == tids.primary || trigger == tids.primary_tap || trigger == tids.primary_hold ||
-        trigger == tids.heavy || trigger == tids.secondary || trigger == tids.tool) {
+        trigger == tids.heavy || trigger == tids.secondary || trigger == tids.tool || trigger == tids.special_ability) {
         if (!has_item) return Attack;
         return classify_equipment_slot(item_slot, last_ranged_type, sids, rids);
     }
@@ -111,9 +108,10 @@ inline void apply_ranged_hold(uint8_t state, uint8_t weapon_type, uint32_t hold_
         return;
     }
     // LetFinish: block starting a new charge/shot from Holster or Aim; allow an in-flight charge/fire to finish
-    // without auto-starting a follow-up shot.
+    // without auto-starting a follow-up shot. The special ability (input[3]) is a new action in every state.
+    input[3] = 0;
     if (state == rids.state_holster || state == rids.state_aim) {
-        input[0] = input[1] = input[2] = input[3] = 0;
+        input[0] = input[1] = input[2] = 0;
     } else if (state == rids.state_fire || state == rids.state_fire_ease_out) {
         input[0] = 0;
         input[1] = 0;

@@ -534,12 +534,37 @@ void consumers() {
         holds::on_ranged(rr);
         assert((rr.r14 & 0xff) == 1 && ranged_in[0] == 0 && ranged_in[1] == 0);
 
-        // SpecialAbility with Staff active -> Cast held -> skipped
         r.rip = 0x600;
         holds::on_special_ability(r);
         assert(r.rip == holds::g_special_ability_skip);
     }
     assert(holds::release(11, cut_all) == KILN_OK);
+
+    // The special ability is Attack's, also after a staff was the last ranged weapon.
+    for (const uint32_t held : {holds::Cast, holds::Attack}) {
+        KilnHandle one = 0;
+        assert(holds::acquire_ex(11, 1, stamp, held, KILN_PLAYER_HOLD_FLAG_NONE, &one) == KILN_OK);
+        KilnRegisters r{};
+        r.rbp = addr(pcas_frame);
+        r.rip = 0x600;
+        holds::on_special_ability(r);
+        assert(r.rip == (held == holds::Attack ? holds::g_special_ability_skip : 0x600));
+        assert(holds::release(11, one) == KILN_OK);
+    }
+
+    // A block turned away by one let-finish hold is not remembered by the next one.
+    for (int round = 0; round < 2; ++round) {
+        KilnHandle one = 0;
+        assert(holds::acquire_ex(11, 1, stamp, holds::Block, KILN_PLAYER_HOLD_FLAG_NONE, &one) == KILN_OK);
+        for (auto& kind : holds::g_keys) assert(!kind[0].block_blocked);
+        actor = {0, 0, 0, 0};
+        pcas_logical = BlockBit | Other;
+        KilnRegisters r{};
+        r.rbp = addr(pcas_frame);
+        holds::on_action_cut(r);
+        assert(pcas_logical == Other);
+        assert(holds::release(11, one) == KILN_OK);
+    }
     // Clean up any rearming state from Block
     frame(0, 0, true, true);
     assert(!holds::g_active.load());
