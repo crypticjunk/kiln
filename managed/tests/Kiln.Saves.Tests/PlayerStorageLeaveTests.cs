@@ -68,7 +68,7 @@ public sealed partial class PlayerStorageStoreTests
     /// <summary>A joined client's session over 30 s of checks, two a second: the seconds after the join at which a hello
     /// was put on the wire. The peer is ready from <paramref name="readyFrom"/> on.</summary>
     private static List<double> Hellos(Action<HostedSession, double>? meanwhile = null, double readyFrom = 0,
-        Func<double, bool>? delivers = null, bool imports = true)
+        Func<double, bool>? delivers = null, bool imports = true, bool serverOwned = false)
     {
         using var h = new InstanceHarness();
         var clock = CharacterSync.Clock;
@@ -91,6 +91,12 @@ public sealed partial class PlayerStorageStoreTests
             var peer = ReadyPeer();
             using var hosted = new HostedSession();
             hosted.Session.GetType().GetField("ProgressAllowed")!.SetValue(hosted.Session, imports);
+            if (serverOwned)  // as Tick does at the join of a character created here with a profile that keeps mod data
+            {
+                hosted.Session.GetType().GetField("ServerOwned")!.SetValue(hosted.Session, true);
+                hosted.Session.GetType().GetField("ImportRule")!.SetValue(hosted.Session, new PartRule(PartMode.Keep));
+                WindowOf(hosted).Poll(now, true);
+            }
             for (var check = 0; check <= 60; check++)
             {
                 var at = check * 0.5;
@@ -117,6 +123,15 @@ public sealed partial class PlayerStorageStoreTests
         {
             if (at == 4) hosted.Session.GetType().GetField("Offered")!.SetValue(hosted.Session, true);
         }));
+    }
+
+    // Its storage window is decided at the join, but the mod data its profile keeps is asked for at this one join only.
+    [Fact]
+    public void A_server_owned_characters_hello_is_repeated_for_the_same_fifteen_seconds()
+    {
+        Assert.Equal<double>([0, 3, 6, 9, 12], Hellos(serverOwned: true));
+        Assert.Equal<double>([0], Hellos(serverOwned: true, imports: false));
+        Assert.Equal<double>([20], Hellos(serverOwned: true, readyFrom: 20));
     }
 
     [Fact]

@@ -55,7 +55,7 @@ public sealed class StorageOfferWindowTests
             now = TimeSpan.FromSeconds((double)step / stepsPerSecond);
             window.Poll(Joined + now, false);
         }
-        Assert.True(open >= TimeSpan.FromSeconds(14.9), $"error the window was already closed at {open}");
+        Assert.True(open >= TimeSpan.FromSeconds(14.9), $"the window was already closed at {open}");
         Assert.Equal(TimeSpan.FromSeconds(15), now);
         Assert.True(window.TimedOut);
     }

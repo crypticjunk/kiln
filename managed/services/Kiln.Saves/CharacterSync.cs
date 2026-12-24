@@ -116,6 +116,7 @@ internal static class CharacterSync
         public bool ProgressAllowed = true, StorageTrusted = true, StorageJoined;
         public readonly StorageOfferWindow StorageWindow = new(Clock());
         public TimeSpan? HelloAgain;  // when a hello that went out is sent again; null: it asks for no answer
+        public readonly TimeSpan HelloUntil = Clock() + StorageOfferWindow.Timeout;  // server-owned: its StorageWindow is decided at the join
         public string? StorageOffer;
         public TimeSpan? StorageWaitSince;
         public HashSet<string>? StorageWaitSaid;
@@ -266,13 +267,15 @@ internal static class CharacterSync
         SavesRuntime.Log(LogLevel.Info, $"characters: {s}: its sidecar (revision {file.Revision}): {r.Reason}");
     }
 
-    /// <summary>Says hello to a ready Kiln peer: without it the client offers nothing. While the offer window is open, a
-    /// hello that did not go out is tried again at the next check, and one that asks for the offer is sent again every
-    /// <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and still drop it. Once the
-    /// window is decided nothing is repeated; a peer that is ready only then gets one try.</summary>
+    /// <summary>Says hello to a ready Kiln peer: without it the client offers nothing. While the offer window is open (a
+    /// character this server owns: for the same fifteen seconds after the join, its profile's kept mod data is asked for
+    /// at this one join only), a hello that did not go out is tried again at the next check, and one that asks for the
+    /// offer is sent again every <see cref="HelloRepeat"/> until the offer is here: kiln.net can report a message sent and
+    /// still drop it. After that nothing is repeated; a peer that is ready only then gets one try.</summary>
     private static void Greet(Session s, NetPeer peer)
     {
-        if (s.HelloTried && (s.Offered || s.StorageWindow.Decided)) return;
+        var over = s.ServerOwned ? Clock() >= s.HelloUntil : s.StorageWindow.Decided;
+        if (s.HelloTried && (s.Offered || over)) return;
         if (s.HelloSent && (s.HelloAgain is not { } again || Clock() < again)) return;
         s.Peer = peer;
         SendHello(s);
