@@ -1040,9 +1040,11 @@ enum LiveSave {
     Empty,
     /// Live save matches the pre-restore save recorded in the marker (or `aside/savegame`).
     Before,
-    /// Live save matches the backup's staged save recorded in the marker (and differs from `Before`).
+    /// Live save matches the backup's staged save recorded in the marker (and differs from `Before`). In a linked save
+    /// folder: holds files of the backup that were not there before the restore, and nothing else that is not known.
     Staged,
-    /// Linked save folder or marker without `origin` tags: every live file matches a recorded hash.
+    /// Linked save folder: some of the files from before the restore and nothing else. Marker without `origin` tags:
+    /// every live file matches a recorded hash.
     MatchedKnown,
     /// Freshly-made empty world after a cut that left no save folder ([`just_made`]).
     JustMade,
@@ -1086,13 +1088,22 @@ fn classify_live_save(server: &Path, save: &Path, aside: &Path, marker: &Marker)
         return LiveSave::Unsure("its restore record has no file hashes");
     };
     let has_origins = known.iter().any(|k| k.origin.is_some());
-    if !is_link(save) && has_origins {
+    if has_origins {
         let mut before: Vec<&KnownSaveFile> = known.iter().filter(|k| k.origin == Some(SaveOrigin::Before)).collect();
         before.sort_by(|a, b| (&a.rel, a.size, a.sha256.to_ascii_lowercase()).cmp(&(&b.rel, b.size, b.sha256.to_ascii_lowercase())));
         let mut staged: Vec<&KnownSaveFile> = known.iter().filter(|k| k.origin == Some(SaveOrigin::Staged)).collect();
         staged.sort_by(|a, b| (&a.rel, a.size, a.sha256.to_ascii_lowercase()).cmp(&(&b.rel, b.size, b.sha256.to_ascii_lowercase())));
         if !before.is_empty() && same_file_set(&live, &before) {
             return LiveSave::Before;
+        }
+        if is_link(save) {
+            // exchanged file by file: the backup's files arrive one after the other, once all from before have left
+            let from = |set: &[&KnownSaveFile], f: &KnownSaveFile| set.iter().any(|k| same_file(f, k));
+            return match live.iter().all(|f| from(&before, f) || from(&staged, f)) {
+                false => LiveSave::Changed,
+                true if live.iter().all(|f| from(&before, f)) => LiveSave::MatchedKnown,
+                true => LiveSave::Staged,
+            };
         }
         if !staged.is_empty() && same_file_set(&live, &staged) {
             return LiveSave::Staged;
@@ -1243,41 +1254,69 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
         };
         paths.push((at.into(), p.was, live));
     }
-    let save_was = paths.iter().any(|(at, was, _)| *was && (at == Path::new("savegame") || at.starts_with("savegame/")));
+    let of_save = |at: &Path| at.starts_with("savegame");
+    let any_was = paths.iter().any(|(_, was, _)| *was);
+    let save_was = paths.iter().any(|(at, was, _)| *was && of_save(at));
     let live_save = classify_live_save(server, &save, aside, marker);
-    // If live holds the backup's staged save and `aside/savegame` is missing (e.g. backup disk unplugged), the
-    // pre-restore save is missing: refuse instead of deleting the marker or mixing pre-restore records with the backup.
-    let missing_before_save = matches!(live_save, LiveSave::Staged) && save_was && !there(&aside.join("savegame"));
-    let missing = paths.iter().find(|(at, was, live)| *was && !there(live) && !there(&aside.join(at)))
-        .or_else(|| missing_before_save.then(|| {
-            paths.iter().find(|(at, was, _)| *was && (at == Path::new("savegame") || at.starts_with("savegame/")))
-        }).flatten());
-    // what was there leaves first: with none of it gone the restore had not begun, and all there is now is the server's own
-    let begun = paths.iter().any(|(at, was, _)| *was && there(&aside.join(at)))
-        || !paths.iter().any(|(_, was, _)| *was)
-        || missing_before_save;
     let unsure_why = match live_save {
         LiveSave::Unsure(why) => Some(why),
         _ => None,
     };
-    let changed = matches!(live_save, LiveSave::Changed | LiveSave::Unsure(_));
-    let played = (begun || missing.is_some()) && changed;
-    // Kiln's records leave before the save: cut in between, the save in its place is the server's own, and the records in
-    // `aside` are that world's, however long it was played since. They go back, and the save stays. (A record of
-    // 0.2.0-dev.33.31 has no file hashes: that the save never left is all this needs.)
-    let own = !is_link(&save) && !there(&aside.join("savegame"))
-        && (marker.known_save_files.is_none() || !matches!(live_save, LiveSave::Staged | LiveSave::Unsure(_)))
-        && paths.iter().any(|(at, was, live)| *was && *live == save && at == Path::new("savegame"));
-    if played && !(own && missing.is_none()) {
+    // A restore makes `aside` before its record and deletes it after: gone, its disk is not connected, or somebody deleted
+    // it. That nothing is in it says nothing then.
+    let gone = !there(aside);
+    // No file of the save from before has left its place: what is there now is that world, however long it was played since.
+    let save_stayed = save_was && !gone && !matches!(live_save, LiveSave::Empty | LiveSave::Staged) && match is_link(&save) {
+        // (its folder in `aside` is made before the first file moves)
+        true => !there(&aside.join("savegame")) || entries(&aside.join("savegame"))
+            .is_ok_and(|e| e.iter().all(|e| e.file_name().to_string_lossy().ends_with(PARTIAL))),
+        false => !there(&aside.join("savegame")),
+    };
+    let missing = paths.iter().find(|(at, was, live)| *was && !there(live) && !there(&aside.join(at))
+        // a file of a linked save folder the server deleted since
+        && !(save_stayed && of_save(at)));
+    // The backup's save arrives before the rest of what it brings: none of it is there yet.
+    let nothing_arrived = paths.iter().any(|(at, ..)| of_save(at)) && match live_save {
+        LiveSave::Before => true,
+        // (an empty folder can be the backup's too)
+        LiveSave::Empty => !save_was || marker.known_save_files.as_ref()
+            .is_some_and(|known| !known.iter().any(|f| f.origin == Some(SaveOrigin::Before))),
+        _ => false,
+    };
+    // the backup's copy is in its place, and the save from before the restore is nowhere
+    let save_lost = save_was && matches!(live_save, LiveSave::Staged) && !there(&aside.join("savegame"));
+    // where no world was, the backup's arrives before anything leaves
+    let came = paths.iter().any(|(at, ..)| of_save(at)) && match live_save {
+        LiveSave::Staged => true,
+        LiveSave::Empty => false,
+        _ => !save_was,
+    };
+    // else what was there leaves first: with none of it gone the restore had not begun, and all there is now is the server's
+    let begun = paths.iter().any(|(at, was, _)| *was && there(&aside.join(at))) || !any_was || came || (gone && !nothing_arrived);
+    let played = (begun || missing.is_some()) && match live_save {
+        LiveSave::Changed => true,
+        // with the folder gone nothing says whose world it is: refused below
+        LiveSave::Unsure(_) => !(gone && any_was),
+        _ => false,
+    };
+    // Kiln's records leave before the save: cut in between, the records in `aside` are the live world's. They go back, and
+    // the save stays. (That the save never left is all this needs, also without file hashes, as in a record of
+    // 0.2.0-dev.33.31, or with a file that cannot be compared.)
+    if played && !(save_stayed && missing.is_none()) {
         return keep_played(server, marker, aside, &paths, unsure_why);
     }
     if let Some((at, _, live)) = missing {
-        if missing_before_save {
-            return Err(Error::not_found(format!("{} holds the backup's copy, and {} is not there (is its disk connected?)",
-                live.display(), aside.join(at).display())));
-        }
         return Err(Error::not_found(format!("{} is not in its place, nor is {} there (is its disk connected?)", live.display(),
             aside.join(at).display())));
+    }
+    if save_lost || (gone && any_was && !nothing_arrived) {
+        let now = match live_save {
+            LiveSave::Staged | LiveSave::MatchedKnown => format!("{} holds the backup's copy", save.display()),
+            LiveSave::Unsure(why) => format!("Kiln cannot tell whether {} holds the world from before it ({why})", save.display()),
+            _ => "some of the files in place may be the backup's".into(),
+        };
+        let lost = if gone { aside.to_path_buf() } else { aside.join("savegame") };
+        return Err(Error::not_found(format!("{now}, and {} is not there (is its disk connected?)", lost.display())));
     }
     let failed = |(e, _): (Error, bool)| e;
     let mut now: Option<PathBuf> = None;
@@ -1348,6 +1387,9 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
             (false, false) => format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed) before it came \
                 to the world{changed_since}: the world stays as it is now", marker.backup),
         }
+    } else if !save_was && paths.iter().any(|(at, ..)| of_save(at)) {
+        format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: there was no \
+            world before it, and there is none now", marker.backup)
     } else {
         format!("the restore of the backup {} was cut short (a power cut, or Kiln was closed), so it was taken back: the world and \
             Kiln's records are those from before it", marker.backup)
@@ -1367,15 +1409,16 @@ fn keep_played(server: &Path, marker: &Marker, aside: &Path, paths: &[(PathBuf, 
     for part in paths.iter().flat_map(|(at, _, live)| [partial(live), partial(&aside.join(at))]) {
         let _ = remove_entry(&part);
     }
-    let was_any = paths.iter().any(|(_, was, _)| *was);
+    let lost = paths.iter().any(|(at, was, live)| *was && (!there(aside) || at.starts_with("savegame") || !there(live)));
     let before = if paths.iter().any(|(at, ..)| there(&aside.join(at))) {
         let _ = crate::util::write_json_atomic(&aside.join(REPLACED), marker);
         format!("what that restore had put aside, from before it, is {} on the server's Backups page (in {}): restore that one to \
                  have it back", aside.file_name().unwrap_or_default().to_string_lossy(), aside.display())
-    } else if !was_any {
+    } else if !lost {
         "there was no world before that restore".into()
     } else {
-        format!("what that restore had put aside, from before it, was in {} and is not there now", aside.display())
+        format!("what that restore had put aside, from before it, was in {} and is not there now (once a disk that was not connected \
+                 is back, it is on the server's Backups page)", aside.display())
     };
     forget_restore(server, std::iter::empty())?;
     remove_empty(aside);
@@ -1403,8 +1446,9 @@ fn swap_all(server: &Path, swaps: &[Swap], aside: &Path) -> Result<()> {
     let Err(failed) = done else { return forget() };
     let stuck = put_back(swaps, &did);
     let message = if stuck.is_empty() {
-        let _ = std::fs::remove_dir(aside);
+        // in this order: a record whose folder is gone means a disk that is not connected
         forget()?;
+        let _ = std::fs::remove_dir(aside);
         format!("{}; everything was put back, nothing was changed", failed.message)
     } else {
         // the marker stays: the next start tries it again
