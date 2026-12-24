@@ -509,7 +509,8 @@ branches are read in the code of client 27410447; no splash has been seen or mis
 - **One blow in the air.** The server's melee start (`0xb7470`) takes no airborne attack while
   `PlayerState.airborneMeleeAttacksCount` (u8, +92) isn't 0, and counts one up after starting such an attack for somebody
   without the bit. The program puts the count back to 0 early in its run for whoever has the bit (server `0xcac2e`, client
-  `0x2e028e`). So a rider's first blow was their last.
+  `0x2e028e`). So a rider's first blow was their last. The check (server `0xb7853`) is for every use of a melee weapon, its
+  skill too, and a skill in the air counts as well (`0xb7f19`).
 - **Which move.** Each variant of a move carries `SequenceRequirements` (u16), and the choice (`0x164110`) checks them
   against the same bit: `IsGrounded` (6) needs it, `IsAirborne` (7), `IsAirborne_Falling` (8) and `IsAirborne_Not_Falling`
   (9) need it gone, as does the check of bit 4 (named `IsAboveTarget`). So a held attack key gave the move for the air in
@@ -519,10 +520,19 @@ For a seat with `RideSeat.GroundBlows` Kiln sets the bit in a stage before this 
 it (`RiderBlows`), while a key of `MainhandAction` (with `_Tap`, `_Hold`, `_Release`) is down in
 `PlayerInput.fromClient.digitalInput` and none of `SpecialAbility`: a weapon's own skills include some for the ground alone,
 a leap for one. The program writes `Actor`, so no other program reads it in between: nobody lands, steps or loses their
-seat by it. The count needs no write of Kiln's: the program clears it itself.
+seat by it. For a blow the program then clears the count itself. A skill has no bit, so its count would stay and refuse the
+next one: the stage before the program puts it back to 0 whenever it isn't, with a marked write of `PlayerState`, as the
+game's own is.
+
+Who reads the bit in the program besides these two: the special for somebody in the air (`0xb1cc0`, client `0x2c7d70`: left
+out for whoever stands, so the ordinary choice runs), the glider's branch (`0x1c7010`: only while gliding) and the check of a
+teleport's action (through `0x3b440`). By weapon: the four heavy sequences of a melee weapon ask for no state while they run,
+so they go on once the bit is gone; a wand has only a jump attack that asks for the air, and gives its heavy spell with the
+bit; bows, staves, food and tools ask for neither. Bows and staves are fired by `server_player_ranged_weapon` (`0xd9910`),
+which reads `Grounded` itself and never sees Kiln's bit.
 
 **[static]** for the reading of the code; the same stages in a mod's hands have struck from a saddle in a running game, with
-the count also cleared by the mod. Kiln's own have not run in one.
+the count held at 0. Kiln's own have not run in one.
 
 ## Signatures
 `sigdb/symbols/server.d/players.json`, unique on server 26430253 and 26404334 and client 26430625:

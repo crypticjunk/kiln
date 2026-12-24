@@ -49,13 +49,13 @@ Since 0.2.0-dev.33.31 somebody in one of Kiln's seats makes no splashes: not the
 a player's screen. The game splashes for whoever falls at the water's surface and goes down after going up, and a seated
 rider counts as falling for the whole ride, so a mount wading or bobbing splashed with its rider at every step. Kiln keeps
 the game's water effects from the rider only: the creature splashes as before, and so does the rider once they are off. It
-takes a player's game with Kiln 0.2.0-dev.33.31 (the server's says who is seated); an older one shows what it did.
-There is no call to turn splashes on or off for an entity.
+takes a player's game with Kiln 0.2.0-dev.33.31 and a server with it, which says who is seated; with an older one on either
+side the splashes stay. There is no call to turn splashes on or off for an entity.
 
 ## Blows
 
-A seated player counts as falling, and the game allows little in the air: one blow with a blade, then none until they stand,
-and a held attack key gives the move for the air instead of the heavy blow. A seat can have its rider strike as on the
+A seated player counts as falling, and the game allows little in the air: one blow or skill with a blade, then none until they
+stand, and a held attack key gives the move for the air instead of the heavy blow. A seat can have its rider strike as on the
 ground:
 
 ```csharp
@@ -64,10 +64,23 @@ var seat = new RideSeat(horse, saddle, BoardingRange: 3, InheritScale: true) { G
 
 Since 0.2.0-dev.33.31. Off by default, and `RideSnapshot.GroundBlows` reads it back. While a rider of such a seat holds or
 taps the attack key they count as standing for the game's choice of a move and for nothing else: they don't land, take steps
-or leave the seat. A weapon's own skill stays as it is, so a leap stays out. It applies to whatever weapon is in the hand.
+or leave the seat. What it does by weapon:
+
+- **Blades and blunt weapons:** one blow after another, and the heavy blow for a held key.
+- **Their own skills** (the special ability key): the rider still counts as in the air, so a skill the game has for the ground
+  alone, a leap for one, stays out. The others work each time, not only once a ride.
+- **Wands:** a held key gives the wand's heavy spell instead of its jump attack.
+- **Bows and staves:** no change. Another part of the game fires them, and it asks for no ground.
 
 The player's own game has to have Kiln 0.2.0-dev.33.31 or later, as it works out their blows ahead of the server. For a
 player with an older one, or none, the seat changes nothing about blows.
+
+## When it does nothing
+
+The splashes and the blows need a stage of Kiln's on one of the game's programs, put in the first time somebody sits. If it
+can't go in, is switched off, or meets nobody seated in ten seconds of a ride, `kiln.log` has one line that starts with
+`kiln rides:` and names the program and the reason: on the player's own game for splashes, on the server and on the
+player's own game for blows.
 
 ## Who may ride
 

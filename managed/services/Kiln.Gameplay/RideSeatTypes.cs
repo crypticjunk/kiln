@@ -97,9 +97,11 @@ public readonly record struct RideSeat(
     public RideDrive Drive { get; init; } = RideDrive.Seat;
 
     /// <summary>The rider strikes with their weapon as on the ground. Off (the default) they count as falling, as anybody in a
-    /// seat does: the game takes one blow from them and no other until they stand, and a held attack key gives the move for the
-    /// air instead of the heavy blow. They don't land, take steps or leave the seat by it, and a weapon's own skill stays as it
-    /// is, so a leap stays out. A player whose game has an older Kiln keeps today's blows. Since 0.2.0-dev.33.31.</summary>
+    /// seat does: the game takes one blow or skill of a blade from them and no other until they stand, and a held attack key
+    /// gives the move for the air instead of the heavy blow. They don't land, take steps or leave the seat by it. For a weapon's
+    /// own skill they still count as in the air, so a leap stays out, and the others work each time. Bows and staves are fired as
+    /// ever; a wand gives its heavy spell for a held key. A player whose game has an older Kiln, or none, keeps today's blows.
+    /// Since 0.2.0-dev.33.31.</summary>
     public bool GroundBlows { get; init; }
 }
 
