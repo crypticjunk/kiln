@@ -349,7 +349,7 @@
         },
         {
           "name": "stationmenus.store",
-          "members": 2
+          "members": 3
         },
         {
           "name": "stations.client_view",

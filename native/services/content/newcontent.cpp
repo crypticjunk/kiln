@@ -2389,8 +2389,8 @@ void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const 
         if (!reg || !map_count(reg + kWrMap) || !wr_view(reg, &m)) return;
         const int64_t slot = prev->second.slot;
         if (slot < 0 || static_cast<uint64_t>(slot) >= m.cap || m.keys[slot] != wid) return;
-        uint8_t rec[0x100] = {};
-        if (!rd(reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(slot) * WR.size, rec, WR.size)) return;
+        std::vector<uint8_t> rec(WR.size, 0);
+        if (!rd(reinterpret_cast<uintptr_t>(m.values) + static_cast<uintptr_t>(slot) * WR.size, rec.data(), WR.size)) return;
         rec[WR.npc] = want_npc ? 1 : 0;
         uint32_t new_tag = prev->second.name_tag;
         uint32_t new_item = prev->second.item_id;
@@ -2401,19 +2401,19 @@ void wr_add(WorldState& ws, uint32_t kind, uintptr_t world, uint32_t wid, const 
                     uint8_t tag[16] = {}, zero[16] = {};
                     if (rd(item.info + L.i_name, tag, 16) && std::memcmp(tag, zero, 16) != 0) {
                         const uint32_t name = fnv1a(tag, 16);
-                        std::memcpy(rec + WR.name, &name, 4);
+                        std::memcpy(rec.data() + WR.name, &name, 4);
                     }
                 }
-                std::memcpy(rec + WR.item, &item.id, 4);
-                std::memcpy(rec + WR.item_ref, item.guid, 16);
+                std::memcpy(rec.data() + WR.item, &item.id, 4);
+                std::memcpy(rec.data() + WR.item_ref, item.guid, 16);
                 new_item = item.id;
             }
         }
         if (d.workshop_name_tag != 0) {
-            std::memcpy(rec + WR.name, &d.workshop_name_tag, 4);
+            std::memcpy(rec.data() + WR.name, &d.workshop_name_tag, 4);
             new_tag = d.workshop_name_tag;
         }
-        if (wr_update(m, slot, rec, WR.size)) {
+        if (wr_update(m, slot, rec.data(), WR.size)) {
             prev->second.npc = want_npc;
             prev->second.name_tag = new_tag;
             prev->second.item_id = new_item;
