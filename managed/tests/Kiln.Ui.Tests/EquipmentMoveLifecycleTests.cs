@@ -251,7 +251,8 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         var other = _sheet with
         {
             Seq = 2,
-            Slots = [new("second:slot", "Private label", "Group", new(3), new(2), 1, 4), _sheet.Slots[0]]
+            Slots = [new("second:slot", "Private label", "Group", new(3), new(2), 1, 4), _sheet.Slots[0]],
+            Pack = [.. _sheet.Pack.Select(static item => item with { Fits = 1u << 1 })]
         };
         PlayerStorageMirror.ReceiveSheet(other);
         Assert.False(_moves.Pending(other));
@@ -287,7 +288,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         _now++;
         var (enabled, message) = _moves.Status(_sheet);
         Assert.True(enabled);
-        Assert.Contains("did not answer", message);
+        Assert.Contains("didn't answer", message);
         Assert.Single(_wire);  // nothing went out by itself
         Assert.True(Pick(_sheet));
         // The same sheet again: whichever of the two reaches the server first is the only one it takes.
@@ -305,7 +306,7 @@ public sealed class EquipmentMoveLifecycleTests : IStorageMirrorLink, IDisposabl
         PlayerStorageMirror.ReceiveSheet(denied);
         Assert.False(Pick(denied));
         Assert.False(_moves.Status(denied).Enabled);
-        Assert.Contains("Storage unavailable", _moves.Status(denied).Message);
+        Assert.Contains("can't be reached", _moves.Status(denied).Message);
         Assert.Single(_wire);
         var ready = _sheet with { Seq = 3 };
         PlayerStorageMirror.ReceiveSheet(ready);

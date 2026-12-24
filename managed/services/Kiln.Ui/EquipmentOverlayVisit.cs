@@ -8,11 +8,15 @@ internal sealed class EquipmentOverlayVisit
 {
     private readonly EquipmentOverlayHost.Snapshot _origin;
     private readonly EquipmentView _body;
-    private EquipmentInputMonitor _inputs;
+    private readonly EquipmentInputMonitor _inputs = new();
     private readonly EquipmentManager _owner;
     private readonly EquipmentMoves.Session _session;
-    private readonly NavigationVisit? _visit;
-    private int _generation, _closing;
+    private readonly NavigationVisit _visit;
+    private int _generation;
+    // Closing waits until every key and button is up, so the game's menu does not get the end of a press. Not for ever:
+    // a stuck button must not keep the game's input.
+    private const int CloseWaitMs = 1500;
+    private long _closing;  // when closing was asked for (TickCount64), 0 = not
     private string _closeReason = "Back";
     private (float Width, float Height, float Scale) _size;
     private NavigationPage _target;
@@ -44,7 +48,6 @@ internal sealed class EquipmentOverlayVisit
     private EquipmentOverlayVisit(EquipmentOverlayHost.Snapshot live, EquipmentManager owner)
     {
         _owner = owner;
-        _inputs = new EquipmentInputMonitor();
         _canRoute = page => (_target == NavigationPage.None || _target == page) &&
             EquipmentOverlayHost.CanSwitch(page, _origin);
         _origin = live;
@@ -54,7 +57,7 @@ internal sealed class EquipmentOverlayVisit
         _body = _visit.Body;
     }
 
-    private static void Log(string text) => UiEngine.Log(LogLevel.Info, $"Equipment overlay: {text}");
+    private static void Log(string text) => UiEngine.Log(LogLevel.Debug, $"Equipment overlay: {text}");
 
     // From the current render callback only. A rejected open is never retried.
     internal static bool TryOpen(EquipmentOverlayHost.Snapshot source, string device)
@@ -87,7 +90,7 @@ internal sealed class EquipmentOverlayVisit
                 if (!Active) screen.Close();
                 return false;
             }
-            UiEngine.Log(LogLevel.Info, $"Equipment overlay opened from {source.Tab} via {device}, awaiting capture and neutral");
+            UiEngine.Log(LogLevel.Debug, $"Equipment overlay opened from {source.Tab} via {device}, awaiting capture and neutral");
             return true;
         }
         catch (Exception ex)
@@ -121,16 +124,8 @@ internal sealed class EquipmentOverlayVisit
             return false;
         }
         var sheet = PlayerStorageMirror.Sheet;
-        if (_visit != null)
-        {
-            if (sheet is not null && (sheet.View != _visit.View || sheet.Seq == 0 || sheet.Slots.Length == 0)) return false;
-            if (!_visit.WaitingForSheet(Environment.TickCount64, sheet == null) && sheet == null) return false;
-        }
-        else if (!ReferenceEquals(_origin.Sheet, sheet))
-        {
-            Log($"equipment snapshot changed, available={sheet != null}, sequence changed={sheet?.Seq != _origin.Sheet.Seq}");
-            return false;
-        }
+        if (sheet is not null && (sheet.View != _visit.View || sheet.Seq == 0 || sheet.Slots.Length == 0)) return false;
+        if (!_visit.WaitingForSheet(Environment.TickCount64, sheet == null) && sheet == null) return false;
         // Game, popup and selected-tab publications can straddle two threads.
         // Tolerate a single publication crossing only while input is disarmed.
         static bool Adjacent(ulong a, ulong b) => a != 0 && b != 0 && (a > b ? a - b : b - a) <= 1;
@@ -144,14 +139,14 @@ internal sealed class EquipmentOverlayVisit
         if (p == null) return;
         try
         {
-            p._visit?.CancelIntent();
+            p._visit.CancelIntent();
             var now = Environment.TickCount64;
             if (!p.Valid(screen, out _) || (EquipmentManager.OverlayFocused &&
-                (p._visit?.Interruption != null ? p._visit.ReturnExpired(now) :
+                (p._visit.Interruption != null ? p._visit.ReturnExpired(now) :
                     now - Interlocked.Read(ref p._drawn) > 2000)))
                 p.End("native context or render lost");
         }
-        catch { p?.End("observation unavailable"); }
+        catch { p.End("observation unavailable"); }
     }
 
     internal static void SuspendInput()
@@ -159,7 +154,7 @@ internal sealed class EquipmentOverlayVisit
         if (Volatile.Read(ref _current) is { } p)
         {
             p._armed = false;
-            p._visit?.Suspend();
+            p._visit.Suspend();
             Interlocked.Increment(ref p._generation);
         }
     }
@@ -174,7 +169,7 @@ internal sealed class EquipmentOverlayVisit
     private void CloseWhenNeutral(string reason)
     {
         _closeReason = reason;
-        Interlocked.Exchange(ref _closing, 1);
+        Interlocked.CompareExchange(ref _closing, Environment.TickCount64, 0);
         _armed = false;
         Interlocked.Increment(ref _generation);
     }
@@ -191,9 +186,9 @@ internal sealed class EquipmentOverlayVisit
         {
             _screen?.Close();
             EquipmentOverlay.Reset();
-            UiEngine.Log(LogLevel.Info, $"Equipment overlay closed from {_origin.Tab}, {reason}, capture demand={UiEngine.CaptureWanted()}");
+            UiEngine.Log(LogLevel.Debug, $"Equipment overlay closed from {_origin.Tab}, {reason}, capture demand={UiEngine.CaptureWanted()}");
         }
-        finally { Volatile.Read(ref _inputs).Dispose(); }
+        finally { _inputs.Dispose(); }
     }
 
     internal static void Shutdown()
@@ -217,7 +212,7 @@ internal sealed class EquipmentOverlayVisit
     private void Paint(UiDraw ui)
     {
         if (!ui.HasLayout || !Valid(EquipmentPanel.CurrentScreen(), out var current) ||
-            (!EquipmentManager.Recent && _visit?.Interruption == null))
+            (!EquipmentManager.Recent && _visit.Interruption == null))
         {
             End("invalid observation");
             return;
@@ -228,7 +223,7 @@ internal sealed class EquipmentOverlayVisit
     private void Disarm()
     {
         _armed = false;
-        _visit!.InterruptGestures();
+        _visit.InterruptGestures();
         Interlocked.Increment(ref _generation);
         _target = NavigationPage.None;
         _dispatched = false;
@@ -252,7 +247,7 @@ internal sealed class EquipmentOverlayVisit
         try
         {
             if (Environment.TickCount64 - _requested is >= 0 and < 500 &&
-                OwnsInput(generation, sheet) && _visit!.Queued && _inputs.Neutral &&
+                OwnsInput(generation, sheet) && _visit.Queued && _inputs.Neutral &&
                 EquipmentOverlayHost.TrySwitch(page, _origin))
             {
                 End($"switch requested to {page}");
@@ -268,7 +263,7 @@ internal sealed class EquipmentOverlayVisit
 
     private void PaintEquipment(UiDraw ui, bool current)
     {
-        var visit = _visit!;
+        var visit = _visit;
         var interrupted = visit.Interruption;
         current &= EquipmentManager.Recent;
         var input = UiWidgets.Input;
@@ -285,7 +280,7 @@ internal sealed class EquipmentOverlayVisit
             if (!_suspended)
             {
                 Disarm();
-                UiEngine.Log(LogLevel.Info, "Equipment overlay suspended");
+                UiEngine.Log(LogLevel.Debug, "Equipment overlay suspended");
             }
             _suspended = true;
             _epoch = epoch;
@@ -334,9 +329,9 @@ internal sealed class EquipmentOverlayVisit
         if (sheet != null && sheet.View == visit.View && sheet.Slots.Length > 0 && sheet.Seq != 0)
             visit.LastSheet = sheet;
         else current = false;
-        if (Volatile.Read(ref _closing) != 0)
+        if (Volatile.Read(ref _closing) is not 0 and var asked)
         {
-            if (neutral && _inputs.Neutral) { End(_closeReason); return; }
+            if ((neutral && _inputs.Neutral) || now - asked >= CloseWaitMs) { End(_closeReason); return; }
             _armed = false;
             _target = NavigationPage.None;
             visit.InterruptGestures();
@@ -345,7 +340,7 @@ internal sealed class EquipmentOverlayVisit
         {
             if (interrupted != null && !visit.Resume(interrupted)) return;
             if (_suspended || !_readyLogged)
-                UiEngine.Log(LogLevel.Info, $"Equipment overlay capture acquired and neutral on {_origin.Tab}");
+                UiEngine.Log(LogLevel.Debug, $"Equipment overlay capture acquired and neutral on {_origin.Tab}");
             _readyLogged = true;
             _suspended = false;
             _armed = true;

@@ -124,23 +124,21 @@ internal sealed class EquipmentInputMonitor : IDisposable
             input.TextActive != last.Input.TextActive || s.Capturing != last.Capturing);
         Interrupted = s.Middle || (s.Left && s.Right) || (last.Left && s.Right) || (last.Right && s.Left);
         bool neutral = input.Live && s.Capturing && !input.TextActive && !s.Launcher && !s.Left && !s.Right && !s.Middle &&
-            !s.Back && s.Mods == 0 && input.PadHeld == 0 && input.RightStick == default &&
-            input.LeftTrigger == 0 && input.RightTrigger == 0;
+            !s.Back && s.Mods == 0 && input.PadHeld == 0 && input.LeftTrigger == 0 && input.RightTrigger == 0;
         int activePads = 0;
         for (int i = 0; i < _pads.Length; i++)
         {
             var pad = i < pads.Length ? pads[i] : default;
             var old = _pads[i];
             if (_last != null && pad.Connected != old.Connected) Changed = true;
-            if (pad.Connected && (pad.Buttons != 0 || pad.LeftStick != default || pad.RightStick != default ||
-                pad.LeftTrigger != 0 || pad.RightTrigger != 0))
+            // Buttons and triggers only: a worn stick rests a little off its middle and would never let go.
+            if (pad.Connected && (pad.Buttons != 0 || pad.LeftTrigger != 0 || pad.RightTrigger != 0))
             {
                 neutral = false;
                 activePads++;
             }
             _pads[i] = pad;
         }
-        if (activePads > 1) Interrupted = true;
         bool pointer = last.Left || last.Right || s.Left || s.Right;
         if (pointer && (s.Mods != 0 || s.Back || s.Launcher || activePads > 0 || input.PadHeld != 0))
             Interrupted = true;

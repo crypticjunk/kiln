@@ -172,6 +172,25 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
         BackToMenu();
     }
 
+    [Fact]
+    public void AButtonThatNeverComesUpCannotKeepTheInputFromTheGame()
+    {
+        Functional();
+        OpenFunctional(HudScreen.Character);
+        _pad = true;
+        Ready();
+        EquipmentOverlayVisit.Back("test");
+        Frame(buttons: WidgetsNative.PadA);
+        Assert.True(EquipmentOverlayVisit.Active);
+        var type = typeof(EquipmentOverlayVisit);
+        var visit = type.GetField("_current", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null);
+        type.GetField("_closing", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(visit, Environment.TickCount64 - 2000);
+        Frame(buttons: WidgetsNative.PadA);
+        Collapsed();
+        NoTransaction();
+    }
+
     private void BackToMenu()
     {
         var origin = _menu;

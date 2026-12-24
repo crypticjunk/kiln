@@ -257,6 +257,26 @@ public sealed unsafe class EquipmentFunctionalInputTests : IDisposable
     }
 
     [Fact]
+    public void ADriftingStickOrASecondCopyOfThePadDoesNotLockTheScreen()
+    {
+        // A worn stick rests past its dead zone. A pad helper program shows the same pad twice.
+        PadState Copy(int i, PadButtons held) => new(i, true, held, new(.3f, 0), new(0, -.3f), 0, 0);
+        void Sample(PadButtons held)
+        {
+            _pad = _connected = true;
+            _buttons = held == PadButtons.None ? 0 : WidgetsNative.PadA;
+            _monitor.Sample(new(++_ui.Frame.Number, true, UiWidgets.Input), [Copy(0, held), Copy(1, held)]);
+        }
+        Sample(PadButtons.None);
+        Assert.True(_monitor.Neutral);
+        Sample(PadButtons.A);
+        Assert.False(_monitor.Neutral);
+        Assert.False(_monitor.Interrupted);
+        Sample(PadButtons.None);
+        Assert.True(_monitor.Neutral);
+    }
+
+    [Fact]
     public void CapturedRemapsAndBoundedOverflowBlockNeutralWithoutKeystrokeLogging()
     {
         Frame();
