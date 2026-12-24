@@ -69,7 +69,7 @@ export function leftOutLine(s: ImportSummary): string | undefined {
 }
 
 /** [leftOutLine] without the warning. */
-function skippedLine(s: ImportSummary): string | undefined {
+export function skippedLine(s: ImportSummary): string | undefined {
   if (s.left.length === 1) {
     const file = s.left[0].file.trim();
     const why = s.left[0].why.trim();

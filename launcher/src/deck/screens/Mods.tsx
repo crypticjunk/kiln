@@ -215,12 +215,13 @@ export default function Mods() {
       disabled: running,
     });
   }
-  // Classic has no mod details, except for the text behind a mod's "outside Kiln" mark
-  if (focus && (newLook || focus.outside)) {
+  // (kiln#317) a companion found in the game folder is read-only: nothing to manage (its badge and note stay on the row)
+  const companionToManage = !!focus?.pairedCompanion && !focus.pairedCompanion.found && loaded;
+  // Classic has no mod details, except for the text behind a mod's "outside Kiln" mark (in the companion's menu when it has one)
+  if (focus && (newLook || (focus.outside && !companionToManage))) {
     const key = focus.key;
     actions.push({ button: "y", label: t("newLook.deck.modDetails"), run: () => setDetailKey(key) });
-  } else if (focus?.pairedCompanion && !focus.pairedCompanion.found && loaded) {
-    // (kiln#317) a companion found in the game folder is read-only: nothing to manage (its badge and note stay on the row)
+  } else if (focus && companionToManage) {
     const key = focus.key;
     actions.push({ button: "y", label: t("companions.deckManage"), run: () => setCompanionMenuKey(key) });
   } else if (game && focus && !focus.found && focus.kind === "kiln" && focus.on && cookable.has(focus.id)) {
@@ -406,6 +407,7 @@ export default function Mods() {
         return (
           <Dialog name="companion" title={t("companions.deckManage")} onClose={() => setCompanionMenuKey(null)} backLabel={t("common.close")}>
             <p className="deck-note">{fullLabelOf(comp)}{comp.version ? ` · ${comp.version}` : ""} · {statusText}</p>
+            {companionMenuRow.outside && <OutsideNote note={companionMenuRow.outside} />}
             <div className="deck-list" role="group" aria-label={t("companions.detailHeading")}>
               {!comp.found && <Row id="companion-toggle" title={toggleTitle} sub={statusText} a={t("deck.shared.change")}
                 end={toggleEnd}
@@ -427,6 +429,7 @@ export default function Mods() {
                 <Row id="companion-remove-only" title={t("companions.detailRemoveOnly")} sub={fullLabelOf(comp)} a={t("common.remove")}
                   disabled={running} onClick={() => { setCompanionMenuKey(null); setRemoving({ row: comp, version: null }); }} />
               )}
+              {companionMenuRow.outside && <ShareAuthorRow />}
             </div>
           </Dialog>
         );

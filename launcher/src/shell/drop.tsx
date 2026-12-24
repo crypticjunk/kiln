@@ -14,7 +14,7 @@ import { invalidateGame, qk, useActiveProfile, useGame, useGameStatus, useProfil
 import { Banner, Button, KeyValue, Modal, Skeleton, Toggle, errorText, runTask, toast, undoAction } from "../ui";
 import { useInstallPrompt } from "./firstRun";
 import { outsideText } from "./outsideMods";
-import { detailsAction, leftOutLine, names as nameList, staysIfDetails, summarize, usePickProfile } from "./importResult";
+import { detailsAction, leftOutLine, names as nameList, skippedLine, staysIfDetails, summarize, usePickProfile } from "./importResult";
 import { notifyActivation, notifyAdd } from "./notices";
 import { addTitle, goneBefore, loadPairs, pairLine, removedLine, withoutCompanions } from "./addWords";
 import { t, useT } from "../i18n";
@@ -162,7 +162,7 @@ export function useAddMods(): (paths: string[], target?: GameInstall) => Promise
     const detail = (heading: string) => ({ heading, summary: sum, libraryOnly: r.libraryOnly });
     // a "not needed" note (a loader the package carries) is said once per batch of adds, in the newest toast; a file
     // left out is a warning about this add and stays with it
-    const note = sum.left.length ? undefined : leftOutLine(sum);
+    const note = sum.left.length ? undefined : skippedLine(sum);
     const shared = note ? [note] : undefined;
     if (r.added.length) {
       const pairs = await pairsOf(r.added);
