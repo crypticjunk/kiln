@@ -111,4 +111,81 @@ public sealed class ColliderOverlapTests
             kiln.Run(() => Capabilities.Report("queries.collider_volume", CapabilityState.Available));
         }
     }
+
+    [Fact]
+    public void Native_broad_phase_buffer_truncation_sets_Truncated_and_keeps_Reason_null()
+    {
+        using var kiln = Started();
+        var center = new WorldPosition(0, 10, 0);
+        var crate = kiln.Entities.Create(new WorldPosition(2, 10, 0));
+        KitFakes.State<QueriesFakeState>(kiln).ColliderBufferTruncated = true;
+
+        var raw = kiln.Run(() => Queries.CollidersInBox(center, new WorldPosition(10, 10, 10), max: 16));
+        Assert.True(raw.Ok);
+        Assert.Null(raw.Reason);
+        Assert.Equal([crate], raw.Entities);
+        Assert.Equal(1, raw.Total);
+        Assert.True(raw.Truncated);
+
+        var props = kiln.Run(() => Queries.PropsInBox(center, new WorldPosition(10, 10, 10), max: 16));
+        Assert.True(props.Ok);
+        Assert.Null(props.Reason);
+        Assert.Equal([crate], props.Entities);
+        Assert.True(props.Truncated);
+    }
+
+    [Fact]
+    public void Late_calls_after_mod_unload_return_OwnerRetired_without_throwing()
+    {
+        using var kiln = Started();
+        var center = new WorldPosition(0, 10, 0);
+        var crate = kiln.Entities.Create(new WorldPosition(2, 10, 0));
+        var old = new ModContext(new ModInfo("queries-late", "queries-late", "1.0.0", Path.GetTempPath()), new Logger(0), Path.GetTempPath());
+        var results = new List<EntityQueryResult>();
+
+        kiln.Run(() =>
+        {
+            LateCalls.LateCall(old, () => results.Add(Queries.CollidersInBox(center, new WorldPosition(5, 5, 5))), () => 0, LateCallShapes.OnTick);
+            LateCalls.LateCall(old, () => results.Add(Queries.CollidersInSphere(center, 5)), () => 0, LateCallShapes.OnTick);
+            LateCalls.LateCall(old, () => results.Add(Queries.PropsInBox(center, new WorldPosition(5, 5, 5))), () => 0, LateCallShapes.OnTick);
+            LateCalls.LateCall(old, () => results.Add(Queries.PropsInSphere(center, 5)), () => 0, LateCallShapes.OnTick);
+        });
+
+        Assert.Equal(4, results.Count);
+        Assert.All(results, r =>
+        {
+            Assert.False(r.Ok);
+            Assert.Equal("OwnerRetired", r.Reason);
+            Assert.Empty(r.Entities);
+            Assert.Equal(0, r.Total);
+            Assert.False(r.Truncated);
+        });
+        Assert.NotEqual(EntityId.None, crate);
+    }
+
+    [Fact]
+    public void Result_snapshot_survives_entities_dying_during_iteration()
+    {
+        using var kiln = Started();
+        var center = new WorldPosition(0, 10, 0);
+        var a = kiln.Entities.Create(new WorldPosition(1, 10, 0));
+        var b = kiln.Entities.Create(new WorldPosition(2, 10, 0));
+        var c = kiln.Entities.Create(new WorldPosition(3, 10, 0));
+
+        var res = kiln.Run(() => Queries.PropsInSphere(center, 10));
+        Assert.True(res.Ok);
+        Assert.Equal([a, b, c], res.Entities);
+
+        var visited = new List<EntityId>();
+        kiln.Run(() =>
+        {
+            foreach (var e in res.Entities)
+            {
+                visited.Add(e);
+                if (e == a) kiln.Entities.Destroy(b);
+            }
+        });
+        Assert.Equal([a, b, c], visited);
+        Assert.False(kiln.Run(() => World.Exists(b)));
+    }
 }

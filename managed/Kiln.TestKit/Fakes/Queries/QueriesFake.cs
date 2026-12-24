@@ -154,6 +154,7 @@ internal sealed class QueriesFakeState
     public ulong FirstStep;  // the world's first step: nothing has finished before it
     public ulong PlacementStep;
     public int PlacementScans;
+    public bool ColliderBufferTruncated;
 
     // paths
     public Func<FakePathRequest, FakePathAnswer>? Paths;
@@ -444,7 +445,10 @@ internal sealed unsafe class QueriesFake : IKitFake
                 out_->Reason = Str("WorldNotReady");
                 return FakeTables.Ok;
             }
-            return EntitiesCore(req, ids, capacity, out_);
+            var rc = EntitiesCore(req, ids, capacity, out_);
+            if (rc == FakeTables.Ok && out_->Ok != 0 && KitFakes.State<QueriesFakeState>(harness).ColliderBufferTruncated)
+                out_->Reason = Str("ColliderBufferTruncated");
+            return rc;
         }
         catch
         {

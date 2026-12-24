@@ -569,7 +569,7 @@ static void service_start(uint32_t minimum) {
     collider_result = {false, false, "ColliderQueryUnavailable"};
     g_ray_on = false;
     g_stopped_session = 0;
-    g_grid = g_grid_session = 0;
+    g_grid = g_grid_session = g_collider_trunc_session = 0;
     g_budget = Budget{};
     g_world = nullptr;
     g_caps = nullptr;
@@ -2472,7 +2472,29 @@ static void test_colliders_by() {
     req.exclude = 0;
     reset(out);
     CHECK(kTable.colliders_by(1, &req, ids, 1, &out) == KILN_OK && out.ok == 1);
-    CHECK(out.total == 2 && out.written == 1 && ids[0] == 20);
+    CHECK(out.total == 2 && out.written == 1 && ids[0] == 20 && out.reason.len == 0);
+
+    // Broad-phase scratch overflow (!complete) reports ColliderBufferTruncated while ok == 1
+    collider_collect_result = {true, false, false, nullptr, {10, 20}};
+    reset(out);
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
+    CHECK(out.total == 2 && out.written == 2);
+    CHECK(std::string(out.reason.ptr, out.reason.len) == "ColliderBufferTruncated");
+    collider_collect_result = {true, false, true, nullptr, {10, 20, 30}};
+
+    // Frame budget charges overlapping entities examined (min 1) and refuses with FrameBudget when over budget
+    static uint32_t last_reads_charged = 0;
+    fake_gate.frame_charge = [](KilnOwner, uint32_t, uint32_t reads) -> KilnResult {
+        last_reads_charged = reads;
+        return KILN_OK;
+    };
+    reset(out);
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1 && last_reads_charged == 3);
+    fake_gate.frame_charge = [](KilnOwner, uint32_t, uint32_t) -> KilnResult { return KILN_ERR_UNAVAILABLE; };
+    reset(out);
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 0);
+    CHECK(std::string(out.reason.ptr, out.reason.len) == "FrameBudget");
+    fake_gate.frame_charge = [](KilnOwner, uint32_t, uint32_t) -> KilnResult { return KILN_OK; };
 
     // Inside-program guard refuses with KILN_ERR_WRONG_THREAD + InsideProgram
     service_world.in_program = [] { return world_in_program; };

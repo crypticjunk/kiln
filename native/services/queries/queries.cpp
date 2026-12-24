@@ -93,6 +93,7 @@ bool g_in_ray = false;              // tick thread
 double g_qpc_ns = 0;                // nanoseconds per performance-counter tick
 
 uint32_t g_grid_session = 0;  // tick thread: the session g_grid was resolved for
+uint32_t g_collider_trunc_session = 0;  // tick thread: last server session warned for broad-phase scratch truncation
 uintptr_t g_grid = 0;
 
 void report_ray_off(uint32_t reason, KilnStr why) {
@@ -179,6 +180,7 @@ void KILN_CALL on_world(const KilnWorldEvent* e, void*) {
     g_budget.world_started(e->session, t.step);
     g_grid = 0;
     g_grid_session = 0;
+    g_collider_trunc_session = 0;
 }
 
 uintptr_t grid_of(const Clock& c) {
@@ -665,6 +667,13 @@ KilnResult KILN_CALL t_colliders_by(KilnOwner owner, const KilnQueryEntityReques
     out->ok = 1;
     out->total = static_cast<uint32_t>(matches.size());
     out->written = out->total < capacity ? out->total : capacity;
+    if (!hit.complete) {
+        out->reason = KQ_STR("ColliderBufferTruncated");
+        if (g_collider_trunc_session != c.session) {
+            g_collider_trunc_session = c.session;
+            logf(KILN_LOG_WARN, "queries: broad-phase collider query exceeded scratch capacity; returning partial results (Truncated = true)");
+        }
+    }
     for (uint32_t i = 0; i < out->written; ++i) ids[i] = matches[i].id;
     return KILN_OK;
 }
