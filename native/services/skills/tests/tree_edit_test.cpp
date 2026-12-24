@@ -1338,6 +1338,19 @@ int main() {
               "with a name: both are Kiln's");
     }
 
+    std::puts("== base_tree_snapshot (kiln#389)");
+    {
+        const json snap = base_tree_snapshot(v.data(), v.size());
+        check(!snap.contains("error"), "base_tree_snapshot parses without error");
+        check(snap["nodes"].is_array() && snap["nodes"].size() == 7, "snapshot lists all 7 nodes");
+        check(snap["links"].is_array() && snap["links"].size() == 5, "snapshot lists all 5 links");
+        check(snap["roots"].is_array() && snap["roots"].size() == 2, "snapshot lists both root start points");
+        check(snap["nodes"][0]["id"] == hex32(R) && snap["nodes"][0]["isRoot"] == true && snap["nodes"][0]["type"] == "Root",
+              "first node is Root R");
+        check(snap["nodes"][1]["id"] == hex32(A) && snap["nodes"][1]["maxLevel"] == 3 && snap["nodes"][1]["levelIndex"] == 0,
+              "node A carries level metadata");
+    }
+
     std::puts("== nothing to do");
     {
         Built b = build(v.data(), v.size(), none, false, true, false, nullptr, nullptr);

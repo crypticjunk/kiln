@@ -918,42 +918,70 @@ void report_late() {
                                      "kiln.skills, while a world loaded its skill tree (the stop comes at world load): " + f.why);
 }
 
+std::mutex g_prepare_mu;
+void(KILN_CALL* g_prepare_cb)(void*) = nullptr;
+void* g_prepare_user = nullptr;
+std::atomic<bool> g_prepared{false};
+
+// Runs the host's pre-tree-build prepare callback once after g_vanilla is readable (outside g_mu so mods can call
+// base_tree, define/edit, and set labels safely). Idempotent across before_load and t_resource(0/3).
+void run_prepare_once() {
+    if (g_prepared.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(g_prepare_mu);
+    if (g_prepared.load(std::memory_order_relaxed)) return;
+    auto cb = g_prepare_cb;
+    void* user = g_prepare_user;
+    if (!cb) return;
+    g_prepared.store(true, std::memory_order_release);
+    try {
+        cb(user);
+    } catch (...) {
+        SW("pre-world game-tree prepare callback threw an exception");
+    }
+}
+
 // Runs before the game's loader when the tree's data is 0. Never throws.
 void before_load(void* T) {
     try {
         uint8_t guid[16];
         if (!g_read(static_cast<uint8_t*>(T) + L.guid, guid, 16)) return;
-        std::lock_guard lock(g_mu);
-        if (!g_have_key) {
-            std::memcpy(g_key_guid, guid, 16);
-            g_have_key = true;
-        } else if (std::memcmp(g_key_guid, guid, 16) != 0) {
-            SW("a skill tree reads resource %s, not %s: left alone", guid_str(guid).c_str(), guid_str(g_key_guid).c_str());
-            return;
-        }
-        if (!g_vanilla.empty() && g_builds == 0 && std::memcmp(g_vanilla_guid, guid, 16) != 0) g_vanilla.clear();  // read early by another GUID
-        if (g_vanilla.empty()) {
-            KilnAssetKey key{};
-            std::memcpy(key.guid, guid, 16);
-            key.type = 0xe4b6994fu;
-            size_t n = 0;
-            KilnResult r = A ? A->resource_read(&key, nullptr, 0, &n) : KILN_ERR_UNAVAILABLE;
-            if ((r == KILN_OK || r == KILN_ERR_BUFFER_TOO_SMALL) && n > 16 && n < (64u << 20)) {
-                g_vanilla.resize(n);
-                r = A->resource_read(&key, g_vanilla.data(), n, &n);
-                std::memcpy(g_vanilla_guid, guid, 16);
-            }
-            if (r != KILN_OK) {
-                g_vanilla.clear();
-                SW("the game's SkillTreeResource %s did not read (%d): the tree stays the game's", guid_str(guid).c_str(), r);
-                late_whole("the game's skill tree resource did not read (" + std::to_string(r) + "): no Kiln node is in the tree");
+        {
+            std::lock_guard lock(g_mu);
+            if (!g_have_key) {
+                std::memcpy(g_key_guid, guid, 16);
+                g_have_key = true;
+            } else if (std::memcmp(g_key_guid, guid, 16) != 0) {
+                SW("a skill tree reads resource %s, not %s: left alone", guid_str(guid).c_str(), guid_str(g_key_guid).c_str());
                 return;
             }
-            const json s = summary(g_vanilla.data(), g_vanilla.size());
-            SI("the game's skill tree %s: %s nodes, %s links, levelIndex up to %s (%zu bytes)", guid_str(guid).c_str(),
-               s.value("nodes", json(0)).dump().c_str(), s.value("links", json(0)).dump().c_str(),
-               s.value("levelMax", json(0)).dump().c_str(), g_vanilla.size());
+            if (!g_vanilla.empty() && g_builds == 0 && std::memcmp(g_vanilla_guid, guid, 16) != 0) g_vanilla.clear();  // read early by another GUID
+            if (g_vanilla.empty()) {
+                KilnAssetKey key{};
+                std::memcpy(key.guid, guid, 16);
+                key.type = 0xe4b6994fu;
+                size_t n = 0;
+                KilnResult r = A ? A->resource_read(&key, nullptr, 0, &n) : KILN_ERR_UNAVAILABLE;
+                if ((r == KILN_OK || r == KILN_ERR_BUFFER_TOO_SMALL) && n > 16 && n < (64u << 20)) {
+                    g_vanilla.resize(n);
+                    r = A->resource_read(&key, g_vanilla.data(), n, &n);
+                    std::memcpy(g_vanilla_guid, guid, 16);
+                }
+                if (r != KILN_OK) {
+                    g_vanilla.clear();
+                    SW("the game's SkillTreeResource %s did not read (%d): the tree stays the game's", guid_str(guid).c_str(), r);
+                    late_whole("the game's skill tree resource did not read (" + std::to_string(r) + "): no Kiln node is in the tree");
+                    return;
+                }
+                const json s = summary(g_vanilla.data(), g_vanilla.size());
+                SI("the game's skill tree %s: %s nodes, %s links, levelIndex up to %s (%zu bytes)", guid_str(guid).c_str(),
+                   s.value("nodes", json(0)).dump().c_str(), s.value("links", json(0)).dump().c_str(),
+                   s.value("levelMax", json(0)).dump().c_str(), g_vanilla.size());
+            }
         }
+        // kiln#389: let mods inspect the base tree (as ShroudForge/other loaders left it) and submit code positions/labels
+        // before the first world's tree is built (g_mu released so callbacks can call base_tree and define/edit).
+        run_prepare_once();
+        std::lock_guard lock(g_mu);
         // the live trees of worlds that are gone (a missed stop) do not hold the build back
         g_live.erase(std::remove_if(g_live.begin(), g_live.end(), [](const LiveTree& t) {
                          return t.kind != 99 && g_api->world(t.kind) == 0;
@@ -1851,8 +1879,13 @@ KilnResult KILN_CALL t_resource(uint32_t which, void* buffer, size_t cap, size_t
     std::set<uint32_t> shadow_ids;  // its shadow nodes (Kiln's state, no mask bit)
     json rep;
     {
-        std::lock_guard lock(g_mu);
-        if (g_vanilla.empty() && (which != 3 || !read_vanilla_locked())) return KILN_ERR_NOT_FOUND;
+        std::unique_lock lock(g_mu);
+        if (g_vanilla.empty() && !read_vanilla_locked()) return KILN_ERR_NOT_FOUND;
+        if ((which == 0 || which == 3) && !g_prepared.load(std::memory_order_acquire)) {
+            lock.unlock();
+            run_prepare_once();
+            lock.lock();
+        }
         // 3 (kiln#236): the tree this process's next world loads: a new build when the definitions changed and no world holds the
         // tree, else what is served now (the game's own when nothing is)
         const bool next_builds = which == 3 && g_load_on.load() && (g_builds == 0 || (g_dirty && g_live.empty()));  // no loader detour: the game's
@@ -2156,6 +2189,25 @@ KilnResult KILN_CALL t_bridge_state(int32_t set_remote, int32_t* out_active) {
     return shadow::t_bridge_state(set_remote, out_active);
 }
 
+KilnResult KILN_CALL t_base_tree(char* buf, size_t cap, size_t* out_len) {
+    std::vector<uint8_t> copy;
+    {
+        std::lock_guard lock(g_mu);
+        if (g_vanilla.empty() && !read_vanilla_locked()) return KILN_ERR_NOT_FOUND;
+        copy = g_vanilla;
+    }
+    const json snap = base_tree_snapshot(copy.data(), copy.size());
+    if (snap.contains("error")) return KILN_ERR_INTERNAL;
+    return fill_r(buf, cap, out_len, snap.dump());
+}
+
+KilnResult KILN_CALL t_set_prepare_callback(KilnOwner, void(KILN_CALL* cb)(void*), void* user) {
+    std::lock_guard lock(g_prepare_mu);
+    g_prepare_cb = cb;
+    g_prepare_user = user;
+    return KILN_OK;
+}
+
 // A node of the game's tree: its price (SkillNodeById + F::cost, the u16 the unlock handler compares; S 0xbbcd9), its
 // max level and its levelIndex (the byte PointsSpent reads, S 0x922367).
 bool native_cost(uint32_t id, void* tree, shadow::NativeNode* out) {
@@ -2171,7 +2223,7 @@ const KilnSkillsApi kTable = {
     &t_simulate, &t_strips, &t_resource, &t_shadow_on, &t_shadow_nodes, &t_shadow_get, &t_shadow_set, &t_shadow_changes,
     &t_spent, &t_is_unlocked, &t_game_request, &t_shadow_scope, &t_shadow_level, &t_shadow_reset, &t_shadow_linked,
     &t_cost_set, &t_cost_paid, &t_cost_paid_set, &t_cost_discount, &t_cost_client, &t_cost_seq, &t_cost_wait, &t_cost_forget,
-    &t_cost_unlock, &t_disconnected_native, &t_bridge_state,
+    &t_cost_unlock, &t_disconnected_native, &t_bridge_state, &t_base_tree, &t_set_prepare_callback,
 };
 
 // ------------------------------------------------------------------------------------------------ ticks ---------

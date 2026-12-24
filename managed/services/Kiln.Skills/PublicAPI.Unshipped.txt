@@ -29,3 +29,76 @@ Kiln.GameTreeLabelEdit.Text.set -> void
 static Kiln.GameTreeLabelEdit.ForGameLabel(System.Guid labelGuid) -> Kiln.GameTreeLabelEdit!
 static Kiln.GameTreeLabelEdit.ForGameLabel(uint tagId) -> Kiln.GameTreeLabelEdit!
 static Kiln.GameTreeLabelEdit.NewLabel(string! name, string! text, (float X, float Y) position) -> Kiln.GameTreeLabelEdit!
+Kiln.GameTreeLayout
+Kiln.GameTreeLayout.AppliedEdits.get -> System.Collections.Generic.IReadOnlyList<Kiln.GameNodeEditInfo!>!
+Kiln.GameTreeLayout.AppliedLabels.get -> System.Collections.Generic.IReadOnlyList<Kiln.GameTreeLabelEdit!>!
+Kiln.GameTreeLayout.Base.get -> Kiln.GameTreeSnapshot!
+Kiln.GameTreeLayout.Edit(params Kiln.GameNodeEdit![]! edits) -> System.Collections.Generic.IReadOnlyList<Kiln.GameNodeEditInfo!>!
+Kiln.GameTreeLayout.Move(uint nodeId, float dx, float dy) -> Kiln.GameNodeEditInfo!
+Kiln.GameTreeLayout.SetLabels(params Kiln.GameTreeLabelEdit![]! labels) -> int
+Kiln.GameTreeLayout.SetPosition(uint nodeId, float x, float y) -> Kiln.GameNodeEditInfo!
+Kiln.GameTreeLinkSnapshot
+Kiln.GameTreeLinkSnapshot.Bidirectional.get -> bool
+Kiln.GameTreeLinkSnapshot.Bidirectional.init -> void
+Kiln.GameTreeLinkSnapshot.Deconstruct(out uint Id, out uint From, out uint To, out bool Bidirectional) -> void
+Kiln.GameTreeLinkSnapshot.Equals(Kiln.GameTreeLinkSnapshot other) -> bool
+Kiln.GameTreeLinkSnapshot.From.get -> uint
+Kiln.GameTreeLinkSnapshot.From.init -> void
+Kiln.GameTreeLinkSnapshot.GameTreeLinkSnapshot() -> void
+Kiln.GameTreeLinkSnapshot.GameTreeLinkSnapshot(uint Id, uint From, uint To, bool Bidirectional) -> void
+Kiln.GameTreeLinkSnapshot.Id.get -> uint
+Kiln.GameTreeLinkSnapshot.Id.init -> void
+Kiln.GameTreeLinkSnapshot.To.get -> uint
+Kiln.GameTreeLinkSnapshot.To.init -> void
+Kiln.GameTreeNodeSnapshot
+Kiln.GameTreeNodeSnapshot.<Clone>$() -> Kiln.GameTreeNodeSnapshot!
+Kiln.GameTreeNodeSnapshot.Class.get -> string!
+Kiln.GameTreeNodeSnapshot.Class.init -> void
+Kiln.GameTreeNodeSnapshot.Cost.get -> int
+Kiln.GameTreeNodeSnapshot.Cost.init -> void
+Kiln.GameTreeNodeSnapshot.Deconstruct(out int Index, out uint Id, out string! Type, out string! Class, out int Cost, out int MaxLevel, out int LevelIndex, out (float X, float Y) Position, out uint NameTag, out uint DescriptionTag, out bool IsRoot, out System.Collections.Generic.IReadOnlyList<uint>! Incoming, out System.Collections.Generic.IReadOnlyList<uint>! Outgoing) -> void
+Kiln.GameTreeNodeSnapshot.DescriptionTag.get -> uint
+Kiln.GameTreeNodeSnapshot.DescriptionTag.init -> void
+Kiln.GameTreeNodeSnapshot.DisplayName.get -> string!
+Kiln.GameTreeNodeSnapshot.DisplayNameSource.get -> Kiln.DisplayNameSource
+Kiln.GameTreeNodeSnapshot.Equals(Kiln.GameTreeNodeSnapshot? other) -> bool
+Kiln.GameTreeNodeSnapshot.GameTreeNodeSnapshot(int Index, uint Id, string! Type, string! Class, int Cost, int MaxLevel, int LevelIndex, (float X, float Y) Position, uint NameTag, uint DescriptionTag, bool IsRoot, System.Collections.Generic.IReadOnlyList<uint>! Incoming, System.Collections.Generic.IReadOnlyList<uint>! Outgoing) -> void
+Kiln.GameTreeNodeSnapshot.Id.get -> uint
+Kiln.GameTreeNodeSnapshot.Id.init -> void
+Kiln.GameTreeNodeSnapshot.Incoming.get -> System.Collections.Generic.IReadOnlyList<uint>!
+Kiln.GameTreeNodeSnapshot.Incoming.init -> void
+Kiln.GameTreeNodeSnapshot.Index.get -> int
+Kiln.GameTreeNodeSnapshot.Index.init -> void
+Kiln.GameTreeNodeSnapshot.IsRoot.get -> bool
+Kiln.GameTreeNodeSnapshot.IsRoot.init -> void
+Kiln.GameTreeNodeSnapshot.LevelIndex.get -> int
+Kiln.GameTreeNodeSnapshot.LevelIndex.init -> void
+Kiln.GameTreeNodeSnapshot.MaxLevel.get -> int
+Kiln.GameTreeNodeSnapshot.MaxLevel.init -> void
+Kiln.GameTreeNodeSnapshot.NameTag.get -> uint
+Kiln.GameTreeNodeSnapshot.NameTag.init -> void
+Kiln.GameTreeNodeSnapshot.Outgoing.get -> System.Collections.Generic.IReadOnlyList<uint>!
+Kiln.GameTreeNodeSnapshot.Outgoing.init -> void
+Kiln.GameTreeNodeSnapshot.Position.get -> (float X, float Y)
+Kiln.GameTreeNodeSnapshot.Position.init -> void
+Kiln.GameTreeNodeSnapshot.Type.get -> string!
+Kiln.GameTreeNodeSnapshot.Type.init -> void
+Kiln.GameTreeSnapshot
+Kiln.GameTreeSnapshot.FindNode(uint id) -> Kiln.GameTreeNodeSnapshot?
+Kiln.GameTreeSnapshot.Labels.get -> System.Collections.Generic.IReadOnlyList<Kiln.SkillTreeCanvasLabel>!
+Kiln.GameTreeSnapshot.Links.get -> System.Collections.Generic.IReadOnlyList<Kiln.GameTreeLinkSnapshot>!
+Kiln.GameTreeSnapshot.Nodes.get -> System.Collections.Generic.IReadOnlyList<Kiln.GameTreeNodeSnapshot!>!
+Kiln.GameTreeSnapshot.Roots.get -> System.Collections.Generic.IReadOnlyList<uint>!
+~override Kiln.GameTreeLinkSnapshot.Equals(object obj) -> bool
+override Kiln.GameTreeLinkSnapshot.GetHashCode() -> int
+~override Kiln.GameTreeLinkSnapshot.ToString() -> string
+override Kiln.GameTreeNodeSnapshot.Equals(object? obj) -> bool
+override Kiln.GameTreeNodeSnapshot.GetHashCode() -> int
+override Kiln.GameTreeNodeSnapshot.ToString() -> string!
+static Kiln.GameTree.For(Kiln.GameTreeContext! context) -> Kiln.GameTreeLayout!
+static Kiln.GameTree.ReadBase() -> Kiln.GameTreeSnapshot!
+static Kiln.GameTree.SetLabels(params Kiln.GameTreeLabelEdit![]! labels) -> int
+static Kiln.GameTreeLinkSnapshot.operator !=(Kiln.GameTreeLinkSnapshot left, Kiln.GameTreeLinkSnapshot right) -> bool
+static Kiln.GameTreeLinkSnapshot.operator ==(Kiln.GameTreeLinkSnapshot left, Kiln.GameTreeLinkSnapshot right) -> bool
+static Kiln.GameTreeNodeSnapshot.operator !=(Kiln.GameTreeNodeSnapshot? left, Kiln.GameTreeNodeSnapshot? right) -> bool
+static Kiln.GameTreeNodeSnapshot.operator ==(Kiln.GameTreeNodeSnapshot? left, Kiln.GameTreeNodeSnapshot? right) -> bool

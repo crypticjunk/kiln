@@ -85,6 +85,14 @@ internal static unsafe class SkillsNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct Table10
+    {
+        public TableEx Ex;
+        public delegate* unmanaged[Cdecl]<byte*, nuint, nuint*, int> BaseTree;
+        public delegate* unmanaged[Cdecl]<ulong, IntPtr, IntPtr, int> SetPrepareCallback;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct ShadowEntry
     {
         public uint Node;

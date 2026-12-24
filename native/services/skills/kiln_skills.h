@@ -302,6 +302,16 @@ typedef struct KilnSkillsApi {
      * on, 2 = clear remote override (hosting / disconnected: use local TreeConnected state).
      * out_active (optional): 1 when this process's TreeConnected hook is active, 0 otherwise. */
     KilnResult(KILN_CALL* bridge_state)(int32_t set_remote, int32_t* out_active);
+    /* Typed snapshot of the game's base SkillTreeResource (as ShroudForge / EML / other loaders left it, before Kiln's
+     * own additions and edits), as JSON {"nodes":[...],"links":[...],"roots":[...]}. Reads from kiln.assets if no world
+     * has loaded its tree yet (works in client menu OnLoad and before the first world on both sides). Any thread.
+     * Appended (1.0, kiln#389): check header.size before use. */
+    KilnResult(KILN_CALL* base_tree)(char* buffer, size_t cap, size_t* out_len);
+    /* Registers the host callback invoked once right after the base SkillTreeResource is read from kiln.assets and before
+     * Kiln builds the first world's tree (or serves resource(3) for a client's join handshake), with internal locks
+     * released so mods can inspect base_tree and set positions/labels in every start mode. Pass cb = NULL to clear.
+     * Appended (1.0, kiln#389): check header.size before use. */
+    KilnResult(KILN_CALL* set_prepare_callback)(KilnOwner owner, void(KILN_CALL* cb)(void* user), void* user);
 } KilnSkillsApi;
 
 #ifdef __cplusplus

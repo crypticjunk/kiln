@@ -240,6 +240,9 @@ json verify(const uint8_t* v, size_t vlen, const uint8_t* n, size_t nlen, const 
 // Summary of a resource: {"nodes", "links", "levelMax", "ids": [...]} (for logs and tests).
 json summary(const uint8_t* p, size_t len);
 
+// kiln#389: typed snapshot of a SkillTreeResource: {"nodes":[...],"links":[...],"roots":[...]}.
+json base_tree_snapshot(const uint8_t* p, size_t len);
+
 // kiln#236: the nodes of a resource as the game's join check walks them (save_repair.h): every node but the `shadow` ones (Kiln
 // answers for those), with its links' other ends (outgoing, then incoming, as the game's walk). Empty when `p` does not parse.
 std::vector<RepairNode> native_graph(const uint8_t* p, size_t len, const std::set<uint32_t>* shadow = nullptr);
