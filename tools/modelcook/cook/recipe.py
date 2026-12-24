@@ -548,19 +548,6 @@ def sources_of(doc, path=None):
     return sorted(out)
 
 
-def _blocks_made(doc, path):
-    """The blocks files the steps make from their glTF (mod_files in run), named as sources_of names them. A worn step is made a model step only
-    when it runs (cook/worn.py), and says there whether it makes one: here its file counts as made either way."""
-    base, mod_dir = Path(path).resolve().parent, _mod_dir(path)
-    stems = set()
-    for _, st in own_steps(doc):
-        if st.get("op") == "worn":
-            stems.add(W.stem_of(_name(st["model"], mod_dir)))
-        elif st.get("materials") == "gltf" and st.get("gltf"):
-            stems.add(st.get("stem") or st.get("name") or Path(_name(st["gltf"], base)).stem)
-    return {_rel(mod_dir / "blocks" / f"{stem}.materials.json", base) for stem in stems}
-
-
 def _legacy_server_report(r):
     """Whether a cook report is the evidence that a cook marked the manifest: the report of a server's cook of 0.2.0-dev.26 (a server's report
     without the "marked" list this version writes), or a later report that found those marks and could not take them out (no update_manifest)."""
