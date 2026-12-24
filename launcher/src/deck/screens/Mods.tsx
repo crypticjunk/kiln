@@ -215,7 +215,8 @@ export default function Mods() {
       disabled: running,
     });
   }
-  if (newLook && focus) {
+  // Classic has no mod details, except for the text behind a mod's "outside Kiln" mark
+  if (focus && (newLook || focus.outside)) {
     const key = focus.key;
     actions.push({ button: "y", label: t("newLook.deck.modDetails"), run: () => setDetailKey(key) });
   } else if (focus?.pairedCompanion && !focus.pairedCompanion.found && loaded) {
@@ -514,6 +515,14 @@ export default function Mods() {
         </Dialog>
         );
       })()}
+      {!newLook && detailRow?.outside && (
+        <Dialog name="mod-outside" title={labelOf(detailRow)} onClose={() => setDetailKey(null)} backLabel={t("common.close")}>
+          <OutsideNote note={detailRow.outside} />
+          <div className="deck-list" role="group" aria-label={labelOf(detailRow)}>
+            <ShareAuthorRow />
+          </div>
+        </Dialog>
+      )}
       {newLook && detailRow && (
         <ModDetailsDialog
           row={detailRow}
@@ -555,6 +564,23 @@ function DeckModIcon({ row }: { row: ModRow }) {
       <ModIcon kind={row.kind ?? row.found?.kind ?? null} entry={iconRef(row.kind, row.lib, row.entry)} folderIcon={row.folderIcon} />
       {!row.found && <span className="k-mod-switch-mark" aria-hidden="true" />}
     </span>
+  );
+}
+
+/** What a mod that changes the game outside Kiln says (shell/outsideMods). */
+function OutsideNote({ note }: { note: NonNullable<ModRow["outside"]> }) {
+  return <p className="deck-note" data-testid="mod-details-outside"><Word tone="warn">{note.text}</Word> {note.title}</p>;
+}
+
+function ShareAuthorRow() {
+  const t = useT();
+  return (
+    <Row
+      id="detail-share-author"
+      title={t("shell.outside.ask")}
+      a={t("common.open")}
+      data-menu-link={SHARE_AUTHOR_URL} onClick={() => void api.appOpenUrl(SHARE_AUTHOR_URL).catch((e) => toast.error(e))}
+    />
   );
 }
 
@@ -628,9 +654,7 @@ function ModDetailsDialog({
       {updWords && updWords.detail && (
         <p className="deck-note">{updWords.detail}</p>
       )}
-      {row.outside && (
-        <p className="deck-note" data-testid="mod-details-outside"><Word tone="warn">{row.outside.text}</Word> {row.outside.title}</p>
-      )}
+      {row.outside && <OutsideNote note={row.outside} />}
 
       <div className="deck-list" role="group" aria-label={t("newLook.deck.detailsTitle")}>
         {row.found ? (
@@ -665,14 +689,7 @@ function ModDetailsDialog({
             onClick={() => onCook(row)}
           />
         )}
-        {row.outside && (
-          <Row
-            id="detail-share-author"
-            title={t("shell.outside.ask")}
-            a={t("common.open")}
-            data-menu-link={SHARE_AUTHOR_URL} onClick={() => void api.appOpenUrl(SHARE_AUTHOR_URL).catch((e) => toast.error(e))}
-          />
-        )}
+        {row.outside && <ShareAuthorRow />}
         {updPage && updateStatus && (
           <Row
             id="detail-update-page"

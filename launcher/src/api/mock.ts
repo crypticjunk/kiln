@@ -2399,6 +2399,8 @@ function doctorScanOf(gameId: string): DoctorScan {
       args: { reason: "overVanilla", version: "0.2.0-dev.33.10", worldCount: String(worlds.length), worlds: names.join(", ") } });
   }
   if (DOCTOR_MISSING && gameId === steamGame.id) findings.push(doctorMissingContent());
+  if (OUTSIDE_SEED && gameId === steamGame.id) findings.push({ id: "outside-mods", check: "outside-mods", level: "warning",
+    title: "Wayfarer changes the game outside Kiln", text: "Wayfarer changes the game directly.", args: { mods: "Wayfarer", count: "1" } });
   return { gameId, at: new Date().toISOString(), gameRunning: !!live(gameId), steamUpdating: gameId === steamGame.id && doctorVerifying, findings,
     history: gameId === steamGame.id ? doctorHistory.map((r) => r.state === "waiting" && !doctorVerifying && !live(gameId) ? { ...r, state: "done" } : { ...r }) : [],
     skipped: live(gameId) ? ["Close the game to check its data files."]
