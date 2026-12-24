@@ -44,9 +44,9 @@
     }
   },
   "declared": {
-    "symbols": 1287,
-    "constants": 1324,
-    "features": 315
+    "symbols": 1288,
+    "constants": 1329,
+    "features": 316
   },
   "features": {
     "abilities.attributes": true,
@@ -138,6 +138,7 @@
     "gamedata.perk_map_free": true,
     "gamedata.perk_map_layout": true,
     "gamedata.template_clones": true,
+    "gamedata.template_flags": true,
     "gamedata.template_span_layout": true,
     "gameplay.altar_actions": true,
     "gameplay.blueprint_material": true,
@@ -1518,8 +1519,13 @@
     "gamedata/span.inline_cap": "0x53020",
     "gamedata/tarr.cap": "0x10",
     "gamedata/tarr.count": "0x8",
+    "gamedata/tinfo.always_relevant": "0xa4",
+    "gamedata/tinfo.far_culling": "0xa5",
+    "gamedata/tinfo.omit_transform": "0xa7",
     "gamedata/tmpl.array": "0x280",
     "gamedata/tmplres.comp_count": "0x14",
+    "gamedata/tmplres.far_culling": "0xa",
+    "gamedata/tmplres.omit_transform": "0xb",
     "gamedata/ts.span_alloc": "0x215388",
     "gamedata/ts.span_arena": "0x215368",
     "gamedata/ts.span_grow": "0x215380",
@@ -3584,6 +3590,7 @@
         "@gamedata/RegisterTemplateInfo.comp_count1": "static",
         "@gamedata/RegisterTemplateInfo.comp_count2": "static",
         "@gamedata/RegisterTemplateInfo.fields": "static",
+        "@gamedata/RegisterTemplateInfo.flags": "static",
         "@gamedata/RegisterTemplateInfo.span1": "static",
         "@gamedata/RegisterTemplateInfo.span2": "static",
         "@gamedata/SpanArenaAlloc.fast": "static",
@@ -3617,8 +3624,13 @@
         "gamedata/span.inline_cap": "static",
         "gamedata/tarr.cap": "static",
         "gamedata/tarr.count": "static",
+        "gamedata/tinfo.always_relevant": "static",
+        "gamedata/tinfo.far_culling": "static",
+        "gamedata/tinfo.omit_transform": "static",
         "gamedata/tmpl.array": "static",
         "gamedata/tmplres.comp_count": "static",
+        "gamedata/tmplres.far_culling": "static",
+        "gamedata/tmplres.omit_transform": "static",
         "gamedata/ts.span_alloc": "static",
         "gamedata/ts.span_arena": "static",
         "gamedata/ts.span_grow": "static"
@@ -3629,6 +3641,7 @@
         "gamedata.perk_map_free": "static",
         "gamedata.perk_map_layout": "static",
         "gamedata.template_clones": "static",
+        "gamedata.template_flags": "static",
         "gamedata.template_span_layout": "static"
       }
     },

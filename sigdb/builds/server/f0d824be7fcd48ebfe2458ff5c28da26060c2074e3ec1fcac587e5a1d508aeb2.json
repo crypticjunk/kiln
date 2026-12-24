@@ -44,9 +44,9 @@
     }
   },
   "declared": {
-    "symbols": 1128,
-    "constants": 1158,
-    "features": 275
+    "symbols": 1129,
+    "constants": 1163,
+    "features": 276
   },
   "features": {
     "abilities.attributes": true,
@@ -126,6 +126,7 @@
     "gamedata.balance_resident": true,
     "gamedata.buff_lookup": true,
     "gamedata.template_clones": true,
+    "gamedata.template_flags": true,
     "gameplay.altar_actions": true,
     "gameplay.blueprint_material": true,
     "gameplay.build": true,
@@ -1326,7 +1327,12 @@
     "gamedata/buffreg.collection": "0x20",
     "gamedata/tarr.cap": "0x10",
     "gamedata/tarr.count": "0x8",
+    "gamedata/tinfo.always_relevant": "0xa4",
+    "gamedata/tinfo.far_culling": "0xa5",
+    "gamedata/tinfo.omit_transform": "0xa7",
     "gamedata/tmpl.array": "0x280",
+    "gamedata/tmplres.far_culling": "0xa",
+    "gamedata/tmplres.omit_transform": "0xb",
     "gameplay/blueprint.material_id": "0x454",
     "gameplay/buffer.stride": "0x18",
     "gameplay/buffer.used": "0x10",
@@ -3554,6 +3560,7 @@
       "symbols": {
         "@gamedata/LoadBalancingTable.fields": "static",
         "@gamedata/RegisterTemplateInfo.fields": "lab",
+        "@gamedata/RegisterTemplateInfo.flags": "static",
         "gamedata/GetBuffType": "lab",
         "gamedata/LoadBalancingTable": "static",
         "gamedata/RegisterTemplateInfo": "lab"
@@ -3563,12 +3570,18 @@
         "gamedata/buffreg.collection": "lab",
         "gamedata/tarr.cap": "lab",
         "gamedata/tarr.count": "lab",
-        "gamedata/tmpl.array": "lab"
+        "gamedata/tinfo.always_relevant": "static",
+        "gamedata/tinfo.far_culling": "static",
+        "gamedata/tinfo.omit_transform": "static",
+        "gamedata/tmpl.array": "lab",
+        "gamedata/tmplres.far_culling": "static",
+        "gamedata/tmplres.omit_transform": "static"
       },
       "features": {
         "gamedata.balance_resident": "static",
         "gamedata.buff_lookup": "lab",
-        "gamedata.template_clones": "lab"
+        "gamedata.template_clones": "lab",
+        "gamedata.template_flags": "static"
       }
     },
     "gameplay": {
