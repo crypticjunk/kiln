@@ -572,9 +572,9 @@ void publish() {
             ++unavailable;
         } else {
             ++refused;
-            PA_W("playeranim: %s", st.reason ? st.reason->c_str() : "refused");
         }
     }
+    for (const std::string& line : refusal_lines(g_states)) PA_W("playeranim: %s", line.c_str());
     if (graph == "merged")
         g_row_text = std::to_string(live) + " player state(s) of " + std::to_string(mods_live.size()) + " mod(s) are in the player's graph";
     else if (graph == "untouched")

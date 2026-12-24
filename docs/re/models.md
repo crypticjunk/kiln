@@ -368,7 +368,28 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        past 34 takes all of its mod states into nested machines of up to 34, each behind a new state entered on an
        `IdParameterEqualsConstantList` of its states' ids; nested states keep no local transitions (they don't cross machines).
        An overlay machine does not nest (a nested state could not go back to the machine's rest state): room for 21, 30, 30,
-       28, 29 states across all mods.
+       28, 29 states across all mods. When a machine's free ways are fewer than its nested machines, a second level of
+       outer machines takes them (33.31), 34 nested machines behind each way.
+     - **Machines in machines, and what a graph holds** **[dis] [data]** (client Steam build 27410447, server 27410843,
+       game build 1326332; client RVAs): the game evaluates machines inside machines to any depth, by plain recursion (node
+       visitor `0x92d910`, machine update `0x934710`). 119 of the game's 282 graphs have a machine inside a machine, and the
+       player graph goes five deep (`SM_Main` > `SM_GroundedLocomotion` > `SM_Ranged_FullBody` > `SM_Attack_Ranged_FullBody` >
+       `SM_Attack_Staff_FullBody`). A transition resets its target's subtree (`0x941260`), and a machine just reset takes its
+       first true transition without a blend, so a state two levels down plays in the frame its id is set. The graph's limits:
+       a node's index is 16 bits (`0x922170`), and the `StateMachine`, `SaveCachedPose` and direct-blending `BlendSpace_1D`
+       nodes are counted in 8 bits (`0x94c5f6`; server `0x785e76`). An instance gets that many places for kept poses (saved
+       poses and interrupted fades), 64 at most (`+0x590`): at 256 the count wraps to none. The player graph has 81. The stack
+       the poses are worked out on is another one: 131,072 bytes whatever the graph (`0x920670`), its end not checked, 26 poses
+       for the player's 102 joints. The player graph itself takes about 13 at its deepest, and a nested machine one more, two when
+       one of its changes takes no time.
+     - **What an instance takes of the heap** **[dis]**, sizes worked out, not measured: every instance lives in one TLSF heap of
+       a fixed size, `AnimationGraph_Client` 26,214,400 bytes (`0x84adb5`; `AnimationGraph_Prediction` 16,777,216 for 8 instances)
+       and `AnimationGraph_Server` 46,137,344 (`0x4a21b0`). It doesn't grow and has no fallback (flags 6, `0x8c2f70`); the pose
+       stack's allocation ends the game when it fails (`0x88d1a0`). 2,048 instance records take 8,290,304 of it. A player takes
+       about 727,000: 131,072 the pose stack, 313,344 the 64 kept poses, about 112,000 the nodes' data, and 164,864 the node
+       map (`0x94a650`): 20 bytes and a bit for each slot, twice the next power of two of the node count. The map doubles past
+       4,096 nodes (2,944 today, a nested mod state adds about 4.3) and again past 8,192 and 16,384. More for each player: about
+       236,000 at 480 states in `SM_Main`, 787,000 at 2,000.
      - **Proof** **[rt]** (lab server svn 1287369, a `1_Player` with no client, the hand slot from the server every 2 steps):
        a state like `Attack_Sword_Shield_02` with the hammer's `Attack_Heavy_01` clip: control (the game's graph) moves the hand
        at most 0.22 m, 0.569 m on average from the reference; merged 1.20 m, 0.116 m from the game's own state with that clip
