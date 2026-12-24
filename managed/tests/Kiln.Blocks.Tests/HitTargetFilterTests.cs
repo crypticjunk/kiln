@@ -84,7 +84,7 @@ public sealed class HitTargetFilterTests : IDisposable
         Compiler.Lower(wandMod, "wand", new WandBlock
         {
             Name = "Soul Wand",
-            Primary = new WandAttack { Delivery = new ProjectileBlock { OnHit = [new EffectBlock { Damage = Damage.Fire(10) }] } },
+            Primary = new WandAttack { Cast = new CastBlock(), Delivery = new ProjectileBlock { OnHit = [new EffectBlock { Damage = Damage.Fire(10) }] } },
             OnKill = new OnHitBlock { Effects = [RestoreMana(10)], Targets = TriggerTargets.Creatures },
         });
         Assert.Contains("kiln.HasMovement(target)", ProgramListing(wandMod));
@@ -106,7 +106,7 @@ public sealed class HitTargetFilterTests : IDisposable
             OnHit = new OnHitBlock { Effects = [RestoreMana(2)], Targets = TriggerTargets.Creatures },
         };
         Compiler.Lower(talentMod, "reaper", reaper);
-        Compiler.Lower(talentMod, "reaper-tree", new TalentTreeBlock { Name = "Reaper Tree", Talents = ["reaper"] });
+        Compiler.Lower(talentMod, "reaper-tree", new TalentTreeBlock { Name = "Reaper Tree", Nodes = new Dictionary<string, PartRef<TalentBlock>> { ["reaper"] = "reaper" } });
         var talentListing = ProgramListing(talentMod);
         // When OnHit and OnKill share the same filter, kiln.HasMovement is emitted once.
         Assert.Equal(1, talentListing.Split("kiln.HasMovement(target)").Length - 1);
