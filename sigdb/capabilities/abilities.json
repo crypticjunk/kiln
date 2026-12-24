@@ -134,11 +134,11 @@
           "enums": [
             "keen::WeaponCategoryType.Skill"
           ],
-          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:226-241"
+          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:234-249"
         },
         {
-          "what": "a creature's or nobody's blow (Harvesting.HitWith): a raw true-damage hit through kiln.combat (its own row; refused while hits are off) whose root is an unused player id, one of 1..16: the node program counts a killing blow only from the player range 1..1023, and the game's player table has sixteen entries",
-          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:187-193"
+          "what": "a creature's or nobody's blow (Harvesting.HitWith): a raw true-damage hit through kiln.combat (its own row; refused while hits are off) whose root is 65 (Combat.NoPlayer): the node program counts a killing blow only from the player range 1..1023, a player's entity is 1..64 at most and allocated ids start at 1024, so nothing ever has it",
+          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:198"
         },
         {
           "what": "HarvestDrops.None: the node's DynamicMiningNode is set up with no drops left before the blow, and given its count back 25 steps later when the node still stands",
@@ -146,7 +146,7 @@
             "keen::ecs::DynamicMiningNode.isInitialized",
             "keen::ecs::DynamicMiningNode.remainingDropCount"
           ],
-          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:209-217"
+          "at": "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:217-225"
         }
       ],
       "api": [
@@ -155,8 +155,8 @@
         "Harvesting.TargetOf"
       ],
       "evidence": [
-        "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:294-314",
-        "managed/services/Kiln.Abilities/Harvest/Harvesting.cs:173"
+        "managed/services/Kiln.Abilities/Harvest/HarvestTargets.cs:302-322",
+        "managed/services/Kiln.Abilities/Harvest/Harvesting.cs:174"
       ],
       "confidence": "checked"
     },

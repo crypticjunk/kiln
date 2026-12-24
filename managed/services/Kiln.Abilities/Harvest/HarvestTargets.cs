@@ -61,6 +61,10 @@ internal interface IHarvestWorld
     /// drops.</summary>
     bool LootsOnDestroy(EntityId node);
 
+    /// <summary>The node keeps what it gives in an inventory of its own (the game's DefaultInventory): the game's node
+    /// program passes it by, so a hit pays nothing.</summary>
+    bool HoldsInventory(EntityId node);
+
     /// <summary>The node's live drop state, or null when it cannot be read here.</summary>
     NodeDrops? ReadDrops(EntityId node);
 
@@ -83,6 +87,8 @@ internal static class HarvestTargets
     internal const string UnreadableText = "the game's resource-node data cannot be read on this build";
     internal const string TeachesText =
         "it teaches the one who harvests it (a skill-point plant): only a player's hit, or the lesson is lost";
+    internal const string OwnInventoryText =
+        "it keeps what it gives in an inventory of its own: the game pays nothing for a hit on it";
     internal const string BreaksIntoLootText =
         "it breaks into random loot of its own, which is not the node's drops and cannot be held back: hit it with its drops";
 
@@ -95,6 +101,8 @@ internal static class HarvestTargets
         switch (w.Node(entity, out var resource))
         {
             case null: return No(HarvestStatus.Unavailable, entity, self, UnreadableText);
+            case true when w.HoldsInventory(entity):
+                return No(HarvestStatus.NotHarvestable, entity, self, w.HasOffer(entity) ? ByHandText : OwnInventoryText);
             // a node asked about as it is: a wild one, or a planted crop's stage given as the stage itself (the crop answer decides)
             case true: return Found(entity, entity, self, resource, planted: w.IsPlanted(entity) == true);
         }
@@ -107,6 +115,9 @@ internal static class HarvestTargets
         switch (w.Node(stage, out resource))
         {
             case null: return No(HarvestStatus.Unavailable, entity, self, UnreadableText);
+            case true when w.HoldsInventory(stage):
+                return No(HarvestStatus.NotHarvestable, entity, self,
+                    w.HasOffer(stage) || w.HasOffer(entity) ? ByHandText : OwnInventoryText);
             case true: return Found(entity, stage, staged, resource, planted: true);
         }
         return No(HarvestStatus.NotHarvestable, entity, self, w.HasOffer(stage) || w.HasOffer(entity) ? ByHandText : GrowingText);
@@ -184,16 +195,13 @@ internal sealed class KilnHarvestWorld : IHarvestWorld
 
     public bool HasOffer(EntityId entity) => World.Has(entity, "InteractionOfferRuntime");
 
-    public string? Strike(EntityId target, EntityId by)
-    {
-        var nobody = HarvestCaps.UnusedPlayerId(static id => Players.Find(id) is not null);  // joining or leaving too
-        if (nobody.IsNone) return HarvestCaps.NoFreeIdText;
-        return Combat.RawHit(target, nobody, by.IsNone ? nobody : by, HarvestCaps.FellingDamage);
-    }
+    public string? Strike(EntityId target, EntityId by) => Combat.RawHit(target, by, HarvestCaps.FellingDamage);
 
     public bool Teaches(EntityId node) => Has(node, "MiningNodeKnowledge");
 
     public bool LootsOnDestroy(EntityId node) => Has(node, "RandomLootOnDestroy");
+
+    public bool HoldsInventory(EntityId node) => Has(node, "DefaultInventory");
 
     private static bool Has(EntityId entity, string component) =>
         World.Has(entity, component) || World.ReadTemplateBytes(entity, component) is not null;
@@ -314,26 +322,14 @@ internal static class HarvestCaps
         return (CapabilityState.Available, CapabilityReason.None, "");
     }
 
-    // The game's own numbers, as its programs test them (docs/re/combat.md "Resource nodes and harvest hits"): a killing
-    // hit on a node counts only when its root is an id of the player range, and the player table has sixteen entries.
-    private const uint PlayerRange = 1023, PlayerSlots = 16;
+    // The game's own number, as its programs test it (docs/re/combat.md "Resource nodes and harvest hits").
+    private const uint PlayerRange = 1023;
 
     /// <summary>What a felling blow takes: more than any node's Destructible.maxHealth (16 bits).</summary>
     internal const int FellingDamage = 1_000_000;
 
-    internal const string NoFreeIdText =
-        "all sixteen player ids are taken: a blow no player gets needs one that is free";
-
-    /// <summary>The id is one of the game's player ids (a player's, or free).</summary>
+    /// <summary>The id is one of the game's player ids (a player's, or nobody's).</summary>
     internal static bool IsPlayerId(EntityId entity) => entity.Value is >= 1 and <= PlayerRange;
-
-    /// <summary>A player id no player in the game has, highest first; None when all sixteen are taken.</summary>
-    internal static EntityId UnusedPlayerId(Func<EntityId, bool> taken)
-    {
-        for (var id = PlayerSlots; id >= 1; id--)
-            if (!taken(new EntityId(id))) return new EntityId(id);
-        return EntityId.None;
-    }
 
     /// <summary>DynamicMiningNode's isInitialized and remainingDropCount offsets (one byte each), or null when kiln.types
     /// does not have them.</summary>

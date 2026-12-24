@@ -4,7 +4,7 @@
 // from the player, run with Abilities.RunProgram at the target): the game's mining_node_events turns its HitEvent into
 // the node's drops (the yield, the player's skills, into the backpack or onto the ground), as for a player's swing.
 // Since 0.2.0-dev.33.31 (HitWith) also struck by a creature or nobody: a raw kiln.combat hit, not ApplyDamage (so no
-// permission check), its root a player id no player has; and without drops (HarvestWithheld.cs).
+// permission check), its root Combat.NoPlayer, an id no player can have; and without drops (HarvestWithheld.cs).
 // Kiln finds the target itself from the game's data: the entity is a resource node (its template has the game's
 // MiningNode), or a growing plant whose current stage is one (DynamicUpgrade.entityId). Evidence: docs/re/combat.md
 // "Resource nodes and harvest hits"; guide: docs/kiln/services/abilities.md "Harvesting".
@@ -17,7 +17,8 @@ public enum HarvestStatus
     /// (<see cref="Harvesting.TargetOf"/>).</summary>
     Ok = 0,
     /// <summary>Nothing to harvest with a hit: not a plant, bush, tree, rock or ore vein (the game's resource nodes), a
-    /// creature, a crop still growing, or one that is gathered by hand (with E: <c>Gameplay.Inject.Loot</c>).</summary>
+    /// creature, a crop still growing, or one that is gathered by hand (with E: <c>Gameplay.Inject.Loot</c>) or keeps what
+    /// it gives in an inventory of its own (the game pays nothing for a hit on those).</summary>
     NotHarvestable = 1,
     /// <summary>The entity (or its current growth stage) is not in the server world: gone, or never loaded. From
     /// <see cref="Harvesting.HitWith"/> also: the creature said to have struck is not.</summary>
@@ -203,22 +204,26 @@ public static class Harvesting
     /// <summary>
     /// Gives <paramref name="entity"/> one harvesting hit struck by a player, a creature or nobody, with the game's own
     /// drops or none: a dragon that rams a tree down, a storm that fells one, a felling that leaves no wood behind.
-    /// The tree falls as from a player's hit, with the game's own sounds and dust, and grows back where the game regrows
-    /// it. Server, tick thread. Since 0.2.0-dev.33.31.
+    /// The tree falls and grows back as after a player's hit. Server, tick thread. Since 0.2.0-dev.33.31.
     /// </summary>
     /// <remarks>
     /// <para><b>A player</b> (<see cref="HarvestHit.By"/>): the hit of <see cref="Hit"/>. The harvest is the player's (their
     /// backpack or the ground as the node says, their skills, the game's permission check for them).</para>
     /// <para><b>A creature or nobody</b>: the blow counts for no player: no XP, quests, statistics or skill bonus, and a
     /// node's drops fall onto the ground. The game asks nobody's permission for such a blow, so it also fells a tree
-    /// inside a player's base: where it must not, that is your mod's to check. Mods' damage events see it as a game
-    /// hit on the node, the attacker a player id no player has (there is no such entity) and the source the creature
-    /// (nobody's blow: that same id); it needs one of the game's sixteen player ids to be free. A skill-point plant is
-    /// refused (<see cref="HarvestStatus.NotHarvestable"/>): it teaches the one who harvests it.</para>
+    /// inside a player's base. Where it must not, ask first: <c>Bases.At(position)</c> is the base there (null: none), and
+    /// <c>Gameplay.IsDenied(Gameplay.Unowned, position, GameplayActions.Loot, out _)</c> says whether a mod's zone
+    /// forbids it. <see cref="EntityHurtEvent"/> sees the blow, with the creature as its attacker (None for nobody), and
+    /// can cancel it. A skill-point plant is refused (<see cref="HarvestStatus.NotHarvestable"/>): it
+    /// teaches the one who harvests it.</para>
     /// <para><b>Without drops</b> (<see cref="HarvestDrops.None"/>): the node has no drops left when the blow lands, so
     /// nothing goes to a backpack or the ground, whoever strikes. Another hit on the same node in that moment gets nothing
-    /// either. A node still standing a second later (the game refused the blow) has its drops again. A node that breaks
-    /// into random loot of its own (some ancient containers) is refused with <see cref="HarvestDrops.None"/>.</para>
+    /// either. A node that still stands (the game refused the blow) has its drops again within about a second. A node that
+    /// breaks into random loot of its own (some ancient containers) is refused with <see cref="HarvestDrops.None"/>.</para>
+    /// <para><b>Many at once</b>: a hundred trees in one step are fine. The game applies hits on about 250 different things
+    /// a step and drops the rest, so spread more than that over several steps; a tree it dropped keeps standing.</para>
+    /// <para><b>How it sounds</b>: a tree's own fall and break sounds and effects play. The strike itself makes no sound
+    /// and no sparks for a creature's or nobody's blow, so play your own where it should be heard.</para>
     /// <para>The answer says what was sent, not what the game then did with it: <see cref="TargetOf"/> or the node's
     /// health in a later step says that.</para>
     /// </remarks>

@@ -187,15 +187,18 @@ public sealed unsafe class HarvestNativeTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Teaching_and_loot_nodes_are_told_from_both_component_stores(bool template)
+    public void Teaching_loot_and_inventory_nodes_are_told_from_both_component_stores(bool template)
     {
         var node = new EntityId(10);
         Assert.False(_world.Teaches(node));
         Assert.False(_world.LootsOnDestroy(node));
+        Assert.False(_world.HoldsInventory(node));
         Component(template, "MiningNodeKnowledge", new byte[24]);
         Component(template, "RandomLootOnDestroy", new byte[1]);
+        Component(template, "DefaultInventory", new byte[16]);
         Assert.True(_world.Teaches(node));
         Assert.True(_world.LootsOnDestroy(node));
+        Assert.True(_world.HoldsInventory(node));
     }
 
     [Theory]

@@ -42,6 +42,7 @@ public sealed class HarvestTests : IDisposable
         public readonly List<(EntityId Target, EntityId By)> Strikes = [];  // a creature's or nobody's blow
         public readonly HashSet<EntityId> Teachers = [];  // MiningNodeKnowledge
         public readonly HashSet<EntityId> LootBreakers = [];  // RandomLootOnDestroy
+        public readonly HashSet<EntityId> Holders = [];  // DefaultInventory
         public readonly Dictionary<EntityId, NodeDrops> Left = [];  // DynamicMiningNode
         public readonly HashSet<EntityId> Felled = [];
         public readonly List<NodeDrops?> LeftAtHit = [];  // what the node had when the blow was sent
@@ -76,6 +77,7 @@ public sealed class HarvestTests : IDisposable
 
         public bool Teaches(EntityId e) => Teachers.Contains(e);
         public bool LootsOnDestroy(EntityId e) => LootBreakers.Contains(e);
+        public bool HoldsInventory(EntityId e) => Holders.Contains(e);
         public NodeDrops? ReadDrops(EntityId node) => Left.TryGetValue(node, out var d) ? d : null;
 
         public bool WriteDrops(EntityId node, NodeDrops drops)
@@ -214,6 +216,32 @@ public sealed class HarvestTests : IDisposable
         Assert.Equal(HarvestTargets.ByHandText, Harvesting.TargetOf(Aloe).Reason);
         _w.Stages[Aloe] = EntityId.None;
         Assert.Equal(HarvestStatus.NotHarvestable, Harvesting.TargetOf(Aloe).Status);
+    }
+
+    [Fact]
+    public void A_node_that_keeps_its_yield_in_its_own_inventory_is_not_hit_harvested()
+    {
+        // the game's node program leaves such a node alone: nothing falls, whoever hits it
+        _w.Holders.Add(Tree);
+        foreach (var r in new[] { Harvesting.TargetOf(Tree), Harvesting.Hit(Tree, Player), Harvesting.HitWith(Tree, new HarvestHit()) })
+            Assert.Equal((HarvestStatus.NotHarvestable, HarvestTargets.OwnInventoryText), (r.Status, r.Reason));
+        _w.Offers.Add(Tree);  // hazelnuts, coffee: gathered with E
+        Assert.Equal((HarvestStatus.NotHarvestable, HarvestTargets.ByHandText),
+            (Harvesting.Hit(Tree, Player).Status, Harvesting.Hit(Tree, Player).Reason));
+        Assert.Empty(_w.Hits);
+        Assert.Empty(_w.Strikes);
+    }
+
+    [Fact]
+    public void A_crops_stage_that_keeps_its_yield_in_its_own_inventory_is_not_hit_harvested()
+    {
+        _w.Holders.Add(AloeStage);
+        Assert.Equal((HarvestStatus.NotHarvestable, HarvestTargets.OwnInventoryText),
+            (Harvesting.TargetOf(Aloe).Status, Harvesting.TargetOf(Aloe).Reason));
+        _w.Offers.Add(AloeStage);
+        var r = Harvesting.Hit(Aloe, Player);
+        Assert.Equal((HarvestStatus.NotHarvestable, HarvestTargets.ByHandText), (r.Status, r.Reason));
+        Assert.Empty(_w.Hits);
     }
 
     [Fact]
@@ -611,15 +639,6 @@ public sealed class HarvestTests : IDisposable
         Backend.Current = new TickBackend(false);
         Assert.Throws<InvalidOperationException>(() => Harvesting.HitWith(Tree, new HarvestHit()));
         Assert.Empty(_w.Strikes);
-    }
-
-    [Fact]
-    public void A_blow_no_player_gets_uses_an_id_no_player_has()
-    {
-        Assert.Equal(new EntityId(16), HarvestCaps.UnusedPlayerId(_ => false));
-        Assert.Equal(new EntityId(14), HarvestCaps.UnusedPlayerId(e => e.Value is 16 or 15 or 1));
-        Assert.Equal(new EntityId(1), HarvestCaps.UnusedPlayerId(e => e.Value > 1));
-        Assert.True(HarvestCaps.UnusedPlayerId(_ => true).IsNone);
     }
 
     // ---- the game's data ----
