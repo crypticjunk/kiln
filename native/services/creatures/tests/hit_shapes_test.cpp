@@ -474,6 +474,54 @@ void test_pose_filter_and_part_recycle_prune() {
     reg.prune([](const TrackedCreature&) { return true; }, [](const TrackedPart&) { return false; });
     reg.stats(&cc, &pc);
     check(cc == 0 && pc == 0, "creature removed once all child parts are gone");
+
+    // 3. PoseIndex concurrent rebuild: staying pose NEVER suffers a false negative while other poses churn,
+    // and clear() bumps epoch so a stale rebuild started before clear() never resurrects cleared entries.
+    PoseIndex idx;
+    const uintptr_t stay_pose = 0x140001000ULL;
+    const uint64_t ep0 = idx.epoch();
+    std::unordered_map<uintptr_t, PoseTarget> init_map;
+    init_map.emplace(stay_pose, PoseTarget{101, 0x9000, 0x01000001u, {1, 2, 3}});
+    idx.rebuild(ep0, std::move(init_map), 1);
+
+    std::atomic<bool> stop_idx{false};
+    std::atomic<uint64_t> misses{0};
+    std::thread pose_reader([&] {
+        std::vector<uint16_t> joints;
+        while (!stop_idx.load(std::memory_order_relaxed)) {
+            KilnEntity p = 0;
+            uintptr_t sys = 0;
+            uint32_t h = 0;
+            if (!idx.lookup(stay_pose, &p, &sys, &h, joints) || p != 101 || joints.size() != 3) {
+                misses.fetch_add(1, std::memory_order_relaxed);
+            }
+            (void)idx.lookup(0x777770000ULL, &p, &sys, &h, joints);
+        }
+    });
+    for (int i = 0; i < 1500; ++i) {
+        std::unordered_map<uintptr_t, PoseTarget> m;
+        m.emplace(stay_pose, PoseTarget{101, 0x9000, 0x01000001u, {1, 2, 3}});
+        if ((i & 1) == 0) {
+            const uintptr_t churn = 0x150000000ULL + static_cast<uintptr_t>(i) * 0x100ULL;
+            m.emplace(churn, PoseTarget{200u + static_cast<uint32_t>(i), 0x9000, 0x01000002u, {4, 5}});
+        }
+        idx.rebuild(ep0, std::move(m), static_cast<uint32_t>(m.size()));
+    }
+    stop_idx.store(true, std::memory_order_relaxed);
+    pose_reader.join();
+    check(misses.load() == 0, "PoseIndex never produces a false negative for a staying pose across concurrent rebuilds");
+
+    // Stale rebuild after clear() must NOT resurrect entries.
+    const uint64_t before_clear = idx.epoch();
+    idx.clear();
+    check(!idx.any_tracked() && idx.epoch() != before_clear, "PoseIndex::clear resets count and bumps epoch");
+    std::unordered_map<uintptr_t, PoseTarget> stale_map;
+    stale_map.emplace(stay_pose, PoseTarget{101, 0x9000, 0x01000001u, {1, 2, 3}});
+    idx.rebuild(before_clear, std::move(stale_map), 1);
+    std::vector<uint16_t> out_j;
+    KilnEntity out_p = 0;
+    check(!idx.any_tracked() && !idx.lookup(stay_pose, &out_p, nullptr, nullptr, out_j),
+          "stale rebuild after clear() cannot resurrect entries");
 }
 
 }  // namespace

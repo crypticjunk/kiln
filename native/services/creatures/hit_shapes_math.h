@@ -280,7 +280,7 @@ public:
 
     void widen(const std::array<uint64_t, kWords>& mask) noexcept {
         for (size_t i = 0; i < kWords; ++i) {
-            if (mask[i]) words_[i].fetch_or(mask[i], std::memory_order_release);
+            if (mask[i]) words_[i].fetch_or(mask[i], std::memory_order_acq_rel);
         }
     }
 
@@ -294,6 +294,132 @@ public:
 
 private:
     std::array<std::atomic<uint64_t>, kWords> words_{};
+};
+
+struct PoseTarget {
+    KilnEntity parent = 0;
+    uintptr_t anim_sys = 0;
+    uint32_t handle = 0;
+    std::vector<uint16_t> joints;
+
+    bool operator==(const PoseTarget& o) const {
+        return parent == o.parent && anim_sys == o.anim_sys && handle == o.handle && joints == o.joints;
+    }
+};
+
+// Thread-safe pose pointer index pairing a lock-free Bloom pre-filter with a shared-locked map.
+// Every mutation of map_, filter_, and published_ is serialized under unique_lock(mu_); rebuild() widens filter_
+// before swapping map_ and shrinks filter_ after, then publishes (gen << 32) | count with memory_order_release so
+// a staying or newly added pose never produces a false negative, and clear() bumps epoch_ so an in-flight rebuild()
+// started before a world stop/restart cannot resurrect stale entries.
+class PoseIndex {
+public:
+    uint64_t epoch() const noexcept { return epoch_.load(std::memory_order_acquire); }
+    uint32_t count() const noexcept {
+        return static_cast<uint32_t>(published_.load(std::memory_order_acquire) & 0xffffffffu);
+    }
+    bool any_tracked() const noexcept { return count() != 0; }
+
+    bool lookup(uintptr_t pose_addr, KilnEntity* parent, uintptr_t* anim_sys, uint32_t* handle,
+                std::vector<uint16_t>& joints) const {
+        if ((published_.load(std::memory_order_acquire) & 0xffffffffu) == 0) return false;
+        if (!filter_.might_contain(pose_addr)) return false;
+        std::shared_lock lock(mu_);
+        const auto it = map_.find(pose_addr);
+        if (it == map_.end()) return false;
+        if (parent) *parent = it->second.parent;
+        if (anim_sys) *anim_sys = it->second.anim_sys;
+        if (handle) *handle = it->second.handle;
+        joints.assign(it->second.joints.begin(), it->second.joints.end());
+        return true;
+    }
+
+    void rebuild(uint64_t expected_epoch, std::unordered_map<uintptr_t, PoseTarget>&& next_map, uint32_t alive) {
+        {
+            std::shared_lock rlock(mu_);
+            if (epoch_.load(std::memory_order_acquire) != expected_epoch) return;
+            if (map_ == next_map && count() == alive) return;
+        }
+        std::vector<uintptr_t> keys;
+        keys.reserve(next_map.size());
+        for (const auto& [k, _] : next_map) keys.push_back(k);
+        const auto next_mask = PoseFilter::mask_of(keys);
+
+        std::unique_lock lock(mu_);
+        if (epoch_.load(std::memory_order_acquire) != expected_epoch) return;
+        if (alive == 0) publish_locked(0);
+        if (next_map.empty()) {
+            map_.clear();
+            filter_.clear();
+        } else {
+            filter_.widen(next_mask);
+            map_.swap(next_map);
+            filter_.store(next_mask);
+        }
+        if (alive > 0) publish_locked(alive);
+    }
+
+    void erase_parent(KilnEntity parent, uint32_t alive) {
+        std::unique_lock lock(mu_);
+        if (alive == 0) publish_locked(0);
+        bool removed = false;
+        for (auto it = map_.begin(); it != map_.end();) {
+            if (it->second.parent == parent) {
+                it = map_.erase(it);
+                removed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (removed) filter_.store(mask_locked());
+        if (alive > 0) publish_locked(alive);
+    }
+
+    void erase_parents(const std::vector<KilnEntity>& parents, uint32_t alive) {
+        std::unique_lock lock(mu_);
+        if (alive == 0) publish_locked(0);
+        bool removed = false;
+        for (KilnEntity parent : parents) {
+            for (auto it = map_.begin(); it != map_.end();) {
+                if (it->second.parent == parent) {
+                    it = map_.erase(it);
+                    removed = true;
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (removed) filter_.store(mask_locked());
+        if (alive > 0) publish_locked(alive);
+    }
+
+    void clear() {
+        epoch_.fetch_add(1, std::memory_order_acq_rel);
+        std::unique_lock lock(mu_);
+        publish_locked(0);
+        map_.clear();
+        filter_.clear();
+    }
+
+private:
+    void publish_locked(uint32_t alive) noexcept {
+        const uint64_t cur = published_.load(std::memory_order_relaxed);
+        const uint64_t next = (((cur >> 32) + 1u) << 32) | static_cast<uint64_t>(alive);
+        published_.store(next, std::memory_order_release);
+    }
+
+    std::array<uint64_t, PoseFilter::kWords> mask_locked() const {
+        std::vector<uintptr_t> keys;
+        keys.reserve(map_.size());
+        for (const auto& [k, _] : map_) keys.push_back(k);
+        return PoseFilter::mask_of(keys);
+    }
+
+    PoseFilter filter_;
+    mutable std::shared_mutex mu_;
+    std::unordered_map<uintptr_t, PoseTarget> map_;
+    std::atomic<uint64_t> published_{0};
+    std::atomic<uint64_t> epoch_{0};
 };
 
 // ------------------------------------------------------------------------------------ tracked hit-shapes registry ---
