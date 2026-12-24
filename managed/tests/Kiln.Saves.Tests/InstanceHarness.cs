@@ -48,7 +48,7 @@ internal sealed class InstanceHarness : IDisposable
         SavesRuntime.EndSession();
         // closed visits stay for two minutes and the storage tests share one character: a late storage would go to one
         foreach (var list in new[] { "Leaving", "Closed" })
-            ((System.Collections.IList)typeof(CharacterSync).GetField(list, Hidden)!.GetValue(null)!).Clear();
+            ((System.Collections.IList)typeof(CharacterSync).GetField(list, BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!).Clear();
         State.SetValue(null, 1);  // the runtime counts as started; the native table stays absent
         Directory.CreateDirectory(Path.Combine(Root, "manifests"));
         Directory.CreateDirectory(Path.Combine(Root, "blobs"));
