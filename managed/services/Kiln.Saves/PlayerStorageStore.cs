@@ -52,6 +52,8 @@ internal sealed class PlayerStorageStore(WorldStore owner)
     private readonly Dictionary<uint, SaveWriter.StageJob> _stages = [];
     private readonly Dictionary<uint, string> _carriedBlocked = [];
     private readonly System.Collections.Concurrent.ConcurrentQueue<(uint Generation, bool Success, SaveWriter.StageJob Job)> _outcomes = new();
+    /// <summary>World writes that went ahead of their staging (<see cref="Committed"/>), with the staging each waited for.</summary>
+    private readonly Dictionary<uint, SaveWriter.StageJob> _ahead = [];
     /// <summary>Generations whose newest staging could not be written (its tries failed): a world write of one is a failure.</summary>
     private readonly HashSet<uint> _unwritten = [];
     /// <summary>World writes that completed before their staging was on disk (since 0.2.0-dev.31.5): a delay, not a failure,
@@ -91,7 +93,15 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         while (_outcomes.TryDequeue(out var result))
         {
             Say(Lag.Landed(result.Generation, result.Success, result.Job));
-            if (result.Success) continue;
+            if (result.Success)
+            {
+                if (_ahead.TryGetValue(result.Generation, out var waited) && ReferenceEquals(waited, result.Job))
+                {
+                    _ahead.Remove(result.Generation);
+                    SendToLeavers(result.Generation);
+                }
+                continue;
+            }
             // the generation's world write is a failure when the staging that failed is the one it waits for (the newest)
             if (!_stages.TryGetValue(result.Generation, out var newest) || ReferenceEquals(newest, result.Job))
             {
@@ -103,6 +113,21 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         foreach (var (generation, age) in Lag.Stuck())
             Failed($"world generation {generation} was written {age.TotalSeconds:F0} s ago and Kiln.Saves' writer has still not put its storage on disk");
         Say(Lag.Summary());
+    }
+
+    /// <summary>The pairs of a generation whose world write went ahead of its staging are on disk now, and their world
+    /// save is written. A player still here gets theirs with the next save; one who left is in no later save.</summary>
+    private void SendToLeavers(uint generation)
+    {
+        if (!_pending.TryGetValue(generation, out var pending)) return;
+        foreach (var (character, json) in pending.ToArray())
+        {
+            if (!CharacterSync.HasLeft(character)) continue;
+            if (_pendingServer.GetValueOrDefault(generation)?.Remove(character, out var server) == true) _committedServer[character] = server;
+            pending.Remove(character);
+            _committed[character] = json;
+            CharacterSync.SendLeft(character);
+        }
     }
 
     private static void Say((LogLevel Level, string Text)? line)
@@ -134,6 +159,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         _instanceOwners.Clear(); _ordinaryHolders.Clear();
         while (_outcomes.TryDequeue(out _)) { }
         _unwritten.Clear();
+        _ahead.Clear();
         Say(Lag.Summary(force: true));  // the world closes: what was counted of its delays, as kiln.saves does at its stop
         Lag.Clear();
         Native?.ClearWorld();
@@ -621,11 +647,14 @@ internal sealed class PlayerStorageStore(WorldStore owner)
                 // delay, not a failure (since 0.2.0-dev.31.5). Said once per world session and summed up; it becomes a failure
                 // when its staging cannot be written (PollWrites) or is still not on disk after DurabilityLag.StuckAfter.
                 Say(Lag.Late(generation, stage));
+                _ahead[generation] = stage;
+                while (_ahead.Count > 8) _ahead.Remove(_ahead.Keys.Min());
                 return;
             }
             Failed($"world generation {generation} completed before storage became durable ({(stage is null ? "no staging of it was tracked" : "its staging could not be written")})");
             return;
         }
+        PollWrites();  // an earlier staging that landed since: its leavers' pairs go before they are dropped below
         _pending.Remove(generation);
         if (_pendingServer.Remove(generation, out var serverDocuments))
             foreach (var (character, json) in serverDocuments)

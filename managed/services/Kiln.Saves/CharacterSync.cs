@@ -370,6 +370,29 @@ internal static class CharacterSync
             $"characters: {s}: its leave save's storage {(delivered ? "sent after the session closed" : "could not be sent: the player is gone; the server keeps its copy")}");
     }
 
+    /// <summary>The character left and has not joined again.</summary>
+    internal static bool HasLeft(CharacterKey key)
+    {
+        DropExpiredLeaving();
+        return Leaving.Any(l => l.Key == key) && !(Players.Available && Players.All.Any(p => p.InGame && CharacterStore.KeyOf(p) == key));
+    }
+
+    /// <summary>A leaver's storage pair reached the disk after its world write (PlayerStorageStore): it goes now.</summary>
+    internal static void SendLeft(CharacterKey key)
+    {
+        foreach (var s in Leaving.Where(l => l.Key == key).ToArray())
+        {
+            try
+            {
+                PushLeavingStorage(s);
+            }
+            catch (Exception e)
+            {
+                SavesRuntime.Log(LogLevel.Warn, $"characters: sending {s}'s late storage: {e.Message}");
+            }
+        }
+    }
+
     /// <summary>A world save: where the game sends each character back. Tick thread.</summary>
     internal static void OnWorldSaving(SaveReason reason)
     {
