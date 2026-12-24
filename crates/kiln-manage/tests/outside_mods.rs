@@ -3,6 +3,7 @@
 //! them say nothing.
 
 use kiln_manage::doctor::{self, ScanInput};
+use kiln_manage::found::{self, FoundState};
 use kiln_manage::game::{GameInstall, GameKind, PathMode, Platform};
 use kiln_manage::library;
 use kiln_manage::manifest::ModKind;
@@ -183,4 +184,69 @@ fn world_edit_is_known_by_its_dll_and_by_the_page_it_came_from() {
     let pages: Vec<_> = listed(&dirs).into_iter().filter(|(id, _)| id.starts_with("plain")).collect();
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].1.as_deref(), Some("World Edit"));
+}
+
+#[test]
+fn a_mod_the_game_folder_loads_by_itself_is_named_too() {
+    let t = tmp("folder");
+    let (install, dirs) = game(&t.0);
+    put(&install.path, "dinput8.dll", &build_test_dll(&["KilnProxyInfo", "DirectInput8Create"], b""));
+    // a mod of the profile, so that the game has one; Wayfarer and another Greeneye mod unpacked into the game folder
+    let added = quick::add_with(&dirs, &install, &[eml(&t.0, "loot-tables-x")], false, &mut NoProgress).unwrap();
+    for (id, dll) in [("wayfarer-pack", "Wayfarer.dll"), ("find", "find.dll")] {
+        let from = greeneye(&t.0, id, dll);
+        for file in ["mod.json", dll] {
+            put(&install.path, &format!("greeneye/{id}/{file}"), &std::fs::read(from.join(file)).unwrap());
+        }
+    }
+    let mut p = profile::get(&dirs, added.profile_id.as_deref().unwrap()).unwrap();
+    let scan = |p: &profile::Profile| {
+        let mut mods: Vec<_> = found::scan(&dirs, &install, p).mods.into_iter().map(|m| (m.id.unwrap(), m.state, m.outside)).collect();
+        mods.sort_by(|a, b| a.0.cmp(&b.0));
+        mods
+    };
+    // not loaded: the scan knows it (its row shows no mark while it is off), Doctor has no line
+    p.dropins.clear();
+    let p = profile::save(&dirs, &p).unwrap();
+    profile::activate(&dirs, &p.id, &install).unwrap();
+    assert_eq!(scan(&p), [("find".into(), FoundState::Off, None), ("wayfarer-pack".into(), FoundState::Off, Some("Wayfarer".to_string()))]);
+    assert!(doctor_finding(&install, &dirs).is_none());
+    // the profile loads the folder's Greeneye mods
+    let mut p = p.clone();
+    p.dropins = vec![ModKind::Greeneye];
+    let p = profile::save(&dirs, &p).unwrap();
+    profile::activate(&dirs, &p.id, &install).unwrap();
+    assert_eq!(scan(&p)[1], ("wayfarer-pack".into(), FoundState::Loads, Some("Wayfarer".to_string())));
+    assert_eq!(doctor_finding(&install, &dirs).expect("Doctor's line").args["mods"], "Wayfarer");
+    assert!(support_report(&install, &dirs).findings.iter().any(|f| f.id == "outside-mods" && f.text.contains("Wayfarer")));
+}
+
+/// Two players' reports (12-18, 12-19): World Edit off in the profile, its helper still named in dinput8-chain.ini and
+/// loaded at every start.
+#[test]
+fn world_edits_helper_in_the_chain_list_is_named_whatever_the_profile_says() {
+    let t = tmp("chain");
+    let (install, dirs) = game(&t.0);
+    put(&install.path, "rusty_boot.dll", &build_test_dll(&["RustyBootStart"], b"rusty_boot.log"));
+    assert!(doctor_finding(&install, &dirs).is_none(), "a file nothing loads");
+    put(&install.path, "dinput8-chain.ini", b"[Chain]\r\n       rusty_boot.dll");
+    assert_eq!(doctor_finding(&install, &dirs).expect("Doctor's line").args["mods"], "World Edit");
+    put(&install.path, "dinput8-chain.ini", b"[Chain]\r\n;rusty_boot.dll");
+    assert!(doctor_finding(&install, &dirs).is_none(), "switched off there");
+    // the names a harmless mod may have too, next to the game
+    put(&install.path, "xinput1_4.dll", &build_test_dll(&["XInputGetState"], b"a controller tool"));
+    put(&install.path, "Wayfarer.dll", &build_test_dll(&["GreeneyeModStart"], b""));
+    assert!(doctor_finding(&install, &dirs).is_none());
+}
+
+#[test]
+fn a_supported_mod_that_came_with_one_of_them_is_not_marked_by_the_page() {
+    let t = tmp("page");
+    let (install, dirs) = game(&t.0);
+    let paths = [greeneye(&t.0, "wayfarer-pack", "Wayfarer.dll"), greeneye(&t.0, "find", "find.dll")];
+    let added = quick::add_with(&dirs, &install, &paths, false, &mut NoProgress).unwrap();
+    let installs = serde_json::json!({"format": 1, "mods": [{"modId": "558", "name": "x", "fileId": "1", "fileName": "x", "versionId": "1",
+        "versionGsid": "1", "version": "1", "refs": added.import.imported, "installed": "2026-12-24T00:00:00Z", "source": "nxm"}]});
+    put(&dirs.root, "nexus/installs.json", serde_json::to_string(&installs).unwrap().as_bytes());
+    assert_eq!(listed(&dirs), [("find".to_string(), None), ("wayfarer-pack".to_string(), Some("Wayfarer".to_string()))]);
 }

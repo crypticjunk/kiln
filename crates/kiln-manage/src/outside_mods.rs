@@ -21,11 +21,11 @@ pub const SHARE_AUTHOR_URL: &str = "https://frostdev.io/kiln/why#share-author";
 struct OutsideMod {
     /// The name the warning says.
     name: &'static str,
-    /// The `id` in its `mod.json`, which is its Library id too.
+    /// The `id` in its `mod.json`, which is its Library id too; of a mod without one, the id the Library gives its DLL.
     ids: &'static [&'static str],
     /// DLLs only this mod ships.
     dlls: &'static [&'static str],
-    /// DLL names many mods use, each with texts inside the file, any one of which shows it is this mod's.
+    /// DLL names other mods use or may use, each with texts inside the file, any one of which shows it is this mod's.
     marked_dlls: &'static [(&'static str, &'static [&'static str])],
     /// Its pages on Nexus Mods.
     nexus: &'static [u64],
@@ -36,17 +36,26 @@ const OUTSIDE_MODS: &[OutsideMod] = &[
     OutsideMod { name: "Rusty Core", ids: &["rusty_core"], dlls: &[], marked_dlls: &[], nexus: &[543] },
     // the city builder on Rusty Core
     OutsideMod { name: "Rusty City", ids: &["rusty_city"], dlls: &[], marked_dlls: &[], nexus: &[] },
-    // its xinput1_4.dll is loaded by the game itself and uses <game>\mods\rusty_core; rusty_boot.dll is its helper
-    // (rusty_vkfix.log is what it leaves in the game folder, seen in players' reports)
+    // its xinput1_4.dll is loaded by the game itself and uses <game>\mods\rusty_core; rusty_boot.dll is its helper, which
+    // its README has the player name in dinput8-chain.ini (rusty_vkfix.log is what it leaves in the game folder, seen in
+    // players' reports). It has no manifest: the Library names its proxy DLL (dinput8.dll in 0.1.1) after the two mods
+    // it ships beside it (library::package_dll_identity), and its helper after the file.
     OutsideMod {
         name: "World Edit",
-        ids: &[],
+        ids: &["rusty_city-rusty_core", "rusty_boot"],
         dlls: &["rusty_boot.dll"],
         marked_dlls: &[("xinput1_4.dll", &["rusty_core", "rusty_city", "rusty_vkfix"])],
         nexus: &[527],
     },
-    // a Greeneye mod that patches places Kiln uses (0.2.0: id wayfarer-pack, Wayfarer.dll)
-    OutsideMod { name: "Wayfarer", ids: &["wayfarer-pack"], dlls: &["Wayfarer.dll"], marked_dlls: &[], nexus: &[558] },
+    // a Greeneye mod that patches places Kiln uses (0.2.0: id wayfarer-pack, Wayfarer.dll). Its DLL's name is a plain
+    // word: only a Greeneye mod's DLL of that name is it, not another engine's
+    OutsideMod {
+        name: "Wayfarer",
+        ids: &["wayfarer-pack"],
+        dlls: &[],
+        marked_dlls: &[("Wayfarer.dll", &["GreeneyeModStart"])],
+        nexus: &[558],
+    },
 ];
 
 /// The most of a DLL read to look for its mark.
@@ -58,11 +67,12 @@ pub fn recognise(kind: ModKind, ids: &[&str], path: Option<&Path>, nexus: Option
     if matches!(kind, ModKind::Kiln | ModKind::Plugin) {
         return None;
     }
-    ids.iter()
-        .find_map(|id| OUTSIDE_MODS.iter().find(|m| m.ids.iter().any(|x| x.eq_ignore_ascii_case(id))))
-        .map(|m| m.name)
-        .or_else(|| path.and_then(by_files))
-        .or_else(|| nexus.and_then(by_nexus))
+    // the id first: a known one needs no look at the files
+    ids.iter().find_map(|id| by_id(id)).or_else(|| path.and_then(by_files)).or_else(|| nexus.and_then(by_nexus))
+}
+
+fn by_id(id: &str) -> Option<&'static str> {
+    OUTSIDE_MODS.iter().find(|m| m.ids.iter().any(|x| x.eq_ignore_ascii_case(id))).map(|m| m.name)
 }
 
 fn by_nexus(page: u64) -> Option<&'static str> {
@@ -70,22 +80,23 @@ fn by_nexus(page: u64) -> Option<&'static str> {
 }
 
 /// By the DLL `path` is, or by the DLLs in the folder `path` and its `native` folder (EML's place for a mod's DLLs).
+/// Two folder listings: only a file with one of the table's names is looked at.
 fn by_files(path: &Path) -> Option<&'static str> {
     if path.is_file() {
         return by_dll(path);
     }
-    [path.to_path_buf(), path.join("native")].iter().find_map(|dir| {
-        std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_file()).find_map(|p| by_dll(&p))
-    })
+    [path.to_path_buf(), path.join("native")]
+        .iter()
+        .find_map(|dir| std::fs::read_dir(dir).ok()?.flatten().find_map(|e| by_dll(&e.path())))
 }
 
-/// Which of those mods the DLL at `file` belongs to.
+/// Which of those mods the DLL at `file` belongs to; none when there is no such file.
 fn by_dll(file: &Path) -> Option<&'static str> {
     let name = file.file_name()?.to_str()?;
     OUTSIDE_MODS
         .iter()
         .find(|m| {
-            m.dlls.iter().any(|d| d.eq_ignore_ascii_case(name))
+            (m.dlls.iter().any(|d| d.eq_ignore_ascii_case(name)) && file.is_file())
                 || m.marked_dlls.iter().any(|(d, marks)| d.eq_ignore_ascii_case(name) && holds(file, marks))
         })
         .map(|m| m.name)
@@ -106,7 +117,8 @@ fn holds(file: &Path, marks: &'static [&'static str]) -> bool {
 }
 
 /// The Nexus Mods page of every Library entry the launcher installed from there, by kind, id and hash
-/// (`<data>/nexus/installs.json`, read only). A file that cannot be read says nothing.
+/// (`<data>/nexus/installs.json`, read only), for [`recognise`]. A download with a mod known by its id is left out: that
+/// one is the page's mod, and what came with it may be anyone's. A file that cannot be read says nothing.
 pub(crate) fn nexus_pages(dirs: &DataDirs) -> HashMap<(ModKind, String, String), u64> {
     #[derive(serde::Deserialize)]
     struct Installs {
@@ -118,6 +130,9 @@ pub(crate) fn nexus_pages(dirs: &DataDirs) -> HashMap<(ModKind, String, String),
     let mut out = HashMap::new();
     for rec in installs.mods {
         let Ok(page) = rec.mod_id.parse::<u64>() else { continue };
+        if by_nexus(page).is_none() || rec.refs.iter().any(|r| by_id(&r.id).is_some()) {
+            continue;
+        }
         for r in rec.refs {
             out.insert((r.kind, r.id, r.hash), page);
         }
@@ -176,18 +191,14 @@ pub(crate) fn in_game(
             say(&mut out, name);
         }
     }
-    for m in found.into_iter().flat_map(|f| &f.mods).filter(|m| m.state == crate::found::FoundState::Loads) {
-        let Some(kind) = m.kind else { continue };
-        let ids: Vec<&str> = m.id.as_deref().into_iter().collect();
-        if let Some(name) = recognise(kind, &ids, Some(&game.join(&m.path)), None) {
-            say(&mut out, name);
-        }
+    for name in found.into_iter().flat_map(|f| &f.mods).filter(|m| m.state == crate::found::FoundState::Loads).filter_map(|m| m.outside.as_deref()) {
+        say(&mut out, name);
     }
-    // a DLL the game loads by itself, put there by hand: it runs whatever the profile says
-    for dll in OUTSIDE_MODS.iter().flat_map(|m| m.marked_dlls).map(|(dll, _)| game.join(dll)) {
-        if let Some(name) = dll.is_file().then(|| by_dll(&dll)).flatten() {
-            say(&mut out, name);
-        }
+    // DLLs that run whatever the profile says, put there by hand: one the game loads by itself (a proxy name next to
+    // it), and the ones Kiln's proxy loads from the chain lists (World Edit's README names rusty_boot.dll there)
+    let beside = OUTSIDE_MODS.iter().flat_map(|m| m.marked_dlls).map(|(dll, _)| *dll).filter(|dll| crate::engines::is_proxy_name(dll)).map(|dll| game.join(dll));
+    for name in beside.chain(crate::own_loaders::chain_dlls(game)).filter_map(|dll| by_dll(&dll)) {
+        say(&mut out, name);
     }
     out
 }
@@ -249,6 +260,9 @@ mod tests {
             (ModKind::Eml, "rusty_city", "Rusty City"),
             (ModKind::Greeneye, "wayfarer-pack", "Wayfarer"),
             (ModKind::Greeneye, "Wayfarer-Pack", "Wayfarer"),
+            // World Edit's two DLLs, as the Library named them in every report (12-14 to 12-20)
+            (ModKind::Native, "rusty_city-rusty_core", "World Edit"),
+            (ModKind::Native, "rusty_boot", "World Edit"),
         ] {
             assert_eq!(recognise(kind, &[id], None, None), Some(name), "{id}");
         }
@@ -263,8 +277,8 @@ mod tests {
         put(&t.0, "edit/xinput1_4.dll", b"MZ\0rusty_runtime.log\0mods\\rusty_core\\mod.json\0");
         put(&t.0, "edit-wide/xinput1_4.dll", &wide("mods\\rusty_core\\mod.json"));
         put(&t.0, "edit-log/xinput1_4.dll", b"MZ\0rusty_vkfix.log\0");
-        put(&t.0, "way/Wayfarer.dll", b"MZ");
-        put(&t.0, "way-native/native/WAYFARER.DLL", b"MZ");
+        put(&t.0, "way/Wayfarer.dll", b"MZ\0GreeneyeModStart\0");
+        put(&t.0, "way-native/native/WAYFARER.DLL", b"MZ\0GreeneyeModStart\0");
         for (folder, name) in [
             ("boot", "World Edit"),
             ("edit", "World Edit"),
@@ -275,6 +289,8 @@ mod tests {
         ] {
             assert_eq!(recognise(ModKind::Native, &["some-id"], Some(&t.0.join(folder)), None), Some(name), "{folder}");
         }
+        // no such file: nothing is said of a name alone
+        assert_eq!(recognise(ModKind::Native, &["x"], Some(&t.0.join("gone/rusty_boot.dll")), None), None);
         // a DLL on its own (a mod found in the game folder)
         assert_eq!(recognise(ModKind::Native, &["x"], Some(&t.0.join("edit/xinput1_4.dll")), None), Some("World Edit"));
     }
@@ -295,11 +311,14 @@ mod tests {
         put(&t.0, "gardens/src/rusty_core_api.lua", b"-- optional");
         put(&t.0, "gardens/README-wayfarer.md", b"rusty_core wayfarer");
         put(&t.0, "pad/xinput1_4.dll", b"MZ\0XInputGetState\0mods\\eml\\mod.json\0");
+        // another engine's mod that is called like it
+        put(&t.0, "wayfarer/wayfarer.dll", b"MZ\0emf_mod_start\0");
         for (kind, id, folder, page) in [
             (ModKind::Greeneye, "find", "find", Some(100)),
             (ModKind::Eml, "embervale_night_gardens", "gardens", None),
             (ModKind::Native, "xinput1_4-3408ea", "pad", None),
             (ModKind::Greeneye, "wayfarer-maps", "find", None),
+            (ModKind::Emf, "wayfarer", "wayfarer", None),
             (ModKind::Eml, "rusty_core_addon", "gardens", None),
         ] {
             assert_eq!(recognise(kind, &[id], Some(&t.0.join(folder)), page), None, "{id}");
