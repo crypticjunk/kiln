@@ -567,7 +567,33 @@ A `quests/*.json` of the mod's own that names the same NPC wins over both. Playe
 
 ### A workshop, profession label, and preview model of its own (since 1.0)
 
-Set `OwnWorkshop = true` (`"ownWorkshop": true` in `blocks/*.json`) on `RosterBlock` to give a cloned villager a crafting workshop of its own, leaving the base NPC (such as the Fisher) unchanged:
+Set `OwnWorkshop = true` (`"ownWorkshop": true` in `blocks/*.json`) on `RosterBlock` to give a cloned villager a crafting workshop and menu of its own, leaving the base NPC (such as the Fisher) unchanged. Put the villager in `blocks/*.json` with `"clients": "mod"` in `kiln.mod.json` so it is active on the first start on both dedicated servers and clients:
+
+```jsonc
+{
+  "format": 1,
+  "npcs": {
+    "baker": {
+      "name": "Bram",
+      "body": "fisher",
+      "roster": {
+        "ownWorkshop": true,
+        "profession": { "en": "Baker", "de": "Bäcker" },
+        "menu": { "like": "kitchen" },
+        "previewModel": "item:NPC_Townsfolk_Male_Villager_01_Blacksmith"
+      }
+    }
+  },
+  "items": {
+    "sourdough": {
+      "name": "Sourdough Loaf",
+      "recipe": { "station": "baker", "needs": { "Material_T1_Plant_Fibre": 2 } }
+    }
+  }
+}
+```
+
+The same shape works in C# (written to the data folder for the next start):
 
 ```csharp
 var baker = Blocks.Define("baker", new NpcBlock
@@ -593,18 +619,16 @@ Blocks.Define("sourdough", new ItemBlock
 });
 ```
 
-That one field performs all three steps:
-- creates the villager's own workshop (`BlockIds.Derive(mod, "npc-workshop", key)`) and crafting menu on the client, marked as an NPC workshop (`WorkshopResource.isNpc = 1`) with the summon tool's portrait and the profession label so craftsman-missing text and NPC-unlock checks work;
-- writes `NpcResource.workshopId` and `NpcResource.workshopLabel` into the boot roster entry;
-- updates `CraftingInteraction.workshop` / `CraftingInteraction.workshopId` (and `Crafting` when present) on the cloned NPC template.
+Any item, tool (such as a glider), weapon, shield, or armor block can point `Recipe.Station` at the villager by handle or name (`"baker"`, or `"my-mod:baker"` from another mod). That one `OwnWorkshop` field does all three steps: gives the villager its own deterministic workshop and client crafting menu (marked as an NPC workshop with the summon tool's portrait and profession label so craftsman requirements work), updates the villager's roster entry, and points the cloned villager's crafting interaction at that workshop.
 
-- **Profession label (`RosterBlock.Profession`):** localized like `UiText` (a plain string or `{ "en": "...", "de": "..." }`). Omitting it with `OwnWorkshop = true` defaults to the villager's own localized name so it never leaks the base body's label (`"Fisher"`).
+- **Profession label (`RosterBlock.Profession`):** localized like `UiText` (a plain string or `{ "en": "...", "de": "..." }`). Omitting it with `OwnWorkshop = true` defaults to the villager's own localized name so it never shows the base body's label (`"Fisher"`).
 - **Menu tabs (`RosterBlock.Menu`):** borrows tabs and icons from a game menu (`MenuBlock.Like`, or any game workshop id via `MenuBlock.Workshop`, defaulting to the body's workshop), or defines custom tabs with `MenuBlock.Tabs` (recipes named by `RecipeBlock.MenuKey`) and run-time overlays via `StationMenus.DefineForNpc` / `StationMenus.LayersForNpc` (`StationMenus.Find` reads both station and villager layers).
 - **Vendor wares (`NpcBlock.Vendor`):** when `VendorBlock.Workshop` is omitted and `RosterBlock.OwnWorkshop` is `true`, vendor wares register at the villager's own workshop instead of the base body's.
-- **Sharing a game workshop (`RosterBlock.Workshop`):** pass an existing game `"0x…"` id (mutually exclusive with `OwnWorkshop = true`) to share that workshop as before.
-- **Placement preview model (`RosterBlock.PreviewModel`):** sets `equipment.cursorModel` (and `equipment.cursorSkinnedModel`) on the summon tool to `"item:<name>"`, `"item:<name>.<field>"`, a model GUID, or a `.glb`/`.gltf` file in the mod's folder (`kiln cook` picks up `.glb`/`.gltf` paths from `blocks/*.json` automatically).
+- **Sharing a game workshop (`RosterBlock.Workshop`):** pass an existing non-zero game `"0x…"` id (mutually exclusive with `OwnWorkshop = true`) to share that workshop as before.
+- **Placement preview model (`RosterBlock.PreviewModel`):** sets the summon tool's placement ghost (`equipment.cursorModel` / `equipment.cursorSkinnedModel`) to `"item:<name>"`, `"item:<name>.<field>"`, a model GUID, or a `.glb`/`.gltf` file in the mod's folder (`kiln cook` picks up `.glb`/`.gltf` paths from `blocks/*.json` automatically).
 - **Reads:** `NpcHandle` exposes `HasOwnWorkshop`, `WorkshopId`, `WorkshopGuid`, `Profession`, `ProfessionDisplayName` (never null or empty), `ProfessionDisplayNameIn(language)`, `WorkshopLabelTag`, and `PreviewModel`. At runtime, `Knowledge.Npcs` exposes `Workshop`, `WorkshopLabelTag`, `WorkshopLabel`, `WorkshopLabelSource`, and `WorkshopLabelIn(language)`.
-- **Players without the mod and saves without the mod:** an NPC block requires `clients: mod` (the game builds roster entries and cloned templates at start). Removing the mod from a save leaves the villager with no stand-in (Kiln backs up the world before first save and logs the missing villager); a manual station with `OwnWorkshop` keeps a stand-in built from its vanilla starter template (opening its starter's vanilla workshop rather than the missing one).
+- **Players without the mod and saves without the mod:** an NPC block requires `clients: mod` (every player's game builds roster entries and cloned templates at start). Removing the mod from a save leaves the villager with no stand-in (Kiln backs up the world before first save and logs the missing villager; crafted items and summon tools in inventories get item placeholders and restore when the mod returns); a manual station with `OwnWorkshop` keeps a stand-in built from its vanilla starter template.
+- **Not yet tried in a running game:** villager own workshops, localized profession labels in the Survivors list and Summoning Staff tooltip, craftsman-missing recipe tooltips, and placement preview ghosts are verified by static client/server analysis and automated boot-build/host tests, and have not yet been checked in a live client or dedicated server.
 
 ### A combat body for one villager
 

@@ -1748,6 +1748,7 @@ if (materials?.PlacedBy(heldItem) is { } placed) Log.Info($"{placed.Name}: 1 {It
   connected to a 1.0 server ignores the two new recipe keys and still registers the recipe and workshop named after
   `stationItem` (`isNpc = 0`, no custom tooltip profession tag); a 1.0 client connected to a 33.x server handles recipes
   without those keys identically to before (`isNpc = 0`, workshop named after `stationItem` or its menu workshop).
+  Verified in host tests and static client analysis; not yet tried in a live game.
 - **Knowledge**: names and descriptions show at once; a new item needs no `ItemKnowledge` record for them. Its backpack
   "new" mark does (docs/re/content.md 8.4b): Kiln adds the record, and the player object that keeps what the player looked
   at, for every item a mod registers ("New marks").

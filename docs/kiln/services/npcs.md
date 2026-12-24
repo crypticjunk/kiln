@@ -431,7 +431,9 @@ boot-pack syntax and `CraftingInteraction` template rewrite require a 1.0 client
 the explicit `"0x<id>"` `roster.workshop` + template-edit form). A 33.x server with a 1.0 client keeps working unchanged:
 legacy `"0x…"` `roster.workshop` entries load as before and `KnowledgeNpc.WorkshopLabel` returns `null` when absent. On a
 save loaded after removing the mod, villagers get no stand-in (Kiln backs up the world before the first save); manual
-stations with own workshops get a stand-in cloned from their vanilla starter template.
+stations with own workshops get a stand-in cloned from their vanilla starter template. Villager own workshops, profession
+labels, and craftsman-missing tooltips are verified in static analysis and host/boot-build tests, and have not yet been
+tried in a live game or dedicated server.
 
 ### Recruiting and beds
 
