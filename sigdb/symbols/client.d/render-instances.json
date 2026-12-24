@@ -1,7 +1,7 @@
 {
   "format": 1,
   "side": "client",
-  "comment": "Game functions other loaders' mods call or hook, for kiln.gate.functions. Found on client 27410447 and server 27410843.",
+  "comment": "Game functions hosted mods call or hook, for kiln.gate.functions. Found on client 27410447.",
   "symbols": {
     "vfx/DestroyInstance": {
       "comment": "Ends a running effect made with vfx.createInstance.",

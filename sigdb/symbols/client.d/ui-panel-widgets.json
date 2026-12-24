@@ -1,8 +1,7 @@
 {
   "format": 1,
   "side": "client",
-  "extends": "server.d/ui-panel-widgets.json",
-  "comment": "Game functions other loaders' mods call or hook, for kiln.gate.functions. Found on client 27410447 and server 27410843.",
+  "comment": "Game functions hosted mods call or hook, for kiln.gate.functions. Found on client 27410447.",
   "symbols": {
     "ui/LocaText": {
       "comment": "Writes the text for a localization key in the player's language into textOut ({bytes, length, FNV-1a 64 hash}) and returns it. The key is the FNV-1a 32 hash of the 16-byte text id.",
@@ -53,7 +52,7 @@
       ]
     },
     "ui/Slider": {
-      "comment": "Draws the Settings screen's slider row into the current widget; value (f32) is read and written, state (s32) keeps the drag.",
+      "comment": "Draws the Settings screen's slider row into the current widget; value (f32) is read and written, state (s32) keeps the drag. Returns true when the value changed.",
       "find": [
         {
           "pattern": "40 55 53 56 57 41 55 41 56 48 8D AC 24 98 FA FF FF"
@@ -165,7 +164,7 @@
       ]
     },
     "ui/DialogInit": {
-      "comment": "Fills a dialog description with the game's defaults (title, text field, up to a few buttons) before it is drawn.",
+      "comment": "Fills a dialog description with the game's defaults (title, text field, up to a few buttons) before it is drawn and returns desc.",
       "find": [
         {
           "pattern": "48 83 EC 28 0F 10 0D ?? ?? ?? ?? 48 C7 41 30 0A 00 00 00"
@@ -180,6 +179,14 @@
         }
       ]
     },
+    "ui/CloseKeyboard": {
+      "comment": "Closes the platform's on-screen keyboard opened for a text field. Client-only (the server binary has no caller).",
+      "find": [
+        {
+          "pattern": "48 89 5C 24 08 48 89 74 24 18 89 54 24 10 57 48 83 EC 50"
+        }
+      ]
+    },
     "ui/MenuEntryMake": {
       "comment": "Fills one entry of a context menu (0x50 bytes) for an action.",
       "find": [
@@ -189,7 +196,7 @@
       ]
     },
     "ui/MenuButton": {
-      "comment": "Draws one entry of a context menu as its stone button; returns 1 when it was clicked.",
+      "comment": "Draws one entry of a context menu as its stone button; returns true when it was clicked.",
       "find": [
         {
           "pattern": "40 55 53 57 48 8D AC 24 C0 FD FF FF 48 81 EC 40 03 00 00"
@@ -269,7 +276,7 @@
       ]
     },
     "ui/HintDivider": {
-      "comment": "Draws the thin line between two key hints in the current widget. The mod passes (0, 0, 0.5); what the first two numbers are is a guess.",
+      "comment": "Draws the thin 2-unit vertical line between two key hints in the current widget. marginX sets left and right margins, marginY sets top and bottom margins, alpha (0..1) sets opacity.",
       "find": [
         {
           "pattern": "48 8B C4 48 81 EC 98 00 00 00 0F 29 70 E8 48 8D 48 98"

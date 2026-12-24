@@ -3,14 +3,6 @@
   "side": "server",
   "comment": "Game functions other loaders' mods call or hook, for kiln.gate.functions. Found on client 27410447 and server 27410843.",
   "symbols": {
-    "markers/TypeFilterSet": {
-      "comment": "Shows or hides one marker type on the map (the map filter's own switch).",
-      "find": [
-        {
-          "pattern": "85 D2 0F 84 ?? ?? ?? ?? 89 54 24 10 53 48 83 EC 20"
-        }
-      ]
-    },
     "world/PlayerSystem": {
       "comment": "The system that updates every player's actions once a tick. Observe only: no mod hooks its start.",
       "find": [
@@ -36,7 +28,7 @@
       ]
     },
     "world/EntityRecord": {
-      "comment": "Returns the entity's record (its archetype, storage and row), or null when there is no such entity. Several functions have the same body; the signature runs into the next function's first two bytes to be unique.",
+      "comment": "Returns the entity's record (its archetype, storage and row), or null when there is no such entity. Two separate identical bodies exist in the binary (not cross-function ICF); the signature runs into the next function's first two bytes to stay unique.",
       "find": [
         {
           "pattern": "40 53 48 83 EC 20 48 8B 01 89 54 24 38 48 8D 54 24 38 48 8B 58 30 48 8D 8B 48 01 00 00 E8 ?? ?? ?? ?? 48 3B 83 58 01 00 00 73 ?? 48 8B 8B 88 01 00 00 48 8D 04 C1 48 85 C0 74 ?? 48 8B 00 48 83 C4 20 5B C3 33 C0 48 83 C4 20 5B C3 CC CC CC CC 40 53"
@@ -116,7 +108,7 @@
       ]
     },
     "world/GroundQuery": {
-      "comment": "Asks what ground lies under a character. Parameter names are the mods'.",
+      "comment": "Casts a short downward voxel ray under a character (pos.y + 0.25m to -0.5m), writes a 12-byte status/friction result into resultOut (returns resultOut) and optionally writes the hit voxel material id (u8) to material.",
       "find": [
         {
           "pattern": "4C 8B DC 49 89 5B 10 49 89 7B 20 41 56 48 81 EC B0 00 00 00"
@@ -124,7 +116,7 @@
       ]
     },
     "world/WaterDispenserAdd": {
-      "comment": "Registers a water source with the water simulation. desc is 0x18 bytes: f32[3] position, entity id, u32 flow, u8 kind, u8 spare, u8 active. A known id is left as it is.",
+      "comment": "Registers a water source with the water simulation. desc is 0x18 bytes: f32[3] position (mutated in place by adding the simulation origin offset), entity id, u32 flow, u8 kind, u8 spare, u8 active. A known id is left as it is. Callers are ECS systems (jobWorker).",
       "find": [
         {
           "pattern": "48 83 EC 58 F2 0F 10 0A F3 0F 10 15 ?? ?? ?? ?? 48 8B 09"
@@ -132,7 +124,7 @@
       ]
     },
     "world/WaterDispenserToggle": {
-      "comment": "Turns a registered water source on or off; 0 when the id is unknown.",
+      "comment": "Turns a registered water source on or off; returns 0 when the id is unknown. Sole caller is an ECS system (jobWorker).",
       "find": [
         {
           "pattern": "48 89 5C 24 08 57 48 83 EC 20 48 8B 19 41 0F B6 F8 89 54 24 38 48 8D 54 24 38 48 8D 8B D8 E4 03 00"
@@ -140,7 +132,7 @@
       ]
     },
     "world/ServerCursorSystem": {
-      "comment": "A system only the world's owner runs, each tick. Any other sign of \"the world runs here\" serves the mod as well; the parameters' meaning is not known.",
+      "comment": "ECS system that only the world's host runs each tick; takes the standard system context in rcx and returns void.",
       "find": [
         {
           "pattern": "40 55 41 54 48 8D AC 24 D8 E6 FF FF B8 28 1A 00 00"
@@ -156,7 +148,7 @@
       ]
     },
     "@combat/AddToAttribute.call": {
-      "comment": "Adds delta to one attribute (stamina, mana, health...) of a writable attribute component, by the attribute's id hash. combat.costPay calls it for every cost.",
+      "comment": "Adds delta to one attribute (stamina, mana, health...) of a writable attribute component, by the attribute's id hash. combat.costPay calls it for every cost. Separate equal body alongside combat/AttrAdd (no cross-function ICF).",
       "find": [
         {
           "pattern": "E8 {combat/AddToAttribute:rel32} 44 38 6C 24 50 75 ?? 4D 85 F6 74"
@@ -164,7 +156,7 @@
       ]
     },
     "@players/WriteAttributes.call": {
-      "comment": "Returns the writable attribute component of a system's row slot and marks it changed.",
+      "comment": "Returns the writable attribute component of a system's row slot and marks it changed. Separate template instantiation body (no cross-function ICF; all callers operate on Attributes).",
       "find": [
         {
           "pattern": "E8 {players/WriteAttributes:rel32} 48 8D 8F 68 02 00 00 48 89 45 D8"
@@ -172,7 +164,7 @@
       ]
     },
     "@players/WriteMotion.call": {
-      "comment": "Returns the writable movement state (DynamicLocomotion) of a system's row slot and marks it changed.",
+      "comment": "Returns the writable movement state (DynamicLocomotion) of a system's row slot and marks it changed. Separate template instantiation body (no cross-function ICF; callers operate on DynamicLocomotion).",
       "find": [
         {
           "pattern": "E8 {players/WriteMotion:rel32} 80 78 59 01 0F 85 ?? ?? ?? ?? 48 8B 55 E8"
