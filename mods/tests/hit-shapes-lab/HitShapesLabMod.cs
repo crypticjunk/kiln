@@ -518,7 +518,8 @@ public sealed class HitShapesLabMod : Mod
                 {
                     Log.Info($"[{Tag}] LabBots.SetReady skipped: {ex.Message}");
                 }
-                for (var i = 0; i < 40 && !PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay); i++) await Steps(1);
+                // The game says a player is ready only once the voxel tiles around them are there: seconds, not steps.
+                for (var i = 0; i < 1200 && !PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay); i++) await Steps(1);
 
                 // Scale dummy to 1.0 so its Solid capsule (r=0.45 m) does not push the player out of unarmed fist reach.
                 Creatures.Of(dummy).Scale = 1.0f;
@@ -532,6 +533,7 @@ public sealed class HitShapesLabMod : Mod
                 _ = await Teleport.To(player, standPos);
                 await Context.Scheduler.NextTick();
                 await Steps(8);
+                for (var i = 0; i < 600 && !PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay); i++) await Steps(1);
                 var pAfterTp = LivePos(player, standPos);
                 var dAfterTp = LivePos(dummy, dMelee);
                 var shellPosNow = LivePos(shellParts[0].PartEntity, dAfterTp);
@@ -542,11 +544,20 @@ public sealed class HitShapesLabMod : Mod
                 _kbs.Clear();
                 _damaged.Clear();
                 // Attack_Player_Unarmed_Fists_LightChain01 (1.68 s; melee sequence needs no keep-alive or weapon item)
-                var played = Abilities.PlaySequence(player, new Guid("06cb777d-8ee2-4e2c-bb2b-c5626cc01b9e"));
-                await Steps(65);
+                var played = false;
+                var swings = 0;
+                for (; swings < 3 && !_hurts.Any(h => h.Target == dummy); swings++)
+                {
+                    played |= Abilities.PlaySequence(player, new Guid("06cb777d-8ee2-4e2c-bb2b-c5626cc01b9e"));
+                    await Steps(110);
+                }
                 var meleeHurts = _hurts.Where(h => h.Target == dummy).ToList();
                 var meleeDmg = _damaged.Where(d => d.RootTarget == dummy || d.Target == dummy).ToList();
-                Check(played && meleeHurts.Count >= 1 && meleeDmg.Count >= 1 &&
+                // A swing that reaches nothing says nothing about the part it would have hit.
+                if (meleeHurts.Count == 0)
+                    Check(false, $"the bot's fist swings hit nothing (played={played}, swings={swings})");
+                else
+                    Check(played && meleeHurts.Count >= 1 && meleeDmg.Count >= 1 &&
                       shellIds.Contains(meleeHurts[0].Part) &&
                       meleeHurts[0].HitShapeName == "shell" && MathF.Abs(meleeHurts[0].HitShapeDamageFactor - 0.25f) < 0.01f &&
                       meleeDmg[0].HitShapeName == "shell" && meleeDmg[0].Amount > 0,
