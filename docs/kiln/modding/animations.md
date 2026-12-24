@@ -320,8 +320,9 @@ Since 0.2.0-dev.33.28. A state begins at the first picture of its clip. With `"s
 the stride: it begins as far through its clip as the state before it was. **While the two are being faded, neither moves
 on**, so use it with no fade or a very short one (`blendIn` under about 0.1 s). Write the `blendIn` yourself: without the
 key a creature's state fades over 0.2 s with `sync` too, twelve pictures of standing still at 60 a second (only a
-[player's pose](../services/playeranim.md#a-pose-that-keeps-the-step) with `sync` has no fade by itself). For gaits that change while the body keeps
-running, put them into one state with a `blend` and change [its number](#a-creatures-numbers-from-c).
+[player's pose](../services/playeranim.md#a-pose-that-keeps-the-step) with `sync` has no fade by itself). For gaits that
+change while the body keeps running, put them into one state with a `blend` and change
+[its number](#a-creatures-numbers-from-c).
 
 ```json
 "trot": { "clip": "trot", "loop": true, "sync": true, "blendIn": 0 }
