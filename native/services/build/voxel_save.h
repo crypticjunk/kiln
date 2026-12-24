@@ -28,7 +28,7 @@ constexpr size_t header_size = 1 + 256 * 16;
 // in this record's pass, so a record whose terrain isn't loaded costs two reads a column, not one a brick. A missed read
 // still asks the game to load the tile (docs/re/build.md §16); those blocks are read at a later save.
 class DryColumns {
-    static constexpr uint8_t kDry = 2, kRead = 0xff;
+    static constexpr uint8_t kDry = 2, kRead = UINT8_MAX;
     std::unordered_map<uint64_t, uint8_t> seen_;  // the column's misses, or kRead
     static uint64_t key(const Brick& b) { return (uint64_t{static_cast<uint32_t>(b[0])} << 32) | static_cast<uint32_t>(b[2]); }
 

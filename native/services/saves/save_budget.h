@@ -14,7 +14,7 @@ namespace ksaves {
 
 // A world write's result when the container ran out of the buffer: the game's "eof reached" (KeenResult, client 27410447
 // 0x8a3f90).
-inline constexpr uint8_t kResultBufferFull = 11;  // kiln-game-value: KeenResult "eof reached"; a result code, not a layout
+inline constexpr uint8_t kResultBufferFull = 11;  // kiln-game-value: kept: KeenResult "eof reached", a result code
 
 struct WorldSize {
     uint64_t bytes = 0;         // the whole container: what it takes of the buffer
@@ -29,6 +29,7 @@ inline bool read_world_size(const std::filesystem::path& file, WorldSize* out) {
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in) return false;
     const auto end = static_cast<std::streamoff>(in.tellg());
+    // kiln-game-value: kept: the SV2C header of the file the game writes (docs/re/saves.md, "The save buffer")
     uint8_t head[0x30]{};
     if (end < static_cast<std::streamoff>(sizeof head)) return false;
     const auto size = static_cast<uint64_t>(end);
@@ -39,6 +40,7 @@ inline bool read_world_size(const std::filesystem::path& file, WorldSize* out) {
         std::memcpy(&v, p, 4);
         return v;
     };
+    // kiln-game-value: kept: the file's size, its directory's offset and blob count in that header; all checked below
     const uint32_t stored = u32(head + 0x08), at = u32(head + 0x28), count = u32(head + 0x2C);
     // The directory ends the container: 40 bytes, then 20 bytes a blob {name offset from the entry, name length, blob
     // offset, blob size, checksum}, then the names.
