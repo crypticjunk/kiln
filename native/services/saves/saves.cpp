@@ -777,16 +777,24 @@ void apply_staged_restore() {
         logf(KILN_LOG_WARN, "saves: interrupted restore rolled back before startup");
     } else {
         if (!std::filesystem::exists(req, ec)) return;
-        try {
-            transaction.apply(result, stamp_now());
-            result["ok"] = true;
-            result["error"] = "";
-            logf(KILN_LOG_INFO, "saves: restore applied before startup: %s", result["backup"].get<std::string>().c_str());
-        } catch (const std::exception& e) {
-            const bool rolledBack = recover();
-            if (!rolledBack) std::filesystem::remove(req, ec);
-            result["error"] = e.what();
-            logf(KILN_LOG_ERROR, "saves: restore %s: %s", rolledBack ? "rolled back" : "refused", e.what());
+        const auto kiln_parent = g_backups.parent_path();
+        const auto server_root = kiln_parent.filename() == "kiln" ? kiln_parent.parent_path() : kiln_parent;
+        const auto server_marker = server_root / ".kiln-restore.json";
+        if (std::filesystem::exists(server_marker, ec)) {
+            result["error"] = "interrupted launcher/kilnctl restore (.kiln-restore.json) is pending; staged restore refused";
+            logf(KILN_LOG_ERROR, "saves: refusing staged restore while .kiln-restore.json is pending");
+        } else {
+            try {
+                transaction.apply(result, stamp_now());
+                result["ok"] = true;
+                result["error"] = "";
+                logf(KILN_LOG_INFO, "saves: restore applied before startup: %s", result["backup"].get<std::string>().c_str());
+            } catch (const std::exception& e) {
+                const bool rolledBack = recover();
+                if (!rolledBack) std::filesystem::remove(req, ec);
+                result["error"] = e.what();
+                logf(KILN_LOG_ERROR, "saves: restore %s: %s", rolledBack ? "rolled back" : "refused", e.what());
+            }
         }
     }
     result["finished"] = stamp_now();

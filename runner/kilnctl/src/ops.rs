@@ -536,10 +536,22 @@ fn backups(inst: &Instance) -> Vec<PathBuf> {
 /// archive. Restore with the server stopped: `tar -xzf <backup> -C <dir>`.
 pub fn backup(inst: &Instance) -> Result<PathBuf> {
     // one with another prefix too (a host's panel started it): a restore is never taken back under a running server
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
     let running = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next());
     if running.is_none() {
-        if let Some(line) = kiln_manage::server::backup::settle_restore(&inst.dir, &inst.backup_dir, &inst.name)? {
-            println!("note: {line}");
+        match kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped) {
+            Ok(Some(line)) => println!("note: {line}"),
+            Ok(None) => {}
+            Err(e) if e.code == kiln_manage::ErrorCode::Conflict && stopped().is_err() => {}
+            Err(e) => return Err(e.into()),
         }
     }
     let save = save_dir(inst);
@@ -550,6 +562,7 @@ pub fn backup(inst: &Instance) -> Result<PathBuf> {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
+    let _server_lock = kiln_manage::saves::server_lock(&inst.backup_dir, &inst.name)?;
     let stamp = util::stamp(SystemTime::now());
     let mut file = inst.backup_dir.join(format!("{}-savegame-{stamp}.tar.gz", inst.name));
     let mut n = 1;
@@ -669,6 +682,23 @@ pub fn update(inst: &Instance, a: UpdateArgs) -> Result<()> {
         stop(inst, None)?;
     }
     println!("== backup");
+    // A restore cut short right after moving savegame aside leaves save_dir missing: settle it first so the update
+    // backs up the real world rather than skipping the backup.
+    let stopped = || {
+        if let Some(p) = procs::find_server(&inst.prefix).or_else(|| procs::servers_in_dir(&inst.dir).into_iter().next()) {
+            return Err(kiln_manage::Error::new(
+                kiln_manage::ErrorCode::Conflict,
+                format!("{} is running (pid {p})", inst.name),
+            ));
+        }
+        Ok(())
+    };
+    if stopped().is_ok() {
+        let _held = crate::lock::hold()?;
+        if let Some(line) = kiln_manage::server::backup::settle_restore_checked(&inst.dir, &inst.backup_dir, &inst.name, &stopped)? {
+            println!("note: {line}");
+        }
+    }
     // the one step of an update that may use the launcher's data root (a backup_dir inside it): the lock for that step
     let backup = if save_dir(inst).is_dir() { Some({ let _held = crate::lock::hold()?; backup(inst)? }) } else {
         println!("no savegame yet; nothing to back up");

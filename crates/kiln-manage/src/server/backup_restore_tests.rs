@@ -1362,3 +1362,73 @@ fn settle_restore_handles_existing_bad_marker_and_refuses_symlink_marker() {
         assert!(target.exists(), "symlink target must not be touched");
     }
 }
+
+/// `settle_restore_checked` re-checks that the server is stopped after acquiring `server_lock` and `new_build_lock`.
+#[test]
+fn settle_restore_checked_rechecks_stopped_under_lock_and_respects_new_build_lock() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let today = s.everything();
+    let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+        s.start().unwrap();
+        false
+    }));
+    assert!(gone);
+    // Server started between caller's check and taking the lock: must refuse without moving anything.
+    let e = settle_restore_checked(
+        &s.dir, &s.backups(), "local",
+        &|| Err(Error::new(ErrorCode::Conflict, "server started")),
+    ).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(s.dir.join(MARKER).exists());
+
+    // Holding new-build/.lock must block settle_restore too.
+    let core_lock = crate::saves::new_build_lock(&s.dir).unwrap().expect("kiln dir exists");
+    let e = settle_restore(&s.dir, &s.backups(), "local").unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    assert!(s.dir.join(MARKER).exists());
+    drop(core_lock);
+
+    s.start().unwrap();
+    assert_eq!(s.everything(), today);
+}
+
+/// Tarball creation holds `server_lock`, restores hold `new_build_lock`, and both restore and world reset refuse while
+/// Kiln.Saves has an active staged restore marker (`kiln/backups/restore.active.json`).
+#[test]
+fn server_backup_restore_and_reset_respect_locks_and_native_active_marker() {
+    let s = Server::new();
+    let name = s.backup();
+    s.play_on();
+    let before = s.everything();
+
+    // create() holds server_lock
+    let held = crate::saves::server_lock(&s.backups(), "local").unwrap();
+    let e = create(&s.instance, &mut crate::task::NoProgress).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    drop(held);
+
+    // restore() holds new_build_lock
+    let core_lock = crate::saves::new_build_lock(&s.dir).unwrap().expect("kiln dir exists");
+    let e = s.restore(&name).0.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Busy, "{}", e.message);
+    assert_eq!(s.everything(), before);
+    drop(core_lock);
+
+    // Kiln.Saves restore.active.json blocks both restore() and reset_world()
+    let active = s.dir.join("kiln/backups/restore.active.json");
+    std::fs::create_dir_all(active.parent().unwrap()).unwrap();
+    std::fs::write(&active, b"{}").unwrap();
+    let e = s.restore(&name).0.unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(e.message.contains("restore.active.json"), "{}", e.message);
+    let e = crate::server::reset::reset_world(&s.instance, &mut crate::task::NoProgress).unwrap_err();
+    assert_eq!(e.code, ErrorCode::Conflict, "{}", e.message);
+    assert!(e.message.contains("restore.active.json"), "{}", e.message);
+    assert_eq!(s.get(SAVE), b"world of today");
+    std::fs::remove_file(&active).unwrap();
+
+    s.restore(&name).0.unwrap();
+    s.assert_restored();
+}

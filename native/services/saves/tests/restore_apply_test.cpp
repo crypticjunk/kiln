@@ -343,6 +343,11 @@ int main() {
     apply_staged_restore();
     assert(old_pair() && !fs::exists(request));
     g_client = false;
+    fixture();
+    write(root / ".kiln-restore.json", "{}");
+    apply_staged_restore();
+    assert(old_pair() && fs::exists(request));
+    fs::remove(root / ".kiln-restore.json");
     interruptions();
     return failed ? 1 : 0;
 }

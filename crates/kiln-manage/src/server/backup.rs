@@ -252,11 +252,21 @@ pub fn create(instance: &ServerInstance, progress: &mut dyn Progress) -> Result<
         let folder = r.get("folder").and_then(|f| f.as_str()).unwrap_or_default().to_string();
         return list(instance)?.into_iter().find(|b| b.name == folder).ok_or_else(|| Error::new(ErrorCode::Internal, format!("backup {folder} not found after creating it")));
     }
+    let stopped = || match super::run::pid(instance) {
+        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {p})"))),
+        None => Ok(()),
+    };
     if super::run::pid(instance).is_none() {
-        if let Some(line) = settle_restore(instance.local_dir()?, &backup_dir(instance)?, mods_off_id(instance))? {
-            progress.report(None, &line);
+        match settle_restore_checked(instance.local_dir()?, &backup_dir(instance)?, mods_off_id(instance), &stopped) {
+            Ok(Some(line)) => progress.report(None, &line),
+            Ok(None) => {}
+            // If the server started between the pid check and taking the lock, skip settling and let tarball back up live.
+            Err(e) if e.code == ErrorCode::Conflict && super::run::pid(instance).is_some() => {}
+            Err(e) => return Err(e),
         }
     }
+    let b = backup_dir(instance)?;
+    let _lock = crate::saves::server_lock(&b, mods_off_id(instance))?;
     tarball(instance, &super::run::save_dir(instance)?, false, progress)
 }
 
@@ -356,8 +366,13 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
         progress.report(Some(1.0), "staged: restart the server to restore it");
         return Ok(());
     }
+    let stopped = || match super::run::pid(instance) {
+        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
+        None => Ok(()),
+    };
+    check_no_native_restore_active(&server)?;
     // else the next start would take this restore back with the one that was cut short
-    if let Some(line) = settle_restore(&server, &backup_dir(instance)?, mods_off_id(instance))? {
+    if let Some(line) = settle_restore_checked(&server, &backup_dir(instance)?, mods_off_id(instance), &stopped)? {
         progress.report(None, &line);
         if !list(instance)?.iter().any(|b| b.name == name) {
             // asked for was what that restore had put aside: it is back in place
@@ -370,10 +385,6 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
         let id = name.strip_prefix(MODS_OFF).or_else(|| name.strip_prefix(MODS_OFF_RESTORE)).unwrap_or(name);
         let dir = backup_dir(instance)?;
         progress.report(Some(0.1), &format!("restoring {name}: the save and Kiln's world records, file by file"));
-        let stopped = || match super::run::pid(instance) {
-            Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-            None => Ok(()),
-        };
         let before = crate::saves::restore_server(&dir, mods_off_id(instance), &crate::saves::server_backup_dirs(&server, &save), id, &stopped)?;
         progress.report(Some(1.0), &format!("restored {name}; what it replaced is backed up in {}",
             crate::saves::server_store_dir(&dir, mods_off_id(instance)).join(&before.id).display()));
@@ -381,11 +392,9 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
     }
     if b.by_core() {
         let id = [NEW_BUILD_RESTORE, NEW_BUILD, MISSING_CONTENT].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name);
+        let dir = backup_dir(instance)?;
         progress.report(Some(0.1), &format!("restoring {name}: the save and Kiln's world records, file by file"));
-        let stopped = || match super::run::pid(instance) {
-            Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-            None => Ok(()),
-        };
+        let _lock = crate::saves::server_lock(&dir, mods_off_id(instance))?;
         let before = crate::saves::restore_server_new_build(&server, &crate::saves::server_backup_dirs(&server, &save), id, &stopped)?;
         progress.report(Some(1.0), &format!("restored {name}; what it replaced is backed up in {}",
             crate::saves::new_build_dir(&server).join(&before.id).display()));
@@ -398,10 +407,6 @@ pub fn restore(instance: &ServerInstance, name: &str, progress: &mut dyn Progres
         "kilnctl" => Source::Tarball(folder.join(name)),
         "replaced" => Source::Replaced(folder.join(name)),
         _ => Source::KilnSaves(server.join("kiln/backups").join(name)),
-    };
-    let stopped = || match super::run::pid(instance) {
-        Some(p) => Err(Error::new(ErrorCode::Conflict, format!("stop the server to restore this backup (it runs again, pid {p})"))),
-        None => Ok(()),
     };
     progress.report(Some(0.1), &format!("unpacking {name}; nothing is changed yet"));
     let said = restore_over(&server, &save, &folder, mods_off_id(instance), &source, &stopped, progress)?;
@@ -465,9 +470,12 @@ fn restore_over(server: &Path, save: &Path, backups: &Path, id: &str, source: &S
             disk connected?)", save.display()))));
     }
     std::fs::create_dir_all(backups).map_err(crate::util::io_at(backups, "creating")).map_err(unchanged)?;
-    // the saves' lock of the server: no other restore, backup or reset meanwhile, and a start is refused
+    // the saves' lock of the server (then the core's new-build lock): no other restore, backup or reset meanwhile,
+    // and a start is refused
     let _lock = crate::saves::server_lock(backups, id).map_err(unchanged)?;
+    let _core = crate::saves::new_build_lock(server).map_err(unchanged)?;
     stopped().map_err(unchanged)?;
+    check_no_native_restore_active(server).map_err(unchanged)?;
     // what a restore that was killed left: copies of a backup only
     remove_staging(server, progress);
     let staging = server.join(format!("{STAGING}{}", crate::util::uuid_v4()?));
@@ -950,12 +958,52 @@ fn forget_restore<'a>(server: &Path, moved: impl Iterator<Item = &'a Path>) -> R
     Ok(())
 }
 
+/// Refuses overwriting a server's save or world records while Kiln.Saves has an interrupted staged restore
+/// (`kiln/backups/restore.active.json`) waiting to roll back at the next server start.
+pub(super) fn check_no_native_restore_active(server: &Path) -> Result<()> {
+    let active = server.join("kiln/backups/restore.active.json");
+    if there(&active) {
+        return Err(Error::new(
+            ErrorCode::Conflict,
+            format!(
+                "Kiln.Saves has an interrupted staged restore pending ({}): start the server once so Kiln.Saves can \
+                 finish rolling it back before restoring or resetting the world",
+                active.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn dir_stopped(server: &Path) -> Result<()> {
+    #[cfg(unix)]
+    if let Some(pid) = super::procs::servers_in_dir(server).into_iter().next() {
+        return Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {pid})")));
+    }
+    #[cfg(windows)]
+    if let Some(p) = crate::proc::find_exe_readable(server, super::game::EXE) {
+        return Err(Error::new(ErrorCode::Conflict, format!("the server is running (pid {})", p.pid)));
+    }
+    Ok(())
+}
+
 /// Takes back a restore of the stopped server in `server` that was cut short (a power cut, a Kiln that was killed) and
 /// says so; None when there was none. What the restore had put aside goes back to its place. What is there now (the
 /// backup's copy) moves to a `before-restore-<stamp>` folder of its own first: nothing is deleted. A world that changed
 /// since the cut ([`save_changed_since_cut`]) stays instead, and what the restore had put aside stays on the Backups
 /// list. An error: not everything is back, the marker stays, and the next call goes on.
 pub fn settle_restore(server: &Path, backups: &Path, id: &str) -> Result<Option<String>> {
+    settle_restore_checked(server, backups, id, &|| dir_stopped(server))
+}
+
+/// Like [`settle_restore`], re-checking `stopped` under both `server_lock` and `new_build_lock` before reading or
+/// moving anything so a server started in the meantime is never written under.
+pub fn settle_restore_checked(
+    server: &Path,
+    backups: &Path,
+    id: &str,
+    stopped: &dyn Fn() -> Result<()>,
+) -> Result<Option<String>> {
     let path = server.join(MARKER);
     if !there(&path) {
         return Ok(None);
@@ -963,8 +1011,11 @@ pub fn settle_restore(server: &Path, backups: &Path, id: &str) -> Result<Option<
     if is_link(&path) {
         return Err(Error::new(ErrorCode::Refused, format!("{} is a link, not a restore record", path.display())));
     }
-    // a restore that is still at work holds it
+    // a restore that is still at work holds it; acquire server_lock -> new_build_lock in fixed order
     let _lock = crate::saves::server_lock(backups, id)?;
+    let _core = crate::saves::new_build_lock(server)?;
+    stopped()?;
+    dir_stopped(server)?;
     if is_link(&path) {
         return Err(Error::new(ErrorCode::Refused, format!("{} is a link, not a restore record", path.display())));
     }
