@@ -1002,10 +1002,25 @@ pub(super) fn recover_pending_locked(
     let store = client_store(dirs, install, active_profile(dirs, install));
     let all_dirs = with_kiln_world_dirs(install, saves);
 
-    let mut played = None;
+    // Since the crash the game may have run without Kiln: what neither set holds is copied before it is replaced, into a
+    // backup that is never pruned, for it is the only copy. A recovery that was itself cut short made that copy already.
+    let earlier = super::backups_in(&store).into_iter().map(|(_, m)| m).find(|m| {
+        m.backup.note.as_deref() == Some(PLAYED_NOTE)
+            && !journal.started.is_empty()
+            && m.backup.created >= journal.started
+    });
+    let mut held: BTreeSet<(&str, &str, &str)> = from_set.iter().chain(to_set.iter().flatten())
+        .flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())).collect();
+    held.extend(earlier.iter().flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())));
+    let played = if every_live_file_in(install, saves, &held)? {
+        earlier.as_ref().map(|m| m.backup.id.clone())
+    } else {
+        Some(backup_into(&store, &all_dirs, BackupReason::Manual, Some(PLAYED_NOTE), None, None)?.id)
+    };
+
     let from_whole = match (&from_set, forward) {
         // The outgoing set is damaged: the safety backup made right before the switch holds the same saves. What is
-        // live now goes into a backup of its own first (restore_in), and stays where the safety backup has no file.
+        // live now stays where the safety backup has no file.
         (Err(damaged), false) => {
             still_stopped()?;
             super::restore_in(&store, &all_dirs, &journal.backup_id).map_err(|e| {
@@ -1025,21 +1040,6 @@ pub(super) fn recover_pending_locked(
             true
         }
         _ => {
-            // Since the crash the game may have run without Kiln: what neither set holds is copied before it is replaced.
-            // A recovery that was itself cut short made that copy already.
-            let earlier = super::backups_in(&store).into_iter().map(|(_, m)| m).find(|m| {
-                m.backup.note.as_deref() == Some(PLAYED_NOTE)
-                    && !journal.started.is_empty()
-                    && m.backup.created >= journal.started
-            });
-            let mut held: BTreeSet<(&str, &str, &str)> = from_set.iter().chain(to_set.iter().flatten())
-                .flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())).collect();
-            held.extend(earlier.iter().flat_map(|m| &m.entries).map(|e| (e.dir.as_str(), e.rel.as_str(), e.sha256.as_str())));
-            played = if every_live_file_in(install, saves, &held)? {
-                earlier.as_ref().map(|m| m.backup.id.clone())
-            } else {
-                Some(backup_into(&store, &all_dirs, BackupReason::ProfileSwap, Some(PLAYED_NOTE), None, None)?.id)
-            };
             let (dir, set) = if forward {
                 (Some(to_path.as_path()), to_set.as_ref().ok().and_then(Option::as_ref))
             } else {
@@ -1051,9 +1051,6 @@ pub(super) fn recover_pending_locked(
     };
     // what the switch moved aside is the outgoing owner's: removed only when that owner's saves are whole elsewhere
     cleanup_swap_temps(install, saves, !from_whole);
-    if let Some(id) = &played {
-        let _ = prune_in(&store, Some(id));
-    }
     let state = SavesOwnerState {
         format: 1,
         game_id: install.id.clone(),
@@ -2621,5 +2618,46 @@ mod tests {
         crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &kept[0].id).unwrap();
         assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), b"SV2C-hours-of-play");
         assert_eq!(std::fs::read(env.remote.join("world3.ksd")).unwrap(), b"SV2C-a-new-world");
+    }
+
+    #[test]
+    fn what_was_played_since_an_interrupted_switch_is_never_pruned() {
+        let (env, own) = two_worlds("played-kept");
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        recover(&env).unwrap().unwrap();
+        // the launches of the next weeks, each with a backup of its own
+        for n in 0..crate::saves::KEEP + 2 {
+            std::fs::write(env.remote.join("world0.ksd"), format!("SV2C-later-{n}")).unwrap();
+            crate::saves::backup_from(&env.dirs, &env.install, &env.saves, BackupReason::Launch, None, None).unwrap();
+        }
+        assert!(found_in(&env.dirs.root, b"SV2C-hours-of-play"), "the only copy of the hours played was pruned");
+    }
+
+    #[test]
+    fn settling_a_switch_does_not_prune_the_backup_the_player_restores() {
+        let (env, own) = two_worlds("wanted-pruned");
+        for n in 0..crate::saves::KEEP {
+            std::fs::write(env.remote.join("world0.ksd"), format!("SV2C-launch-{n}")).unwrap();
+            crate::saves::backup_from(&env.dirs, &env.install, &env.saves, BackupReason::Launch, None, None).unwrap();
+        }
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        // the oldest one on the list
+        let wanted = crate::saves::backups(&env.dirs, &env.install).unwrap().pop().unwrap();
+        crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &wanted.id).unwrap();
+        assert!(std::fs::read(env.remote.join("world0.ksd")).unwrap().starts_with(b"SV2C-launch-"));
+    }
+
+    #[test]
+    fn a_damaged_set_replaced_by_the_safety_backup_names_what_was_played() {
+        let env = cut_and_damaged("set-damaged-said");
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-new-world").unwrap();
+        let said = recover(&env).unwrap().unwrap();
+        let played = crate::saves::backups(&env.dirs, &env.install).unwrap().into_iter()
+            .find(|b| b.note.as_deref() == Some(PLAYED_NOTE)).unwrap_or_else(|| panic!("{said}"));
+        assert!(said.contains(&format!("are in backup {}", played.id)), "{said}");
     }
 }
