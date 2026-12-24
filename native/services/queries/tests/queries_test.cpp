@@ -413,6 +413,9 @@ static void write_seen(void* resource, const int64_t* position) {
         std::memcpy(last_position, position, sizeof last_position);
     }
 }
+static ColliderCollectResult collider_collect_result{true, false, true, nullptr, {}};
+static int collider_collect_calls = 0;
+
 namespace kq {
 void resolve_collider_volume() {}
 bool check_collider_residency(const Clock&, uint32_t, const KilnVec3&, const KilnVec3&) {
@@ -422,6 +425,14 @@ bool check_collider_residency(const Clock&, uint32_t, const KilnVec3&, const Kil
 }
 VolumeResult check_collider_volume(const KilnQueryEntityRequest&, const KilnEntity*, uint32_t) {
     return collider_result;
+}
+ColliderCollectResult query_collider_volume(const KilnQueryEntityRequest& req) {
+    ++collider_collect_calls;
+    ColliderCollectResult out = collider_collect_result;
+    if (out.ok && req.exclude) {
+        out.entities.erase(std::remove(out.entities.begin(), out.entities.end(), req.exclude), out.entities.end());
+    }
+    return out;
 }
 bool seh_copy(uintptr_t address, void* out, size_t n) { return fake_read(address, out, n); }
 bool seh_write(uintptr_t address, const void* in, size_t n) { return fake_write(address, in, n); }
@@ -2389,6 +2400,89 @@ static void private_volume_contacts() {
     CHECK(!classify(2, false).known);
     CHECK(classify(3, false).occupied); // static world contact has no entity id and is never excluded
     CHECK(!classify(4, true).known);
+
+    // collect_collider_entities: omits entity 0 (terrain/world), omits excluded entity, deduplicates multi-collider hits
+    uint8_t multi[5][104]{};
+    const uint32_t raw[]{0, 42, 16, 42, 99};
+    for (int i = 0; i < 5; ++i) std::memcpy(multi[i] + 4, &raw[i], 4);
+    std::vector<KilnEntity> collected;
+    CHECK(kq::collect_collider_entities(&multi[0][0], 5, 5, 104, 4, 16, collected));
+    CHECK((collected == std::vector<KilnEntity>{42, 99}));
+    CHECK(!kq::collect_collider_entities(&multi[0][0], 6, 5, 104, 4, 0, collected));
+}
+
+static void test_colliders_by() {
+    service_start(kRayMinLengthBits);
+    ++service_step;
+    static std::map<KilnEntity, KilnVec3> pos_map;
+    pos_map = {
+        {10, {8, 0, 0}},
+        {20, {3, 0, 0}},
+        {30, {9, 0, 9}},  // distance ~12.73 m (inside 10x10x10 box, outside r=10 sphere)
+    };
+    service_world.position = [](KilnEntity id, KilnVec3* p) -> KilnResult {
+        const auto it = pos_map.find(id);
+        if (it == pos_map.end()) return KILN_ERR_NOT_FOUND;
+        *p = it->second;
+        return KILN_OK;
+    };
+    collider_collect_result = {true, false, true, nullptr, {10, 20, 30}};
+    collider_collect_calls = 0;
+
+    KilnQueryEntityRequest req{};
+    req.size = sizeof req;
+    req.shape = KILN_QUERY_SHAPE_BOX;
+    req.center = {0, 0, 0};
+    req.half_extents = {300, 1, 1};
+    KilnEntity ids[8]{};
+    KilnQueryEntityResult out{sizeof out};
+
+    // Bounds & validation
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_INVALID_ARGUMENT);
+    req.shape = KILN_QUERY_SHAPE_SPHERE;
+    req.radius = 257;
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_INVALID_ARGUMENT);
+
+    // Box keeps all overlapping colliders sorted nearest origin first
+    req.shape = KILN_QUERY_SHAPE_BOX;
+    req.half_extents = {10, 10, 10};
+    req.exclude = 0;
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
+    CHECK(out.total == 3 && out.written == 3 && ids[0] == 20 && ids[1] == 10 && ids[2] == 30);
+
+    // Sphere filters corner hit (30 at 12.73 m) while keeping 20 and 10 nearest first
+    req.shape = KILN_QUERY_SHAPE_SPHERE;
+    req.radius = 10;
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
+    CHECK(out.total == 2 && out.written == 2 && ids[0] == 20 && ids[1] == 10);
+
+    // Exclude skips entity 20
+    req.exclude = 20;
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_OK && out.ok == 1);
+    CHECK(out.total == 1 && out.written == 1 && ids[0] == 10);
+
+    // Truncation reports total > written
+    req.exclude = 0;
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 1, &out) == KILN_OK && out.ok == 1);
+    CHECK(out.total == 2 && out.written == 1 && ids[0] == 20);
+
+    // Inside-program guard refuses with KILN_ERR_WRONG_THREAD + InsideProgram
+    service_world.in_program = [] { return world_in_program; };
+    world_in_program = 1;
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_WRONG_THREAD);
+    CHECK(std::string(out.reason.ptr, out.reason.len) == "InsideProgram");
+    world_in_program = 0;
+
+    // Unavailable propagates KILN_ERR_UNAVAILABLE
+    collider_collect_result = {false, true, false, "ColliderQueryUnavailable", {}};
+    out = {sizeof out};
+    CHECK(kTable.colliders_by(1, &req, ids, 8, &out) == KILN_ERR_UNAVAILABLE);
+    collider_collect_result = {true, false, true, nullptr, {}};
 }
 
 int main() {
@@ -2419,6 +2513,7 @@ int main() {
     test_water();
     test_water_writes();
     test_water_lakes();
+    test_colliders_by();
     g_fakes.clear();
     kiln::gate::functions::bind(nullptr);
     g_gf.reset();

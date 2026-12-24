@@ -767,7 +767,14 @@
       "inputs": {
         "capabilities": ["kiln.queries"]
       },
-      "api": ["Queries.CheckBodyPlacement", "Queries.RevalidateBodyPlacement"],
+      "api": [
+        "Queries.CheckBodyPlacement",
+        "Queries.RevalidateBodyPlacement",
+        "Queries.CollidersInBox",
+        "Queries.CollidersInSphere",
+        "Queries.PropsInBox",
+        "Queries.PropsInSphere"
+      ],
       "evidence": [
         "sigdb/symbols/server.d/placement-colliders.json:82-96",
         "native/services/queries/placement_colliders.cpp:35-55",
