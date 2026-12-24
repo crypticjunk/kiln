@@ -3092,6 +3092,18 @@
           "joinedClient": "serverOnly",
           "min": 0,
           "max": 255
+        },
+        "visibilityRange": {
+          "id": 47,
+          "since": "1.0.0",
+          "kind": "float",
+          "applies": "now",
+          "ops": "number",
+          "readOnly": false,
+          "joinedClient": "serverOnly",
+          "min": 0,
+          "max": 3.4028234663852886e+38,
+          "unit": "m"
         }
       },
       "retired": {},
@@ -20779,7 +20791,8 @@
           "symbol": "world/ObserverList",
           "modes": [
             "observe",
-            "before"
+            "before",
+            "after"
           ],
           "taps": [],
           "thread": "any",
@@ -36862,6 +36875,66 @@
           "stackArgs": 0,
           "tapMasks": [],
           "capability": "markers.map_pin_size",
+          "tapCapabilities": [],
+          "callingConvention": "win64",
+          "sret": false
+        },
+        "world.relevanceScalar": {
+          "id": 675,
+          "since": "1.0.0",
+          "kind": "function",
+          "side": "both",
+          "stability": "internal",
+          "symbol": "world/RelevanceScalar",
+          "modes": [
+            "observe",
+            "before",
+            "after"
+          ],
+          "taps": [],
+          "thread": "jobWorker",
+          "params": [
+            "track:constOpaquePtr@rcx",
+            "masks:opaquePtr@rdx",
+            "position:constOpaquePtr@r8",
+            "thresholds:constOpaquePtr@r9",
+            "observers:constOpaquePtr@stack0"
+          ],
+          "returns": "void",
+          "returnSize": 0,
+          "stackArgs": 1,
+          "tapMasks": [],
+          "capability": "world.relevance_range",
+          "tapCapabilities": [],
+          "callingConvention": "win64",
+          "sret": false
+        },
+        "world.relevanceAvx2": {
+          "id": 676,
+          "since": "1.0.0",
+          "kind": "function",
+          "side": "both",
+          "stability": "internal",
+          "symbol": "world/RelevanceAvx2",
+          "modes": [
+            "observe",
+            "before",
+            "after"
+          ],
+          "taps": [],
+          "thread": "jobWorker",
+          "params": [
+            "track:constOpaquePtr@rcx",
+            "masks:opaquePtr@rdx",
+            "position:constOpaquePtr@r8",
+            "thresholds:constOpaquePtr@r9",
+            "observers:constOpaquePtr@stack0"
+          ],
+          "returns": "void",
+          "returnSize": 0,
+          "stackArgs": 1,
+          "tapMasks": [],
+          "capability": "world.relevance_range",
           "tapCapabilities": [],
           "callingConvention": "win64",
           "sret": false

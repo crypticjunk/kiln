@@ -35,7 +35,8 @@ static const std::pair<const char*, const char*> kAttrGearRows[] = {
 // spells-registry-builder (32.37): a spell item's links, writable (placedTemplate was a proven read-only row) or new; unproven
 // with the stamp's reason until a lab proves them on a build, then mapped there
 static const std::pair<const char*, const char*> kSpellsRows[] = {
-    {"items", "placedTemplate"}, {"items", "ability"}, {"items", "debuff"}, {"items", "debuffDuration"}, {"items", "bonus.shroudTime"}};
+    {"items", "placedTemplate"}, {"items", "ability"}, {"items", "debuff"}, {"items", "debuffDuration"}, {"items", "bonus.shroudTime"},
+    {"creatures", "visibilityRange"}};
 
 static bool attr_gear_row(const std::string& q) {
     for (const auto& [reg, field] : kAttrGearRows)

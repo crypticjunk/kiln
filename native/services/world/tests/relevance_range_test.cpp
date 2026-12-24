@@ -1,0 +1,595 @@
+// SPDX-License-Identifier: MIT
+// Host test for kiln.world.relevance (relevance_range_core.h): runs under ASan/UBSan and ThreadSanitizer.
+// Covers: scalar & AVX2 path parity, adaptive send_state.factor, player second streaming point (hot point),
+// +-2 m hysteresis, several players at different distances simultaneously, alwaysRelevant preservation,
+// farCulling custom expansion & narrowing & 0/unset game rule, large ranges with warning & no cap (up to FLT_MAX
+// and extreme int32 coordinates), entity ID reuse, hot reload & mod unload, registry vs block layer precedence,
+// hosted world server-only isolation, lazy hook activation, live readback, fail-closed fault isolation, and TSan
+// multi-threaded workers racing with server observer refreshes.
+#include <atomic>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <thread>
+#include <vector>
+
+#include "../relevance_range_core.h"
+
+namespace {
+
+using namespace kw_rel;
+
+Layout make_layout() {
+    Layout l{};
+    l.track_flags = 0x0d;
+    l.relmasks_pred_inv = 0x04;
+    l.observers_count = 0x204;
+    l.observers_entries = 0x04;
+    l.observer_slot = 0x14;
+    l.observer_pos_z = 0x08;
+    l.observer_hot_x = 0x0c;
+    l.observer_hot_z = 0x10;
+    l.observer_stride = 0x20;
+    l.observer_normal_radius = 0x18;
+
+    l.storage_entities = 0x148;
+    l.map_bits = 0x08;
+    l.map_cap = 0x10;
+    l.map_keys = 0x28;
+    l.map_values = 0x40;
+    l.map_count = 0x54;
+    l.reg_templates = 0x30;
+    l.entity_id = 0x10;
+    l.record_template = 0x28;
+
+    l.tinfo_always_relevant = 0xa4;
+    l.tinfo_far_culling = 0xa5;
+    return l;
+}
+
+struct FakeObservers {
+    alignas(16) uint8_t bytes[0x220]{};
+
+    void clear() { std::memset(bytes, 0, sizeof bytes); }
+    void set_count(uint8_t c, const Layout& l) { bytes[l.observers_count] = c; }
+    void set_entry(uint8_t idx, uint8_t slot, int32_t px, int32_t pz, int32_t hx, int32_t hz, float factor,
+                   const Layout& l) {
+        uint8_t* e = bytes + l.observers_entries + static_cast<size_t>(idx) * static_cast<size_t>(l.observer_stride);
+        std::memcpy(e + 0, &px, 4);
+        std::memcpy(e + l.observer_pos_z, &pz, 4);
+        std::memcpy(e + l.observer_hot_x, &hx, 4);
+        std::memcpy(e + l.observer_hot_z, &hz, 4);
+        e[l.observer_slot] = slot;
+        const float normal_r = 100.0f * factor;
+        const float far_r = 200.0f * factor;
+        std::memcpy(e + l.observer_normal_radius, &normal_r, 4);
+        std::memcpy(e + l.observer_normal_radius + 4, &far_r, 4);
+    }
+};
+
+struct FakeTrack {
+    uint8_t bytes[0x20]{};
+    void set(uint32_t eid, uint8_t flags, const Layout& l) {
+        std::memset(bytes, 0, sizeof bytes);
+        std::memcpy(bytes, &eid, 4);
+        bytes[l.track_flags] = flags;
+    }
+};
+
+struct FakeMasks {
+    uint8_t bytes[0x10]{};
+    void set(uint16_t cur_inv, uint16_t pred_inv, const Layout& l) {
+        std::memset(bytes, 0, sizeof bytes);
+        std::memcpy(bytes + 0, &cur_inv, 2);
+        std::memcpy(bytes + l.relmasks_pred_inv, &pred_inv, 2);
+    }
+    uint16_t cur_inv() const {
+        uint16_t v = 0;
+        std::memcpy(&v, bytes, 2);
+        return v;
+    }
+    uint16_t pred_inv(const Layout& l) const {
+        uint16_t v = 0;
+        std::memcpy(&v, bytes + l.relmasks_pred_inv, 2);
+        return v;
+    }
+};
+
+// Simulates the game's original RelevanceScalar and RelevanceAvx2 functions (100 m normal, 200 m far, alwaysRelevant).
+void vanilla_relevance(const FakeTrack& trk, FakeMasks& masks, const int32_t pos[3], const FakeObservers& obs,
+                       const Layout& l) {
+    const uint8_t flags = trk.bytes[l.track_flags];
+    if (flags & 1u) {
+        const uint16_t zero = 0;
+        std::memcpy(masks.bytes, &zero, 2);
+        return;
+    }
+    const float base_r = (flags & 2u) ? 200.0f : 100.0f;
+    const uint16_t prev = masks.cur_inv();
+    apply_custom_range(prev, masks.bytes, 0, pos, obs.bytes, l, base_r);
+}
+
+// Simulates both hooked paths (scalar & AVX2) using identical Before+After logic as relevance_range.cpp.
+struct SimulatedPipeline {
+    explicit SimulatedPipeline(Layout lay) : l(lay) {}
+    Layout l;
+    RuleTable rules;
+    EntitySnapshot snap;
+    bool hooked = false;
+    bool faulted = false;
+    std::atomic<uint64_t> scalar_hits{0};
+    std::atomic<uint64_t> avx2_hits{0};
+
+    KilnResult set_template(KilnOwner owner, const uint8_t guid[16], float range_m, bool* warn = nullptr) {
+        if (faulted) return KILN_ERR_UNAVAILABLE;
+        bool need_hook = false;
+        const KilnResult rc = rules.set_template(owner, guid, range_m, warn, &need_hook);
+        if (rc == KILN_OK && need_hook && !hooked) hooked = true;
+        return rc;
+    }
+    KilnResult set_registry(const uint8_t guid[16], float range_m, KilnOwner owner, bool* warn = nullptr) {
+        if (faulted) return KILN_ERR_UNAVAILABLE;
+        bool need_hook = false;
+        const KilnResult rc = rules.set_registry(guid, range_m, owner, warn, &need_hook);
+        if (rc == KILN_OK && need_hook && !hooked) hooked = true;
+        return rc;
+    }
+    void run_path(bool avx2, const FakeTrack& trk, FakeMasks& masks, const int32_t pos[3], const FakeObservers& obs) {
+        const uint16_t prev_cur = masks.cur_inv();  // Before hook
+        vanilla_relevance(trk, masks, pos, obs, l);  // Original engine function
+        if (!hooked || faulted) return;              // Lazy / fail-closed
+        uint32_t eid = 0;
+        std::memcpy(&eid, trk.bytes, 4);
+        float range = 0.0f;
+        if (!snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), eid, &range)) return;
+        if (apply_custom_range(prev_cur, masks.bytes, trk.bytes[l.track_flags], pos, obs.bytes, l, range)) {
+            if (avx2)
+                avx2_hits.fetch_add(1, std::memory_order_relaxed);
+            else
+                scalar_hits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+Guid make_guid(uint8_t tag) {
+    Guid g{};
+    for (int i = 0; i < 16; ++i) g[i] = static_cast<uint8_t>(tag * 17 + i + 1);
+    return g;
+}
+
+// Fake ECS world storage + template registry for testing resolve_templates_in_registry,
+// collect_entities_for_templates, entity ID reuse, and find_entity_template.
+struct FakeWorld {
+    Layout l;
+    alignas(16) uint8_t storage[0x300]{};
+    alignas(16) uint8_t registry[0x200]{};
+
+    static constexpr uint64_t kCap = 64;
+    uint64_t tmpl_bits[1]{};
+    uintptr_t tmpl_vals[kCap]{};
+    uint32_t tmpl_count = 0;
+
+    uint64_t ent_bits[1]{};
+    uint32_t ent_keys[kCap]{};
+    uintptr_t ent_vals[kCap]{};
+    uint32_t ent_count = 0;
+
+    struct FakeTemplateInfo {
+        alignas(16) uint8_t bytes[0xb0]{};
+    };
+    struct FakeEntityRecord {
+        alignas(16) uint8_t bytes[0x40]{};
+    };
+
+    FakeTemplateInfo tmpls[16]{};
+    FakeEntityRecord recs[64]{};
+
+    explicit FakeWorld(const Layout& layout) : l(layout) {
+        const uintptr_t reg_ptr = reinterpret_cast<uintptr_t>(registry);
+        std::memcpy(storage + 0, &reg_ptr, sizeof reg_ptr);
+
+        auto init_map = [&](uint8_t* map, uint64_t* bits, uint32_t* keys, uintptr_t* vals, uint32_t* cnt) {
+            const uintptr_t b = reinterpret_cast<uintptr_t>(bits);
+            const uintptr_t k = reinterpret_cast<uintptr_t>(keys);
+            const uintptr_t v = reinterpret_cast<uintptr_t>(vals);
+            std::memcpy(map + l.map_bits, &b, 8);
+            std::memcpy(map + l.map_cap, &kCap, 8);
+            std::memcpy(map + l.map_keys, &k, 8);
+            std::memcpy(map + l.map_values, &v, 8);
+            std::memcpy(map + l.map_count, cnt, 4);
+        };
+        init_map(registry + l.reg_templates, tmpl_bits, nullptr, tmpl_vals, &tmpl_count);
+        init_map(storage + l.storage_entities, ent_bits, ent_keys, ent_vals, &ent_count);
+    }
+
+    uintptr_t add_template(size_t idx, const Guid& g, bool always_rel, bool far_cull) {
+        auto& t = tmpls[idx];
+        std::memset(t.bytes, 0, sizeof t.bytes);
+        std::memcpy(t.bytes, g.data(), 16);
+        t.bytes[l.tinfo_always_relevant] = always_rel ? 1 : 0;
+        t.bytes[l.tinfo_far_culling] = far_cull ? 1 : 0;
+        const uintptr_t ptr = reinterpret_cast<uintptr_t>(t.bytes);
+        tmpl_bits[0] |= (uint64_t{1} << idx);
+        tmpl_vals[idx] = ptr;
+        ++tmpl_count;
+        std::memcpy(registry + l.reg_templates + l.map_count, &tmpl_count, 4);
+        return ptr;
+    }
+
+    void put_entity(size_t slot, uint32_t eid, uintptr_t ti) {
+        auto& r = recs[slot];
+        std::memset(r.bytes, 0, sizeof r.bytes);
+        std::memcpy(r.bytes + l.entity_id, &eid, 4);
+        std::memcpy(r.bytes + l.record_template, &ti, 8);
+        const bool was = ((ent_bits[0] >> slot) & 1u) != 0;
+        ent_bits[0] |= (uint64_t{1} << slot);
+        ent_keys[slot] = eid;
+        ent_vals[slot] = reinterpret_cast<uintptr_t>(r.bytes);
+        if (!was) {
+            ++ent_count;
+            std::memcpy(storage + l.storage_entities + l.map_count, &ent_count, 4);
+        }
+    }
+
+    void remove_entity(size_t slot) {
+        if (((ent_bits[0] >> slot) & 1u) == 0) return;
+        ent_bits[0] &= ~(uint64_t{1} << slot);
+        ent_keys[slot] = 0;
+        ent_vals[slot] = 0;
+        --ent_count;
+        std::memcpy(storage + l.storage_entities + l.map_count, &ent_count, 4);
+    }
+
+    void sync_snapshot(SimulatedPipeline& p, const FakeObservers& obs) {
+        std::vector<ActiveRule> active;
+        uint64_t rev = 0;
+        p.rules.active_rules(active, &rev);
+        if (active.empty()) {
+            p.snap.publish(reinterpret_cast<uintptr_t>(obs.bytes), nullptr, 0);
+            return;
+        }
+        std::vector<ResolvedTemplate> resolved;
+        assert(resolve_templates_in_registry(reinterpret_cast<uintptr_t>(registry), l, active.data(), active.size(), resolved));
+        std::vector<EntityRange> matched;
+        assert(collect_entities_for_templates(reinterpret_cast<uintptr_t>(storage), l, resolved.data(), resolved.size(), matched));
+        assert(p.snap.publish(reinterpret_cast<uintptr_t>(obs.bytes), matched.data(), matched.size()));
+    }
+};
+
+void test_layout_and_scalar_avx2_parity_with_hysteresis() {
+    std::printf("-- test_layout_and_scalar_avx2_parity_with_hysteresis\n");
+    const Layout l = make_layout();
+    assert(relevance_layout_ok(l));
+    Layout bad = l;
+    bad.observer_stride = 0x10;
+    assert(!relevance_layout_ok(bad));
+
+    SimulatedPipeline p{l};
+    const Guid g_dragon = make_guid(1);
+    FakeWorld world(l);
+    const uintptr_t ti_dragon = world.add_template(0, g_dragon, false, false);
+    world.put_entity(0, 1001, ti_dragon);
+
+    // Lazy hook check: nothing hooked until first non-zero range!
+    assert(!p.hooked);
+    assert(p.set_template(10, g_dragon.data(), 0.0f) == KILN_OK);
+    assert(!p.hooked);
+
+    bool warn = false;
+    assert(p.set_template(10, g_dragon.data(), 350.0f, &warn) == KILN_OK);
+    assert(p.hooked);
+    assert(!warn);  // 350 m <= 400 m: no warning
+
+    FakeObservers obs;
+    obs.clear();
+    obs.set_count(1, l);
+    obs.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+    world.sync_snapshot(p, obs);
+
+    FakeTrack trk;
+    trk.set(1001, 0, l);
+
+    // Verify BOTH Scalar and AVX2 paths produce identical results across enter/deadband/leave.
+    for (bool avx2 : {false, true}) {
+        FakeMasks m;
+        m.set(0xffffu, 0xaaaaU, l);  // start NOT relevant; pred_inv = 0xaaaa must NEVER change!
+
+        // At 400 m -> outside leave (352 m) -> NOT relevant (bit 0 = 1)
+        int32_t pos[3] = {400, 200, 0};
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 1u);
+        assert(m.pred_inv(l) == 0xaaaaU);
+
+        // Move to 350 m (in deadband 349..351): stays NOT relevant
+        pos[0] = 350;
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 1u);
+
+        // Move to 348 m (== enter): ENTERS -> relevant (bit 0 = 0), Y = 500 ignored!
+        pos[0] = 348;
+        pos[1] = 500;
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 0u);
+        assert(m.pred_inv(l) == 0xaaaaU);
+
+        // Move out to 350 m (in deadband): STAYS relevant!
+        pos[0] = 350;
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 0u);
+
+        // Move out to 351 m (still in deadband): STAYS relevant!
+        pos[0] = 351;
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 0u);
+
+        // Move out to 352 m (== leave): LEAVES -> NOT relevant (bit 0 = 1)!
+        pos[0] = 352;
+        p.run_path(avx2, trk, m, pos, obs);
+        assert((m.cur_inv() & 1u) == 1u);
+        assert(m.pred_inv(l) == 0xaaaaU);
+    }
+    assert(p.scalar_hits.load() == 6 && p.avx2_hits.load() == 6);
+}
+
+void test_adaptive_factor_hot_point_and_multi_player() {
+    std::printf("-- test_adaptive_factor_hot_point_and_multi_player\n");
+    const Layout l = make_layout();
+    SimulatedPipeline p{l};
+    const Guid g_flyer = make_guid(2);
+    FakeWorld world(l);
+    const uintptr_t ti = world.add_template(0, g_flyer, false, true);  // farCulling=true too!
+    world.put_entity(0, 2002, ti);
+    assert(p.set_template(1, g_flyer.data(), 300.0f) == KILN_OK);
+
+    // 4 players simultaneously at different distances, adaptive factors, and hot points:
+    //   Slot 0: pos (0, 0), hot (0, 0), factor 1.0 -> scaled 300 (enter 298, leave 302) -> dist 250 -> RELEVANT (bit 0 = 0)
+    //   Slot 2: pos (0, 0), hot (0, 0), factor 0.5 -> scaled 150 (enter 148, leave 152) -> dist 250 -> NOT RELEVANT (bit 2 = 1)
+    //   Slot 5: pos (1000, 0), hot (200, 0), factor 1.0 -> main dist 750, hot dist 50 <= 298 -> RELEVANT via hot point! (bit 5 = 0)
+    //   Slot 11: pos (0, 0), hot (0, 0), factor 0.1 -> scaled 30 (enter 28, leave 32) -> dist 250 -> NOT RELEVANT (bit 11 = 1)
+    //   Unused slot 7: must keep its original bit from masks (0x0080 stays set)
+    FakeObservers obs;
+    obs.clear();
+    obs.set_count(4, l);
+    obs.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+    obs.set_entry(1, 2, 0, 0, 0, 0, 0.5f, l);
+    obs.set_entry(2, 5, 1000, 0, 200, 0, 1.0f, l);
+    obs.set_entry(3, 11, 0, 0, 0, 0, 0.1f, l);
+    world.sync_snapshot(p, obs);
+
+    FakeTrack trk;
+    trk.set(2002, 2 /* farCulling */, l);
+    FakeMasks m;
+    m.set(0xffffu, 0x5555u, l);
+    int32_t pos[3] = {250, 100, 0};
+    p.run_path(true, trk, m, pos, obs);
+
+    const uint16_t cur = m.cur_inv();
+    assert((cur & (1u << 0)) == 0);   // slot 0 relevant
+    assert((cur & (1u << 2)) != 0);   // slot 2 not relevant (factor 0.5 shrunk 300->150)
+    assert((cur & (1u << 5)) == 0);   // slot 5 relevant via hot point!
+    assert((cur & (1u << 11)) != 0);  // slot 11 not relevant (factor 0.1 shrunk 300->30)
+    assert((cur & (1u << 7)) != 0);   // unused slot 7 untouched
+    assert(m.pred_inv(l) == 0x5555u); // Channel 5 prediction untouched
+
+    // Now test narrowing a farCulling template below 200 m (e.g. 50 m):
+    assert(p.set_template(1, g_flyer.data(), 50.0f) == KILN_OK);
+    world.sync_snapshot(p, obs);
+    m.set(0x0000u, 0x1234u, l);
+    int32_t pos_120[3] = {120, 0, 0};
+    p.run_path(false, trk, m, pos_120, obs);
+    assert((m.cur_inv() & (1u << 0)) != 0);  // 120 m >= 52 m -> NOT relevant despite farCulling=true!
+
+    // Now test alwaysRelevant (flags & 1) is NEVER restricted even with 50 m custom range!
+    FakeTrack trk_always;
+    trk_always.set(2002, 1 /* alwaysRelevant */, l);
+    m.set(0xffffu, 0x1234u, l);
+    int32_t pos_far[3] = {5000, 0, 0};
+    p.run_path(true, trk_always, m, pos_far, obs);
+    assert(m.cur_inv() == 0);  // alwaysRelevant stays relevant everywhere!
+}
+
+void test_entity_id_reuse_and_hosted_isolation() {
+    std::printf("-- test_entity_id_reuse_and_hosted_isolation\n");
+    const Layout l = make_layout();
+    SimulatedPipeline p{l};
+    const Guid g_a = make_guid(3), g_b = make_guid(4), g_c = make_guid(5);
+    FakeWorld world(l);
+    const uintptr_t ti_a = world.add_template(0, g_a, false, false);
+    const uintptr_t ti_b = world.add_template(1, g_b, false, false);
+    const uintptr_t ti_c = world.add_template(2, g_c, false, false);
+
+    assert(p.set_template(1, g_a.data(), 350.0f) == KILN_OK);
+    assert(p.set_template(1, g_c.data(), 250.0f) == KILN_OK);
+
+    FakeObservers server_obs, client_obs;
+    server_obs.clear();
+    server_obs.set_count(1, l);
+    server_obs.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+    client_obs = server_obs;
+
+    // 1. Entity 42 is template A (350 m): relevant at 300 m on server_obs, untouched on client_obs!
+    world.put_entity(0, 42, ti_a);
+    world.sync_snapshot(p, server_obs);
+    FakeTrack trk;
+    trk.set(42, 0, l);
+    int32_t pos300[3] = {300, 0, 0};
+
+    FakeMasks m_srv, m_cli;
+    m_srv.set(0xffffu, 0, l);
+    m_cli.set(0xffffu, 0, l);
+    p.run_path(false, trk, m_srv, pos300, server_obs);
+    p.run_path(false, trk, m_cli, pos300, client_obs);
+    assert((m_srv.cur_inv() & 1u) == 0);  // server: 300 m <= 348 m -> relevant!
+    assert((m_cli.cur_inv() & 1u) == 1);  // hosted client: obs != server_obs -> vanilla 100 m -> NOT relevant!
+
+    // 2. Entity 42 destroyed and ID 42 reused for template B (no custom range): must revert to vanilla 100 m!
+    world.remove_entity(0);
+    world.put_entity(1, 42, ti_b);
+    world.sync_snapshot(p, server_obs);
+    m_srv.set(0xffffu, 0, l);
+    p.run_path(true, trk, m_srv, pos300, server_obs);
+    assert((m_srv.cur_inv() & 1u) == 1);  // reused ID 42 on vanilla template B -> NOT relevant at 300 m!
+
+    // 3. Entity 42 destroyed and ID 42 reused for template C (250 m): relevant at 240 m, NOT relevant at 260 m!
+    world.remove_entity(1);
+    world.put_entity(2, 42, ti_c);
+    world.sync_snapshot(p, server_obs);
+    int32_t pos240[3] = {240, 0, 0}, pos260[3] = {260, 0, 0};
+    m_srv.set(0xffffu, 0, l);
+    p.run_path(false, trk, m_srv, pos240, server_obs);
+    assert((m_srv.cur_inv() & 1u) == 0);  // 240 m <= 248 m -> relevant
+    p.run_path(false, trk, m_srv, pos260, server_obs);
+    assert((m_srv.cur_inv() & 1u) == 1);  // 260 m >= 252 m -> NOT relevant
+}
+
+void test_layers_unload_hotreload_registry_large_and_readback() {
+    std::printf("-- test_layers_unload_hotreload_registry_large_and_readback\n");
+    const Layout l = make_layout();
+    SimulatedPipeline p{l};
+    const Guid g = make_guid(6);
+    FakeWorld world(l);
+    const uintptr_t ti = world.add_template(0, g, false, true);  // farCulling = true
+    world.put_entity(0, 77, ti);
+
+    // Invalid inputs refused
+    assert(p.set_template(1, g.data(), -1.0f) == KILN_ERR_INVALID_ARGUMENT);
+    assert(p.set_template(1, g.data(), std::numeric_limits<float>::quiet_NaN()) == KILN_ERR_INVALID_ARGUMENT);
+    assert(p.set_template(1, g.data(), std::numeric_limits<float>::infinity()) == KILN_ERR_INVALID_ARGUMENT);
+    assert(p.set_registry(g.data(), std::numeric_limits<float>::quiet_NaN(), 1) == KILN_ERR_INVALID_ARGUMENT);
+    assert(p.set_registry(g.data(), std::numeric_limits<float>::infinity(), 1) == KILN_ERR_INVALID_ARGUMENT);
+
+    // Large value (> 400 m): warns ONCE per owner, NO cap (even FLT_MAX works without UB/overflow!)
+    bool warn1 = false, warn2 = false;
+    assert(p.set_template(100, g.data(), 1500.0f, &warn1) == KILN_OK);
+    assert(warn1);
+    assert(p.set_template(100, g.data(), std::numeric_limits<float>::max(), &warn2) == KILN_OK);
+    assert(!warn2);  // warned only once per owner
+
+    // Extreme int32 coordinates with FLT_MAX range: no UB/overflow, relevant everywhere!
+    FakeObservers obs;
+    obs.clear();
+    obs.set_count(1, l);
+    obs.set_entry(0, 0, -2000000000, -2000000000, -2000000000, -2000000000, 1.0f, l);
+    world.sync_snapshot(p, obs);
+    FakeTrack trk;
+    trk.set(77, 2, l);
+    FakeMasks m;
+    m.set(0xffffu, 0, l);
+    int32_t extreme_pos[3] = {2000000000, 0, 2000000000};
+    p.run_path(false, trk, m, extreme_pos, obs);
+    assert((m.cur_inv() & 1u) == 0);
+
+    // Layer stacking + hot reload / unload:
+    // Owner 100 -> 300 m, Owner 200 -> 450 m (newest wins), Registry -> 0 (explicitly restores game's 200 m rule!)
+    assert(p.set_template(100, g.data(), 300.0f) == KILN_OK);
+    bool warn200 = false;
+    assert(p.set_template(200, g.data(), 450.0f, &warn200) == KILN_OK);
+    assert(warn200);
+
+    KilnWorldRelevanceTemplateInfo tinfo{};
+    tinfo.size = sizeof(KilnWorldRelevanceTemplateInfo);
+    p.rules.get_template(g.data(), &tinfo);
+    assert(tinfo.has_registry == 0 && tinfo.range_meters == 450.0f && tinfo.owner_layers == 2);
+
+    // Registry override to 0 restores game's rule (overrides block/direct layers!)
+    assert(p.set_registry(g.data(), 0.0f, 300) == KILN_OK);
+    p.rules.get_template(g.data(), &tinfo);
+    assert(tinfo.has_registry == 1 && tinfo.range_meters == 0.0f && tinfo.registry_meters == 0.0f);
+
+    // Registry clears (-1) -> falls back to Owner 200's 450 m
+    assert(p.set_registry(g.data(), -1.0f, 0) == KILN_OK);
+    p.rules.get_template(g.data(), &tinfo);
+    assert(tinfo.has_registry == 0 && tinfo.range_meters == 450.0f);
+
+    // Owner 200 unloads -> falls back to Owner 100's 300 m
+    assert(p.rules.clear_owner(200) == 1);
+    p.rules.get_template(g.data(), &tinfo);
+    assert(tinfo.range_meters == 300.0f && tinfo.owner_layers == 1);
+
+    // Live entity readback: Custom 300 m
+    bool found = false;
+    uintptr_t live_ti = 0;
+    assert(find_entity_template(reinterpret_cast<uintptr_t>(world.storage), l, 77, &found, &live_ti) && found && live_ti == ti);
+    KilnWorldRelevanceEntityInfo einfo{};
+    einfo.size = sizeof(KilnWorldRelevanceEntityInfo);
+    fill_entity_info(true, g.data(), false, true, p.rules.effective_for(g.data()), true, p.hooked, &einfo);
+    assert(einfo.source == KILN_RELEVANCE_SOURCE_CUSTOM && einfo.effective_meters == 300.0f && einfo.custom_meters == 300.0f);
+
+    // Owner 100 unloads -> falls back to game's farCulling = 200 m
+    assert(p.rules.clear_owner(100) == 1);
+    fill_entity_info(true, g.data(), false, true, p.rules.effective_for(g.data()), true, p.hooked, &einfo);
+    assert(einfo.source == KILN_RELEVANCE_SOURCE_FAR_CULLING && einfo.effective_meters == 200.0f && einfo.custom_meters == 0.0f);
+
+    // Normal template -> 100 m; alwaysRelevant -> +Inf
+    fill_entity_info(true, g.data(), false, false, 0.0f, true, p.hooked, &einfo);
+    assert(einfo.source == KILN_RELEVANCE_SOURCE_NORMAL && einfo.effective_meters == 100.0f);
+    fill_entity_info(true, g.data(), true, false, 350.0f, true, p.hooked, &einfo);
+    assert(einfo.source == KILN_RELEVANCE_SOURCE_ALWAYS_RELEVANT && std::isinf(einfo.effective_meters) && einfo.custom_meters == 350.0f);
+
+    // Fail-closed isolation: when faulted, custom range turns off and live readback reports game rule
+    p.faulted = true;
+    assert(p.set_template(100, g.data(), 350.0f) == KILN_ERR_UNAVAILABLE);
+    fill_entity_info(true, g.data(), false, true, 350.0f, false /* available */, false, &einfo);
+    assert(einfo.source == KILN_RELEVANCE_SOURCE_FAR_CULLING && einfo.effective_meters == 200.0f);
+}
+
+void test_concurrent_workers_tsan() {
+    std::printf("-- test_concurrent_workers_tsan\n");
+    const Layout l = make_layout();
+    SimulatedPipeline p{l};
+    const Guid g = make_guid(9);
+    FakeWorld world(l);
+    const uintptr_t ti = world.add_template(0, g, false, false);
+    for (uint32_t i = 0; i < 8; ++i) world.put_entity(i, 500 + i, ti);
+    assert(p.set_template(1, g.data(), 350.0f) == KILN_OK);
+
+    FakeObservers obs;
+    obs.clear();
+    obs.set_count(2, l);
+    obs.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+    obs.set_entry(1, 1, 500, 0, 500, 0, 1.0f, l);
+    world.sync_snapshot(p, obs);
+
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([&, t] {
+            FakeTrack trk;
+            FakeMasks m;
+            int32_t pos[3] = {250, 0, 0};
+            uint32_t iter = 0;
+            while (!stop.load(std::memory_order_acquire)) {
+                const uint32_t eid = 500 + ((iter + static_cast<uint32_t>(t)) % 12u);
+                trk.set(eid, 0, l);
+                m.set(0xffffu, 0x7777u, l);
+                p.run_path((t & 1) != 0, trk, m, pos, obs);
+                assert(m.pred_inv(l) == 0x7777u);
+                ++iter;
+            }
+        });
+    }
+
+    for (int step = 0; step < 300; ++step) {
+        const float r = (step % 2 == 0) ? 350.0f : 260.0f;
+        assert(p.set_template(1, g.data(), r) == KILN_OK);
+        world.sync_snapshot(p, obs);
+    }
+    stop.store(true, std::memory_order_release);
+    for (auto& w : workers) w.join();
+    assert(p.scalar_hits.load() > 0 && p.avx2_hits.load() > 0);
+}
+
+}  // namespace
+
+int main() {
+    test_layout_and_scalar_avx2_parity_with_hysteresis();
+    test_adaptive_factor_hot_point_and_multi_player();
+    test_entity_id_reuse_and_hosted_isolation();
+    test_layers_unload_hotreload_registry_large_and_readback();
+    test_concurrent_workers_tsan();
+    std::printf("relevance_range_test: PASS\n");
+    return 0;
+}
