@@ -44,10 +44,31 @@ public sealed partial class PlayerStorageStoreTests
     private static int[] ItemsOf(JsonNode? bags) => bags?["mod:bag"]?["records"] is JsonArray records
         ? JsonNode.Parse(records.ToJsonString())!.AsArray().Select(r => r!["item"]!.GetValue<int>()).ToArray() : [];
 
-    private static int[] OnlyHere(PlayerStorageDocument here, PlayerStorageDocument theirs, long sent, bool apart = false) =>
-        here.OnlyHere(theirs, sent, apart).SelectMany(b => b.Bag["records"]!.AsArray()).Select(r => (int)Convert.FromBase64String(r!["b64"]!.GetValue<string>())[1]).ToArray();
+    private const string Here = "0a0b0c0d-0000-4000-8000-000000000001";
 
-    private static long Held(params int[] items) => PlayerStorageDocument.HeldId(new JsonObject { ["storages"] = Bag(items), ["parked"] = new JsonObject() });
+    private static int[] OnlyHere(PlayerStorageDocument here, PlayerStorageDocument theirs, bool known = true, bool apart = false)
+    {
+        var bags = here.OnlyHere(theirs, Here, apart, out var sure);
+        Assert.Equal(known, sure);
+        return bags.SelectMany(b => b.Bag["records"]!.AsArray()).Select(r => (int)Convert.FromBase64String(r!["b64"]!.GetValue<string>())[1]).ToArray();
+    }
+
+    private static string Contents(params int[] items) => PlayerStorageDocument.HeldId(new JsonObject { ["storages"] = Bag(items), ["parked"] = new JsonObject() });
+
+    /// <summary>This world noted what it loaded from the player's copy last (no items: it never had one).</summary>
+    private static PlayerStorageDocument Noted(PlayerStorageDocument here, long revision = 0, params int[] items)
+    {
+        here.Share(revision, Contents(items));
+        here.SavedHere();
+        return here;
+    }
+
+    /// <summary>The player's copy says what this world put into it last.</summary>
+    private static PlayerStorageDocument Sent(PlayerStorageDocument theirs, long revision, params int[] items)
+    {
+        theirs.Data["seen"] = new JsonObject { [Here] = new JsonObject { ["revision"] = revision, ["held"] = Contents(items) } };
+        return theirs;
+    }
 
     // ---- what only this server had ----
 
@@ -55,51 +76,79 @@ public sealed partial class PlayerStorageStoreTests
     public void Nothing_is_only_here_while_the_players_copy_went_on_from_this_servers()
     {
         var here = Line((10, "a", [1, 2]), (9, "b", [1]));
-        Assert.Empty(OnlyHere(here, Line((12, "c", [2]), (10, "a", [1, 2])), 0));                       // the same pair
-        Assert.Empty(OnlyHere(here, Line((12, "c", [2]), (11, "d", [2, 1])), 0));                       // the same items under another number
-        Assert.Empty(OnlyHere(here, Travelled(7), Held(1, 2)));                                       // too long ago for their copy, but it was sent
-        Assert.Empty(OnlyHere(here, Travelled(7), 0));                                                // a world of an older Kiln: not known, so not doubted
-        Assert.Empty(OnlyHere(Line((10, "a", [])), Travelled(7), PlayerStorageDocument.NothingSent)); // nothing to lose
+        Assert.Empty(OnlyHere(here, Line((12, "c", [2]), (10, "a", [1, 2]))));        // the same pair
+        Assert.Empty(OnlyHere(here, Line((12, "c", [2]), (11, "d", [2, 1]))));        // the same items under another number
+        Assert.Empty(OnlyHere(here, Travelled(7), known: false));                     // a world of an older Kiln: not known, so not doubted
+        Assert.Empty(OnlyHere(Noted(here), Sent(Travelled(7), 10, 1, 2)));            // too long ago for the pair, but their copy names it
+        Assert.Empty(OnlyHere(Noted(here, 10, 1, 2), Travelled(7)));                  // it came from their copy
+        Assert.Empty(OnlyHere(Noted(Line((10, "a", []))), Travelled(7)));             // nothing to lose
+        Assert.Empty(OnlyHere(Noted(here), Sent(Travelled(7), 11, 3), known: false)); // this world was put back to an older save
     }
 
     [Fact]
     public void Only_what_came_in_after_the_last_pair_both_have_is_only_here()
     {
         var here = Line((12, "c", [1, 3, 4]), (11, "b", [1, 3]), (10, "a", [1, 2]));
-        Assert.Equal([3, 4], OnlyHere(here, Line((14, "d", [2]), (10, "a", [1, 2])), Held(1, 2)));  // the item both had stays theirs
-        Assert.Equal([3, 4], OnlyHere(here, Travelled(7), Held(1, 2)));                            // the last pair that was sent
-        Assert.Equal([4], OnlyHere(here, Travelled(7), Held(1, 3)));
-        // the pair that was sent is not in this server's own history any more, but in the player's copy
-        Assert.Equal([3, 4], OnlyHere(Line((50, "z", [1, 3, 4])), Line((14, "d", [2]), (10, "a", [1, 2])), Held(1, 2)));
-        Assert.Equal([1], OnlyHere(Line((12, "c", [1, 1]), (10, "a", [1])), Line((14, "d", [2]), (10, "a", [1])), 0));  // two alike, one of them new
+        Assert.Equal([3, 4], OnlyHere(here, Line((14, "d", [2]), (10, "a", [1, 2]))));  // the item both had stays theirs
+        Assert.Equal([3, 4], OnlyHere(Noted(here), Sent(Travelled(7), 10, 1, 2)));     // the last pair that arrived
+        Assert.Equal([4], OnlyHere(Noted(here), Sent(Travelled(7), 11, 1, 3)));
+        // the pair that arrived is not in this server's own history any more, but in the player's copy
+        Assert.Equal([3, 4], OnlyHere(Noted(Line((50, "z", [1, 3, 4]))), Sent(Line((14, "d", [2]), (10, "a", [1, 2])), 10, 1, 2), known: false));
+        Assert.Equal([1], OnlyHere(Line((12, "c", [1, 1]), (10, "a", [1])), Line((14, "d", [2]), (10, "a", [1]))));  // two alike, one of them new
+        // another world saved the same inventory under the same number, with another storage
+        Assert.Equal([9], OnlyHere(Noted(Line((11, "b", [1, 9]), (10, "a", [1]))), Sent(Line((11, "b", [1]), (10, "a", [1])), 10, 1)));
     }
 
     [Fact]
     public void Without_a_pair_both_have_everything_is_only_here()
     {
         var here = Line((10, "a", [1, 2]));
-        Assert.Equal([1, 2], OnlyHere(here, Line((9955, "home", [1])), 0));                        // their copy is complete and never had it
-        Assert.Equal([1, 2], OnlyHere(here, Travelled(7), PlayerStorageDocument.NothingSent));     // no update ever went to them
-        Assert.Equal([1, 2], OnlyHere(here, Travelled(7), 0, apart: true));                        // their copy was left as it came
-        Assert.Equal([1, 2], OnlyHere(Line((36, "a", [1, 2])), Travelled(7), Held(1, 2)));         // sent, and it never got there
+        Assert.Equal([1, 2], OnlyHere(here, Line((9955, "home", [1]))));                    // their copy is complete and never had it
+        Assert.Equal([1, 2], OnlyHere(here, Travelled(7), known: false, apart: true));      // their copy was left as it came
+        Assert.Equal([1, 2], OnlyHere(Noted(here), Travelled(7)));                          // no update ever got there
         // a pair that only came along with a late offer is not one this server's own line went through
         var offered = Line((10, "a", [1, 2]));
         offered.KeepAsHistory(Line((5, "home", [1])));
-        Assert.Equal([1, 2], OnlyHere(offered, Line((9, "home again", [3]), (5, "home", [1])), 0));
+        Assert.Equal([1, 2], OnlyHere(offered, Line((9, "home again", [3]), (5, "home", [1]))));
+    }
+
+    [Fact]
+    public void An_older_Kiln_that_saves_in_between_makes_the_notes_worth_nothing()
+    {
+        var here = Noted(Line((10, "a", [1, 2])));
+        here.Capture("older Kiln", 4, Bag(1, 2, 3), []);
+        Assert.Empty(OnlyHere(here, Travelled(7), known: false));
+        here.SavedHere();
+        Assert.Equal([1, 2, 3], OnlyHere(here, Travelled(7)));
+    }
+
+    [Fact]
+    public void The_storage_the_players_copy_had_last_stays_in_the_history_however_many_saves_follow()
+    {
+        var here = Noted(Line((10, "a", [1, 2])), 10, 1, 2);
+        for (var i = 0; i < 100; i++)
+        {
+            here.Capture($"save {i}", 4, Bag(1, 2, 100 + i), []);
+            here.SavedHere();
+            here = PlayerStorageDocument.Read(here.Write(32), PlayerStorageDocumentTests.Character);
+        }
+        Assert.Equal(33, here.Data["history"]!.AsArray().Count);
+        Assert.Equal([199], OnlyHere(here, Travelled(7)));
+        Assert.Null(JsonNode.Parse(here.WriteCarried(Here, out _))!["shared"]);  // its own notes stay here
     }
 
     [Fact]
     public void Held_items_lie_beside_the_storage_under_a_number_of_their_own()
     {
         var document = Line((14, "d", [2]));
-        document.Hold(Line((12, "c", [1, 3])).OnlyHere(Line((14, "d", [2])), 0, false), 1);
+        document.Hold(Line((12, "c", [1, 3])).OnlyHere(Line((14, "d", [2])), Here, false, out _), 1);
         Assert.Equal((15L, "d"), (document.Revision, document.Data["current"]!["witness"]!.GetValue<string>()));
         Assert.Equal([2], ItemsOf(document.Data["current"]!["storages"]));
         Assert.Equal([1, 3], ItemsOf(document.Data["current"]!["parked"]));
         var before = document.Data["history"]![0]!;
         Assert.Equal((14L, 0), (before["revision"]!.GetValue<long>(), ItemsOf(before["parked"]).Length));
         // held once more: the one bag of the storage takes them, and nothing is written over
-        document.Hold(Line((20, "e", [4, 5])).OnlyHere(Line((14, "d", [2])), 0, false), 1);
+        document.Hold(Line((20, "e", [4, 5])).OnlyHere(Line((14, "d", [2])), Here, false, out _), 1);
         Assert.Equal([1, 3, 4, 5], ItemsOf(document.Data["current"]!["parked"]).Order());
         Assert.Equal(16, document.Revision);
         // what comes back from the written form is the same
@@ -113,7 +162,7 @@ public sealed partial class PlayerStorageStoreTests
         var document = Line((14, "d", [2]));
         var storages = document.Data["current"]!["storages"]!.AsObject();
         for (var i = 1; i < StorageNative.MaxStorages; i++) storages[$"mod:bag{i}"] = Bag(2)["mod:bag"]!.DeepClone();
-        var bag = Line((12, "c", [9])).OnlyHere(Line((14, "d", [2])), 0, false)[0].Bag;
+        var bag = Line((12, "c", [9])).OnlyHere(Line((14, "d", [2])), Here, false, out _)[0].Bag;
         document.Hold([("mod:more", bag)], 1);
         Assert.Empty(document.Data["current"]!["parked"]!.AsObject());
         var kept = Assert.Single(document.Data["quarantine"]!.AsArray())!;

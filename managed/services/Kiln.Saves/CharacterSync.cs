@@ -469,7 +469,7 @@ internal static class CharacterSync
         if (changes.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } storage)
         {
             CharacterStore.SetStorageSent(s.Key, PlayerStorageDocument.PairId(storage));
-            CharacterStore.SetStorageHeld(s.Key, PlayerStorageDocument.HeldId(storage));
+            if (s.Local) SavesRuntime.Store.Storage.Arrived(s.Key, storage.GetRawText());
         }
         if (s.Local) s.Confirmed = revision;  // written here, no acknowledgement comes
         else if (!s.Waiting.Contains(revision))
@@ -942,7 +942,11 @@ internal static class CharacterSync
         {
             if (m.Revision == s.LastSent) s.Confirmed = m.Revision;
             // (a kept number: every update has it, so an ack says nothing about which one; what differs from the offer goes again)
-            if (s.KeptRevision is null && s.Sent is not null && m.Revision == s.SentRevision) s.Acked = s.Sent;
+            if (s.KeptRevision is null && s.Sent is not null && m.Revision == s.SentRevision)
+            {
+                s.Acked = s.Sent;
+                SavesRuntime.Store.Storage.Arrived(s.Key, s.Sent.GetValueOrDefault((PlayerStorageStore.Mod, PlayerStorageStore.Key)));
+            }
             if (s.Waiting.Remove(m.Revision) || m.Revision == s.LastSent) return;
         }
         // Not this session's: a closed visit's, matched by character, connection and revision, each exactly. Said once, and
