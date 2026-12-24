@@ -628,6 +628,9 @@
       "shroudtopia_aside": "Visto anche da Shroudtopia, che si è fatto da parte.",
       "aside": "Si è fatto da parte: un altro loader {engine} esegue queste mod.",
       "aside_why": "Si è fatto da parte: un altro loader {engine} esegue queste mod ({reason}).",
+      "hosted_by": "Ospitato da {host}.",
+      "aside_host": "Si è fatto da parte: {host} ospita le mod Greeneye.",
+      "host_failed": "{host} doveva ospitare le mod Greeneye e non è riuscito.",
       "emf_idle": "EMF è inattivo su questa build del gioco: {reason}",
       "eml_patched": {
         "one": "Dati del gioco modificati prima dell'avvio ({count} modifica).",
