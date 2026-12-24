@@ -58,7 +58,7 @@
     "native/services/players/action_holds.cpp:304": "void on_movement(KilnRegisters",
     "native/services/players/action_holds.cpp:314": "void on_glider(KilnRegisters",
     "native/services/players/action_holds.cpp:329": "if (mask(p) & Build)",
-    "native/services/players/action_holds.cpp:759": "KilnResult KILN_CALL acquire",
+    "native/services/players/action_holds.cpp:758": "KilnResult KILN_CALL acquire_ex(",
     "native/services/players/character_name.h:1": "// SPDX-License-Identifier",
     "native/services/players/gear_visibility.cpp:156-232": "const uint32_t comp_size",
     "native/services/players/gear_visibility.cpp:403-426": "bool KILN_CALL on_world_change",
