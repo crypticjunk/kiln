@@ -82,18 +82,18 @@ static void test_standing() {
     const json plugin = {{"plugin", "kiln-greeneye"}, {"pid", 77}};
     json aside = plugin;
     aside["hostedBy"] = {{"id", "my-host"}, {"name", "My Host"}};
-    check(standing(json(), "my-host", 77) == Standing::None, "no file");
-    check(standing(json("text"), "my-host", 77) == Standing::None, "not an object");
-    check(standing(aside, "my-host", 77) == Standing::StoodAside, "stood aside for this host");
-    check(standing(aside, "other-host", 77) == Standing::Handled, "stood aside for another");
-    check(standing(plugin, "my-host", 77) == Standing::Handled, "kiln-greeneye's own answer");
-    check(standing(aside, "my-host", 78) == Standing::None, "an earlier start's file");
-    check(standing(json{{"plugin", "kiln-greeneye"}}, "my-host", 77) == Standing::None, "kiln-greeneye unstamped");
-    check(standing(json{{"plugin", "my-host"}}, "my-host", 77) == Standing::Host, "the host's own, unstamped");
-    check(standing(json{{"plugin", "my-host"}, {"pid", 78}}, "my-host", 77) == Standing::None, "the host's, earlier start");
-    check(standing(json{{"plugin", 3}, {"pid", "x"}, {"hostedBy", 4}}, "my-host", 77) == Standing::Host, "wrong types");
+    check(standing(json(), "my-host", 77, 0) == Standing::None, "no file");
+    check(standing(json("text"), "my-host", 77, 0) == Standing::None, "not an object");
+    check(standing(aside, "my-host", 77, 0) == Standing::StoodAside, "stood aside for this host");
+    check(standing(aside, "other-host", 77, 0) == Standing::Handled, "stood aside for another");
+    check(standing(plugin, "my-host", 77, 0) == Standing::Handled, "kiln-greeneye's own answer");
+    check(standing(aside, "my-host", 78, 0) == Standing::None, "an earlier start's file");
+    check(standing(json{{"plugin", "kiln-greeneye"}}, "my-host", 77, 0) == Standing::None, "kiln-greeneye unstamped");
+    check(standing(json{{"plugin", "my-host"}}, "my-host", 77, 0) == Standing::Host, "the host's own, unstamped");
+    check(standing(json{{"plugin", "my-host"}, {"pid", 78}}, "my-host", 77, 0) == Standing::None, "the host's, earlier start");
+    check(standing(json{{"plugin", 3}, {"pid", "x"}, {"hostedBy", 4}}, "my-host", 77, 0) == Standing::Host, "wrong types");
     // Wine hands out the same pid from start to start: a file older than this process is the start before's.
-    const uint64_t began = 1'000'000;
+    const int64_t began = 1'000'000;
     const auto at = [](json doc, int64_t ms) {
         doc["updatedUnixMs"] = ms;
         return doc;

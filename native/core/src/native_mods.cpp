@@ -797,6 +797,14 @@ void resolve() {
     }
 }
 
+// When this process began, in Unix ms (0: Windows did not say).
+int64_t process_began_unix_ms() {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
+    const int64_t t = (static_cast<int64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
+    return t / 10000 - 11644473600000;  // 100 ns steps since 1601
+}
+
 // A host that failed to start: say so once, and write it into kiln/state/greeneye.json when its Greeneye mods are
 // really not running this start. Before every plugin's on_ready returned and with no stood-aside file yet,
 // kiln-greeneye has not had its turn: engine_host then answers that there is no host, and it runs the mods itself.
@@ -810,7 +818,7 @@ void report_failed_hosts() {
         std::string text;
         json existing;
         if (read_file(file, &text)) existing = json::parse(text, nullptr, false);
-        const auto stands = hosts::standing(existing, m->id, GetCurrentProcessId());
+        const auto stands = hosts::standing(existing, m->id, GetCurrentProcessId(), process_began_unix_ms());
         if (stands == hosts::Standing::Handled) {
             KLOG_W("greeneye: %s; kiln-greeneye handles them in its place", msg.c_str());
             m->host_failure_told = true;

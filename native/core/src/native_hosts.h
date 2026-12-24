@@ -77,14 +77,20 @@ enum class Standing {
     Host,       // the host's own file
 };
 
-// `existing`: the file's content (any JSON value; not an object = no file). A file of another process is no file.
-inline Standing standing(const nlohmann::json& existing, std::string_view host_id, uint64_t pid) {
+// `existing`: the file's content (any JSON value; not an object = no file). A file of another process is no file, and
+// neither is one written before this process began (`began_unix_ms`, 0 = unknown): under Wine the start before often
+// had the same pid. A second of slack, for a host that writes its time in whole seconds.
+inline Standing standing(const nlohmann::json& existing, std::string_view host_id, uint64_t pid,
+                         int64_t began_unix_ms) {
     if (!existing.is_object()) return Standing::None;
     const auto text = [](const nlohmann::json& o, const char* key) {
         return o.contains(key) && o[key].is_string() ? o[key].get<std::string>() : std::string();
     };
     const bool stamped = existing.contains("pid") && existing["pid"].is_number_integer();  // unsigned too
     if (stamped && existing["pid"].get<uint64_t>() != pid) return Standing::None;
+    if (began_unix_ms > 0 && existing.contains("updatedUnixMs") && existing["updatedUnixMs"].is_number() &&
+        existing["updatedUnixMs"].get<double>() < static_cast<double>(began_unix_ms - 1000))
+        return Standing::None;
     if (text(existing, "plugin") != "kiln-greeneye") return Standing::Host;
     if (!stamped) return Standing::None;  // kiln-greeneye always stamps its process: an unstamped file is not this start's
     if (existing.contains("hostedBy") && existing["hostedBy"].is_object() && text(existing["hostedBy"], "id") == host_id)
