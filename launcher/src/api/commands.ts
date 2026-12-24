@@ -2086,8 +2086,10 @@ export interface ServerBackup {
    *  records; restored with the server stopped). (0.2.0-dev.32.14) "new-build": made by Kiln's core at the first start of a
    *  server build it has no verified record of, before any mod ran (the same contents, restored the same way).
    *  (0.2.0-dev.33.23) "missing-content": made by Kiln's core before the first save of a world loaded without things from mods
-   *  it was saved with (that world and Kiln's records of it, restored the same way). */
-  source: "kilnctl" | "kiln" | "mods-off" | "new-build" | "missing-content";
+   *  it was saved with (that world and Kiln's records of it, restored the same way).
+   *  (0.2.0-dev.33.31) "replaced": what a restore of a tarball or a Kiln.Saves backup put aside (restored with the server
+   *  stopped). */
+  source: "kilnctl" | "kiln" | "mods-off" | "new-build" | "missing-content" | "replaced";
 }
 /** (dev.32.37) What server_world_reset did (kiln_manage::server::reset::WorldReset). */
 export interface WorldReset {

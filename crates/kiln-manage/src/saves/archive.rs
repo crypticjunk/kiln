@@ -430,11 +430,11 @@ fn collect_kiln_sidecars(
                         continue;
                     }
                     let sub_path = e.path();
-                    let ft = std::fs::symlink_metadata(&sub_path)?.file_type();
-                    if ft.is_symlink() {
+                    let md = std::fs::symlink_metadata(&sub_path)?;
+                    if crate::util::is_link_path(&sub_path, &md) {
                         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", sub_path.display())));
                     }
-                    if ft.is_dir() {
+                    if md.file_type().is_dir() {
                         let d = SaveDir { label: label.into(), path: sub_path, steam_id: None, recursive: true };
                         for (rel, abs) in files_of(&d)? {
                             out.push((label.to_string(), format!("{name}/{rel}"), abs));
@@ -460,11 +460,11 @@ fn collect_kiln_sidecars(
                         continue;
                     }
                     let path = e.path();
-                    let ft = std::fs::symlink_metadata(&path)?.file_type();
-                    if ft.is_symlink() {
+                    let md = std::fs::symlink_metadata(&path)?;
+                    if crate::util::is_link_path(&path, &md) {
                         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", path.display())));
                     }
-                    if ft.is_file() {
+                    if md.file_type().is_file() {
                         out.push((label.to_string(), name, path));
                     }
                 }
@@ -498,11 +498,11 @@ fn collect_kiln_sidecars(
                             continue;
                         }
                         let path = e.path();
-                        let ft = std::fs::symlink_metadata(&path)?.file_type();
-                        if ft.is_symlink() {
+                        let md = std::fs::symlink_metadata(&path)?;
+                        if crate::util::is_link_path(&path, &md) {
                             return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked Kiln data: {}", path.display())));
                         }
-                        if ft.is_file() {
+                        if md.file_type().is_file() {
                             out.push(("kiln-characters".into(), format!("{folder}{name}"), path));
                         }
                     }
@@ -514,14 +514,14 @@ fn collect_kiln_sidecars(
                             continue;
                         }
                         let path = e.path();
-                        let ft = std::fs::symlink_metadata(&path)?.file_type();
-                        if ft.is_symlink() {
+                        let md = std::fs::symlink_metadata(&path)?;
+                        if crate::util::is_link_path(&path, &md) {
                             return Err(Error::new(
                                 ErrorCode::Refused,
                                 format!("refusing symlinked Kiln data: {}", path.display()),
                             ));
                         }
-                        if ft.is_file() {
+                        if md.file_type().is_file() {
                             out.push(("kiln-characters".into(), format!("{folder}{name}"), path));
                         }
                     }
@@ -687,9 +687,10 @@ pub fn archive_dir(dirs: &DataDirs, install: &GameInstall, archive_id: &str) -> 
     check_archive_id(archive_id)?;
     let dir = archives_root(dirs, install).join(archive_id);
     crate::engine_mods::refuse_symlink_path(&dirs.backups(), &dir)?;
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-        || !std::fs::symlink_metadata(dir.join(ARCHIVE_JSON))
-            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    let archive_json = dir.join(ARCHIVE_JSON);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !crate::util::is_link_path(&dir, &m))
+        || !std::fs::symlink_metadata(&archive_json)
+            .is_ok_and(|m| m.is_file() && !crate::util::is_link_path(&archive_json, &m))
     {
         return Err(Error::not_found(format!("no save archive {archive_id} for {}", install.id)));
     }
@@ -762,7 +763,7 @@ fn read_manifest_from(dir: &Path) -> Result<ArchiveManifest> {
 /// SHA-256 match the manifest, and whose overall `manifest_sha256` digest matches.
 fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
     let dir_md = std::fs::symlink_metadata(dir)?;
-    if !dir_md.file_type().is_dir() || crate::quick::import_is_link(&dir_md) {
+    if !dir_md.file_type().is_dir() {
         return Err(Error::new(ErrorCode::Refused, format!("archive root is not a real folder: {}", dir.display())));
     }
     let m = read_manifest_from(dir)?;
@@ -804,7 +805,7 @@ fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
         }
         let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
         let md = std::fs::symlink_metadata(&p)?;
-        if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
+        if !md.file_type().is_file() {
             return Err(Error::new(ErrorCode::Refused, format!("archive entry is not a regular file: {}", e.rel)));
         }
         let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -894,7 +895,7 @@ fn verify_archive_dir(dir: &Path) -> Result<ArchiveManifest> {
             }
             let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
             let md = std::fs::symlink_metadata(&p)?;
-            if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
+            if !md.file_type().is_file() {
                 return Err(Error::new(ErrorCode::Refused, format!("archive world file is not a regular file: {}", e.rel)));
             }
             let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -980,7 +981,7 @@ pub fn archive_slot_in(
     }
     crate::game::check_install_id(&install.id)?;
     let req_path = Path::new(path);
-    if std::fs::symlink_metadata(req_path).is_ok_and(|m| crate::quick::import_is_link(&m)) {
+    if std::fs::symlink_metadata(req_path).is_ok_and(|m| crate::util::is_link_path(req_path, &m)) {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save path: {}", req_path.display())));
     }
     let _lock = backup_lock(dirs, install)?;
@@ -991,6 +992,8 @@ pub fn archive_slot_in(
             "Quit Enshrouded before archiving and freeing a save slot.",
         ));
     }
+    // a profile switch that was cut short would bring back what this frees, or archive the other profile's world
+    super::profile_saves::recover_pending_locked(dirs, install, saves, running)?;
 
     let groups = scan_grouped_slots(saves)?;
     let group = groups
@@ -999,11 +1002,11 @@ pub fn archive_slot_in(
         .ok_or_else(|| Error::not_found(format!("no archivable world or character save at {path}")))?;
 
     // Reject symlinks anywhere along the target save directory or its slot files.
-    if crate::quick::import_is_link(&std::fs::symlink_metadata(&group.dir.path)?) {
+    if crate::util::is_link_path(&group.dir.path, &std::fs::symlink_metadata(&group.dir.path)?) {
         return Err(Error::new(ErrorCode::Refused, format!("refusing symlinked save folder: {}", group.dir.path.display())));
     }
-    for (_, _, abs, _, _) in &group.files {
-        crate::engine_mods::refuse_symlink_path(&group.dir.path, abs)?;
+    for (rel, _, _, _, _) in &group.files {
+        restore_path(&group.dir.path, rel)?;
     }
 
     let entity_guid = read_sv2c_guid(&group.files[0].2);
@@ -1522,12 +1525,14 @@ pub fn restore_archive_in(
             "Quit Enshrouded before restoring an archived save.",
         ));
     }
+    // a profile switch that was cut short would take the restored world out of its slot again
+    super::profile_saves::recover_pending_locked(dirs, install, saves, running)?;
 
     let dir = archive_dir(dirs, install, archive_id)?;
     // Verify EVERY archived file before touching any live file.
     let m = verify_archive_dir(&dir)?;
     let target_dir = resolve_target_dir(saves, &m.archive)?;
-    if crate::quick::import_is_link(&std::fs::symlink_metadata(&target_dir.path)?) {
+    if crate::util::is_link_path(&target_dir.path, &std::fs::symlink_metadata(&target_dir.path)?) {
         return Err(Error::new(
             ErrorCode::Refused,
             format!("refusing symlinked target save folder: {}", target_dir.path.display()),

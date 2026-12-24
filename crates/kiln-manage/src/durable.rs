@@ -58,7 +58,12 @@ pub(crate) fn flush_file(path: &Path) -> Result<()> {
 /// Flushes a folder's entries (the names in it). Windows: nothing to do here (see the module's doc).
 pub(crate) fn flush_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    std::fs::File::open(path).and_then(|d| d.sync_all()).map_err(io_at(path, "flushing"))?;
+    match std::fs::File::open(path).and_then(|d| d.sync_all()) {
+        // A file system that has no flush for folders (some network and FUSE mounts): no more can be done there, and a
+        // save backup on one must not fail for it.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {}
+        flushed => flushed.map_err(io_at(path, "flushing"))?,
+    }
     #[cfg(not(unix))]
     let _ = path;
     #[cfg(test)]
@@ -74,8 +79,9 @@ pub(crate) fn flush_tree(root: &Path) -> Result<()> {
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).map_err(io_at(&d, "reading"))? {
             let e = e?;
-            let meta = std::fs::symlink_metadata(e.path())?;
-            if meta.is_dir() && !crate::quick::import_is_link(&meta) { stack.push(e.path()); }
+            let path = e.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() && !crate::util::is_link_path(&path, &meta) { stack.push(path); }
         }
         dirs.push(d);
     }
@@ -109,7 +115,7 @@ pub(crate) fn flush_contents(root: &Path) -> Result<()> {
         for entry in std::fs::read_dir(&dir).map_err(io_at(&dir, "reading"))? {
             let path = entry?.path();
             let meta = std::fs::symlink_metadata(&path)?;
-            if crate::quick::import_is_link(&meta) { return Err(crate::Error::invalid("link in durable tree")); }
+            if crate::util::is_link_path(&path, &meta) { return Err(crate::Error::invalid("link in durable tree")); }
             if meta.is_dir() { stack.push(path); } else if meta.is_file() { flush_file(&path)?; }
         }
     }

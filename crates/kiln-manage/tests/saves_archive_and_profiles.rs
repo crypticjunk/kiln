@@ -475,6 +475,7 @@ fn per_profile_swap_crash_recovery_restores_all_saves_from_journal() {
         backup_id: "safety-bk".into(),
         phase: SwapPhase::Swapping,
         started: "2026-12-08T00:00:00Z".into(),
+        played_backup_id: None,
     };
     let jp = profile_saves::journal_path(&f.dirs, &f.install.id);
     f.put(&jp, serde_json::to_string_pretty(&journal).unwrap().as_bytes());
@@ -585,6 +586,7 @@ fn copy_current_isolation_forks_shared_saves_and_committed_journal_recovers_clea
         backup_id: "bk-committed".into(),
         phase: SwapPhase::Committed,
         started: "2026-12-08T00:00:00Z".into(),
+        played_backup_id: None,
     };
     f.put(&jp, serde_json::to_string_pretty(&committed).unwrap().as_bytes());
     let note = profile_saves::recover_pending_in(&f.dirs, &f.install, &f.save_dirs(), &|| Ok(false))
@@ -724,6 +726,7 @@ fn pending_journal_blocks_delete_and_recovers_after_data_folder_move_and_tampere
         backup_id: "moved-bk".into(),
         phase: SwapPhase::Swapping,
         started: "2026-12-08T00:00:00Z".into(),
+        played_backup_id: None,
     };
     f.put(&jp, serde_json::to_string_pretty(&evil_journal).unwrap().as_bytes());
     let del_blocked = profile::delete(&f.dirs, &creative.id).unwrap_err();
