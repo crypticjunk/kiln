@@ -134,7 +134,7 @@ public sealed unsafe class CombatCustomHitShapeTests : FakeTableTest
             if (e.Amount == 42)
             {
                 e.Amount = 77;
-                e.MaterialA = new HitMaterial(555);
+                e.SourceMaterial = new HitMaterial(555);
             }
         });
 
