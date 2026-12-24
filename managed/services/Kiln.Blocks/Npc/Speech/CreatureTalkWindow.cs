@@ -186,8 +186,7 @@ internal static class CreatureTalkWindow
         // Auto-close if player left play state (main menu / loading).
         try
         {
-            var sc = Ui.Screens.Current;
-            if (sc.Available && sc.State != GameUiState.Play)
+            if (Ui.Screens.Available && Ui.Screens.Current is { State: not GameUiState.None and not GameUiState.Play })
             {
                 state.OpenedScreen = true;
                 ui.CloseScreen();
@@ -284,7 +283,14 @@ internal static class CreatureTalkWindow
             hook(target, kind);
             return;
         }
-        _ = Ui.OpenEntityScreen(target, kind);
+        if (!Ui.CanOpenEntityScreen(kind)) return;
+        try
+        {
+            _ = Ui.OpenEntityScreen(target, kind).ContinueWith(
+                static t => { _ = t.Exception; },
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+        }
+        catch (Exception) { }
     }
 
     private static void ShowCreatureBubble(uint entity, UiText text, uint ms)

@@ -155,8 +155,8 @@ public static unsafe class LocalNpcDialogue
     /// <summary>Capability name reported when the client symbols for this API are resolved.</summary>
     public const string Capability = "quests.local_npc_dialogue";
 
-    private const uint NativeOff = 0, NativeNoWorld = 1, NativeLoading = 2, NativeUnknown = 3, NativeReady = 4;
-    private const byte StaticHintUnknown = 0xff;
+    private const uint NativeOff = 0, NativeNoWorld = 1, NativeLoading = 2, NativeUnknown = 3, NativeReady = 4; // kiln-game-value: not a game value: Kiln's own C ABI status codes (kiln_knowledge.h)
+    private const byte StaticHintUnknown = 0xff; // kiln-game-value: not a game value: Kiln's own C ABI unknown-hint sentinel (kiln_knowledge.h)
     private const byte HeardNo = 1, HeardYes = 2;
     private const byte OptQuestFlag = 1;
 

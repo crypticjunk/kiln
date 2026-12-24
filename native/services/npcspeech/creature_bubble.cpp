@@ -52,7 +52,9 @@ cb::CreatureBubbleStore g_store;
 struct ReflectedTransformLayout {
     uint32_t render_transform_hash = 0;
     uint32_t render_transform_size = 0;
-    uint32_t pos_offset = 0;
+    uint32_t pos_x_offset = 0;
+    uint32_t pos_y_offset = 0;
+    uint32_t pos_z_offset = 0;
     uint32_t scale_offset = 0;
     uint32_t dynamic_npc_dialog_hash = 0;
     bool ok = false;
@@ -123,20 +125,26 @@ bool reflect_transform_layout(const KilnTypesApi* T, ReflectedTransformLayout& o
     const KilnType* z_ty = nullptr;
     uint64_t x_off = 0, y_off = 0, z_off = 0;
     if (!find_field(pos_ty, "x", x_ty, x_off) || !find_field(pos_ty, "y", y_ty, y_off) ||
-        !find_field(pos_ty, "z", z_ty, z_off) || x_off != 0 || y_off != 8 || z_off != 16)
+        !find_field(pos_ty, "z", z_ty, z_off))
         return false;
-    KilnTypeInfo xi{};
-    if (!get_info(unwrap(x_ty), xi) || xi.kind != KILN_TYPE_S64 || xi.type_size != 8) return false;
+    KilnTypeInfo xi{}, yi{}, zi{};
+    if (!get_info(unwrap(x_ty), xi) || xi.kind != KILN_TYPE_S64 || xi.type_size != sizeof(int64_t)) return false;
+    if (!get_info(unwrap(y_ty), yi) || yi.kind != KILN_TYPE_S64 || yi.type_size != sizeof(int64_t)) return false;
+    if (!get_info(unwrap(z_ty), zi) || zi.kind != KILN_TYPE_S64 || zi.type_size != sizeof(int64_t)) return false;
 
     const KilnType* scale_ty = nullptr;
     uint64_t scale_off = 0;
     if (!find_field(wt, "scale", scale_ty, scale_off)) return false;
     KilnTypeInfo si{};
-    if (!get_info(unwrap(scale_ty), si) || si.type_size < 12) return false;
+    if (!get_info(unwrap(scale_ty), si) || si.type_size < 3 * sizeof(float)) return false;
 
-    const uint64_t abs_pos = wt_off + pos_off;
+    const uint64_t abs_x = wt_off + pos_off + x_off;
+    const uint64_t abs_y = wt_off + pos_off + y_off;
+    const uint64_t abs_z = wt_off + pos_off + z_off;
     const uint64_t abs_scale = wt_off + scale_off;
-    if (abs_pos + 24 > rti.type_size || abs_scale + 12 > rti.type_size) return false;
+    if (abs_x + sizeof(int64_t) > rti.type_size || abs_y + sizeof(int64_t) > rti.type_size ||
+        abs_z + sizeof(int64_t) > rti.type_size || abs_scale + 3 * sizeof(float) > rti.type_size)
+        return false;
 
     const KilnType* dlg = T->type_by_name(S("keen::ecs::DynamicNpcDialog"));
     KilnTypeInfo dti{};
@@ -144,7 +152,9 @@ bool reflect_transform_layout(const KilnTypesApi* T, ReflectedTransformLayout& o
 
     out.render_transform_hash = rti.hash;
     out.render_transform_size = rti.type_size;
-    out.pos_offset = static_cast<uint32_t>(abs_pos);
+    out.pos_x_offset = static_cast<uint32_t>(abs_x);
+    out.pos_y_offset = static_cast<uint32_t>(abs_y);
+    out.pos_z_offset = static_cast<uint32_t>(abs_z);
     out.scale_offset = static_cast<uint32_t>(abs_scale);
     out.dynamic_npc_dialog_hash = dti.hash;
     out.ok = true;
@@ -172,8 +182,10 @@ int seh_read_transform(uintptr_t world, uint32_t entity, int64_t out_fixed[3], f
         if (!s.data) return 0;
         if (s.size != g_tlay.render_transform_size) return -1;
         const auto* bytes = static_cast<const uint8_t*>(s.data);
-        std::memcpy(out_fixed, bytes + g_tlay.pos_offset, 24);
-        std::memcpy(out_scale, bytes + g_tlay.scale_offset, 12);
+        std::memcpy(&out_fixed[0], bytes + g_tlay.pos_x_offset, sizeof(int64_t));
+        std::memcpy(&out_fixed[1], bytes + g_tlay.pos_y_offset, sizeof(int64_t));
+        std::memcpy(&out_fixed[2], bytes + g_tlay.pos_z_offset, sizeof(int64_t));
+        std::memcpy(out_scale, bytes + g_tlay.scale_offset, 3 * sizeof(float));
         return 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
