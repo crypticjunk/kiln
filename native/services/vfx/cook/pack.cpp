@@ -418,12 +418,9 @@ CookResult cook_mods(const std::vector<ModInput>& mods, const CookOptions& opt) 
                                             ": using the fallback sprite. A model learned in a world draws from the next start");
             }
 
-        // PNGs that materials and decals name, decoded once per mod.
+        // PNGs that decals name, decoded once per mod. A material's own are read in prepare.cpp.
         std::map<std::string, RawImage> decoded;
-        std::map<std::string, ContentHash> file_hash;  // the bytes of each file read, by the path a block names
-        std::vector<std::string>* reading = nullptr;   // the files the material being built reads (record_material)
         const ImageLoader load_image = [&](const std::string& rel, RawImage* image, std::string* why) {
-            if (reading) reading->push_back(rel);
             const auto got = decoded.find(rel);
             if (got != decoded.end()) {
                 *image = got->second;
@@ -438,7 +435,6 @@ CookResult cook_mods(const std::vector<ModInput>& mods, const CookOptions& opt) 
                 *why = "can't read it (" + *why + ")";
                 return false;
             }
-            if (opt.record_material) file_hash[rel] = content_hash(png.data(), png.size());
             std::string tex_warn;
             if (!decode_png(png, kMaxMaterialTextureHardSide, image, why, kMaxMaterialTextureSide, &tex_warn)) return false;
             if (!tex_warn.empty()) diag.warnings.push_back(mod.id + ": " + rel + ": " + tex_warn);

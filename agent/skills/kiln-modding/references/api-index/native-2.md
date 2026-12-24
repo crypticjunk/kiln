@@ -31,7 +31,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 
 ## services/kiln_creature_model.h — service `kiln.internal.creature_model`
 ### KilnCreatureModelApi — 16 bytes
-- kiln_creature_model.h `KilnCreatureModelApi.why` @8 `1.0.0` — One line of plain English about this creature's change in this game: which of the two ways it is drawn...
+- kiln_creature_model.h `KilnCreatureModelApi.why` @8 `0.2.77` — One line of plain English about this creature's change in this game: which of the two ways it is drawn...
 
 ## services/kiln_creatures.h — service `kiln.creatures`
 ### KilnCreaturesApi — 592 bytes

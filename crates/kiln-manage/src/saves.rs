@@ -1726,7 +1726,7 @@ pub(super) fn restore_files_with_aside(installs: &[RestoreInstall], asides: &[Pa
             #[cfg(test)]
             tests::check_fault(tests::RestoreStep::EntryMoveOrig(entry_step))?;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() => {
+                Ok(m) if m.is_file() && !crate::util::is_link_path(&f.target, &m) => {
                     preserve_original(&f.target, &f.original)?;
                     f.moved = true;
                     #[cfg(windows)]
