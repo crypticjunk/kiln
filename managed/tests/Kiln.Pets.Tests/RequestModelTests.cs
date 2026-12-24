@@ -83,7 +83,7 @@ public sealed class RequestModelTests
 
     /// <summary>The steps (at 60 a second) a revive waits for its cost (PetRoster.CostSettleSeconds): the model settles costs
     /// around it.</summary>
-    private const int CostWait = 1200;
+    private const int CostWait = 1500;
 
     private sealed class Asked
     {

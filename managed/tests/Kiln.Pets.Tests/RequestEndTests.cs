@@ -148,7 +148,7 @@ public sealed class RequestEndTests : IDisposable
                 if (settles) _costs.HeldCommit.SetResult(Receipt(cost));
                 break;
         }
-        var r = _t.Run(t, 1500);
+        var r = _t.Run(t, 2000);
         Assert.Equal((refusal == PetRefusal.None, refusal), (r.Ok, r.Refusal));
         Assert.True(_costs.Commits <= 1);
         if (cost == CostState.Refused) Assert.Empty(r.Costs);
@@ -189,7 +189,7 @@ public sealed class RequestEndTests : IDisposable
         ToTheDebit();
         _t.Step(11 * 60);   // 11 s: kiln.item_costs settles a cost it could not run after 10 s
         Assert.False(t.IsCompleted);
-        _t.Step(11 * 60);
+        _t.Step(15 * 60);
         Assert.True(t.IsCompleted, "the revive never ended");
         Assert.Equal(PetRefusal.UncertainCommit, t.Result.Refusal);
     }

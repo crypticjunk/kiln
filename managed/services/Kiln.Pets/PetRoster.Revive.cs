@@ -48,7 +48,7 @@ internal sealed partial class PetRoster
     /// steps, one it never ran too; a receipt that is not there by then may never come (a hosting client back in its menu
     /// settles none until it hosts a world again, or Kiln.Items faulted), so the revive ends and says the cost is not known.
     /// The roster's own steps' time, not the world clock, which stands still without a world.</summary>
-    internal const double CostSettleSeconds = 20;
+    internal const double CostSettleSeconds = 25;
 
     private void StartRevive(Op op, PetRecord p)
     {
