@@ -107,6 +107,7 @@ void* near_alloc(uintptr_t, size_t n) {
     std::memset(p, 0, n);
     return p;
 }
+void* near_alloc_between(uintptr_t lo, uintptr_t, size_t n) { return near_alloc(lo, n); }
 void StoreMutex::lock() { m_.lock(); }
 void StoreMutex::unlock() { m_.unlock(); }
 bool StoreMutex::try_lock() { return m_.try_lock(); }

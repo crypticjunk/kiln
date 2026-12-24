@@ -1292,6 +1292,34 @@ static void test_kept_room_last_resort() {
     }
 }
 
+// Kiln's pieces can lie 3.5 GB apart with nothing free between them (Windows, 33.30): one address says which piece is
+// near it, not which one also reaches what else the memory points at.
+static void test_between() {
+    std::printf("== a block that has to reach two places\n");
+    SimSpace sp;
+    Logs lg;
+    Config cfg;
+    const uintptr_t t = 0x200000000ull;
+    const uintptr_t above = t + 1884 * MB, below = t - 1702 * MB;
+    sp.fill(t - 3 * GB, t + 3 * GB, 4 * MB);
+    NearMemory nm = make(sp, lg, cfg);
+    nm.add(above, 256 * KB);
+    nm.add(below, 256 * KB);
+    const auto in = [](uintptr_t p, uintptr_t piece) { return p >= piece && p < piece + 256 * KB; };
+    const uintptr_t one = nm.alloc(t, 4096);
+    CHECK(in(one, below), "one address takes the nearer piece (%llx)", (unsigned long long)one);
+    CHECK(in(nm.alloc_between(t, t, 4096), below), "both ends the same: as alloc");
+    const uintptr_t far = t + 1500 * MB;
+    for (const bool swapped : {false, true}) {
+        const uintptr_t p = swapped ? nm.alloc_between(far, t, 4096) : nm.alloc_between(t, far, 4096);
+        CHECK(in(p, above), "the piece that reaches both, ends given either way round (%llx)", (unsigned long long)p);
+    }
+    CHECK(lg.warnings() == 0, "no warning");
+    CHECK(nm.alloc_between(t - 1500 * MB, t + 1500 * MB, 16) == 0, "no piece reaches both and nothing is free between them");
+    CHECK(contains(lg.warning(), "of the middle of what it has to reach"), "%s", lg.warning() ? lg.warning()->c_str() : "(none)");
+    CHECK(nm.alloc_between(t - 2100 * MB, t + 2100 * MB, 16) == 0, "further apart than any place reaches");
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     // every test twice: as Windows answers a query, and as Wine does
@@ -1317,6 +1345,7 @@ int main() {
         test_wine_legacy_va_layout();
         test_wine_unplaceable_ladder_log();
         test_kept_room_last_resort();
+        test_between();
     }
     std::printf("near-test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

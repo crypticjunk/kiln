@@ -90,8 +90,14 @@ bool patch_code_byte(uintptr_t address, uint8_t expect, uint8_t value);
 // and why it reserves at boot, is nearmem.h; a failure is logged there with what the scan saw.
 void near_alloc_boot();  // at boot, before the game fills the address space near its resources
 void* near_alloc(uintptr_t target, size_t n);
+// The same for memory that has to reach several places, or be reached from them: within that distance of every address
+// from `lo` to `hi`. null when no place is (the two lie too far apart, or nothing is free between them).
+void* near_alloc_between(uintptr_t lo, uintptr_t hi, size_t n);
 void near_alloc_add(uintptr_t base, size_t size);  // memory of Kiln's own that near_alloc may hand out (a clone's spare room)
 std::string near_alloc_report();  // the chunks in use, for a log line
+// The same field of a buff record in Kiln's copy of the buff collection, else the field itself. The copy follows the game's
+// records (gamedata_clones.cpp sync_game_records), so a list a record's header gets has to reach both. Set with the copy.
+inline uintptr_t (*g_buff_copy_of)(uintptr_t field) = nullptr;
 
 // ============================================================================================= refl.cpp =========
 struct EnumInfo {

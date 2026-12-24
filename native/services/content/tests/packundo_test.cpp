@@ -105,6 +105,7 @@ bool rd(uintptr_t p, void* out, size_t n) {
     return true;
 }
 void* near_alloc(uintptr_t, size_t n) { return std::calloc(1, n ? n : 1); }
+void* near_alloc_between(uintptr_t lo, uintptr_t, size_t n) { return near_alloc(lo, n); }
 void StoreMutex::lock() {
     if (fake::watch_reset_lock) fake::reset_lock_probe.store(1);
     m_.lock();
