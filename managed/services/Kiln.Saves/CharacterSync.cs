@@ -120,7 +120,7 @@ internal static class CharacterSync
         public string? Veto;
         public readonly StorageOfferWindow StorageWindow = new(Clock());
         public TimeSpan? HelloAgain;  // when a hello that went out is sent again; null: it asks for no answer
-        public readonly TimeSpan HelloUntil = Clock() + StorageOfferWindow.Timeout;  // server-owned: its StorageWindow is decided at the join
+        public readonly StorageOfferWindow HelloWindow = new(Clock());  // server-owned: its StorageWindow is decided at the join; stops during a freeze
         public string? StorageOffer;
         public TimeSpan? StorageWaitSince;
         public HashSet<string>? StorageWaitSaid;
@@ -293,6 +293,7 @@ internal static class CharacterSync
                 var vanilla = peer is { State: NetPeerState.Ready } && !peer.HasChannel(ChannelName);
                 if (s.StorageWindow.Poll(Clock(), vanilla) && s.StorageWindow.TimedOut)
                     SavesRuntime.Log(LogLevel.Warn, $"player-storage: {s}: client offer late (15 second timeout); using server candidates, late storage offers ignored this session");
+                if (s.ServerOwned) s.HelloWindow.Poll(Clock(), vanilla);
                 if (_channel is not null && peer is { State: NetPeerState.Ready } && !vanilla) Greet(s, peer);
             }
             RestoreStorage(s);
@@ -316,7 +317,7 @@ internal static class CharacterSync
     /// still drop it. After that nothing is repeated; a peer that is ready only then gets one try.</summary>
     private static void Greet(Session s, NetPeer peer)
     {
-        var over = s.ServerOwned ? Clock() >= s.HelloUntil : s.StorageWindow.Decided;
+        var over = (s.ServerOwned ? s.HelloWindow : s.StorageWindow).Decided;
         if (s.HelloTried && (s.Offered || over)) return;
         if (s.HelloSent && (s.HelloAgain is not { } again || Clock() < again)) return;
         s.Peer = peer;
