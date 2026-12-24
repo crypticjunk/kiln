@@ -85,7 +85,7 @@ export default function Mods() {
     }
   }, [removing, checked]);
   const installed = !!status.data?.runtime.installed;
-  const loaded = !!mods.profile;
+  const loaded = !!mods.profile && mods.paired;
   // the Kiln mods the launcher cooks for this game (made from the game: models, animations, sounds): Y cooks one again
   const cook = useQuery({ queryKey: ["cook_plan", game?.id ?? ""], queryFn: () => api.cookPlan(game!.id), enabled: !!game && installed });
   const cookable = new Set((cook.data ?? []).map((j) => j.id));
@@ -365,11 +365,12 @@ export default function Mods() {
             return r.found ? (
               <Row key={r.key} id={`found-${r.found.path}`} autoFocus={i === first} icon={newLook ? <DeckModIcon row={r} /> : undefined} title={sel.keys.includes(r.key) ? `✓ ${label}` : label} sub={sub(r)} end={endOf(r)} dim={r.found.state !== "loads"}
                 a={r.found.fix === "dropins" && r.found.kind ? t("deck.mods.loadKind", { kind: KIND_SHORT[r.found.kind] }) : r.found.fix === "add" ? t("common.add") : "-"}
-                disabled={!r.found.fix || !loaded || !!busy} onFocus={() => setFocusKey(r.key)} onClick={() => void fix(r)}
+                disabled={!r.found.fix || !mods.profile || !!busy} onFocus={() => setFocusKey(r.key)} onClick={() => void fix(r)}
                 aria-label={sel.keys.includes(r.key) ? t("deck.mods.foundAriaSelected", { name: label, note: r.note?.text ?? "" }) : t("deck.mods.foundAria", { name: label, note: r.note?.text ?? "" })} />
             ) : (
               <Row key={r.key} id={`mod-${r.kind}-${r.id}`} autoFocus={i === first} lit={newLook ? undefined : r.on} dim={newLook ? !r.on : undefined} icon={newLook ? <DeckModIcon row={r} /> : undefined} a={r.on ? t("deck.mods.turnOff") : t("deck.mods.turnOn")} title={sel.keys.includes(r.key) ? `✓ ${label}` : label} sub={sub(r)} end={endOf(r)}
-                disabled={!loaded} onFocus={() => setFocusKey(r.key)} onClick={() => mods.toggle(r, !r.on)} aria-label={sel.keys.includes(r.key) ? (r.on ? t("deck.mods.ariaOnSelected", { name: label }) : t("deck.mods.ariaOffSelected", { name: label })) : r.on ? t("deck.mods.ariaOn", { name: label }) : t("deck.mods.ariaOff", { name: label })} />
+                // waiting for the Library: parked, not disabled, so the cursor starts on the list and A shakes
+                disabled={!mods.profile} parked={!mods.paired} onFocus={() => setFocusKey(r.key)} onClick={() => mods.toggle(r, !r.on)} aria-label={sel.keys.includes(r.key) ? (r.on ? t("deck.mods.ariaOnSelected", { name: label }) : t("deck.mods.ariaOffSelected", { name: label })) : r.on ? t("deck.mods.ariaOn", { name: label }) : t("deck.mods.ariaOff", { name: label })} />
             );
           })}
         </div>
