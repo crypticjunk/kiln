@@ -101,13 +101,16 @@ public static unsafe partial class Creatures
     /// <summary>The game's default awareness added by a noise event (0.1). Since 1.0.</summary>
     public const float DefaultNoiseAwareness = 0.1f;  // kiln-game-value: not a game value: caller-overridable API default awareness for MakeNoise
 
+    private const double MaxNoiseCoordinate = 1_000_000.0;
+
     /// <summary>Emits a game noise event (<c>keen::ecs::NoiseEvent</c>) at <paramref name="position"/> audible up to
     /// <paramref name="range"/> metres (before each creature's <c>listenRangeFactor</c>, sleeping factor, and weather or
     /// sound occlusion). Enemies with hearing enabled (<c>enemy01</c>) and wildlife (<c>wildlife</c>) process it in the
     /// next simulation step: enemies that hear it raise awareness, update <see cref="CreatureRef.LastNoise"/>, and may
-    /// turn to investigate (<see cref="EnemyState.ReactToNoise"/> / <see cref="StateCondition.NoiseHeard"/>). Server
-    /// world, tick thread. Since 1.0.</summary>
-    /// <param name="position">World position of the noise in metres.</param>
+    /// turn to investigate (<see cref="EnemyState.ReactToNoise"/> / <see cref="StateCondition.NoiseHeard"/>). Values
+    /// beyond the game's tested ranges (<paramref name="range"/> &gt; 50 m or <paramref name="awareness"/> &gt; 1.0)
+    /// log one warning per world and still emit. Server world, tick thread. Since 1.0.</summary>
+    /// <param name="position">World position of the noise in metres (finite, within +/- 1,000,000 m).</param>
     /// <param name="range">Audible range in metres (finite and greater than 0).</param>
     /// <param name="source">Optional entity credited with making the noise (<see cref="EntityId.None"/> = anonymous).
     /// When set, the entity's <c>EntityTagContainer</c> tags are copied into the event and the creature ignores noises
@@ -115,11 +118,13 @@ public static unsafe partial class Creatures
     /// <param name="awareness">Awareness added to listening enemies (finite, 0 or more; default
     /// <see cref="DefaultNoiseAwareness"/> = 0.1).</param>
     /// <param name="sneaking">True to set the game's <c>IsSneaking</c> noise flag.</param>
-    /// <exception cref="ArgumentException">A coordinate is not finite, <paramref name="range"/> is not finite or not
-    /// greater than 0, or <paramref name="awareness"/> is not finite or negative.</exception>
+    /// <exception cref="ArgumentException">A coordinate is not finite or outside representable world bounds,
+    /// <paramref name="range"/> is not finite or not greater than 0, or <paramref name="awareness"/> is not finite or
+    /// negative.</exception>
     /// <exception cref="InvalidOperationException">Not on the tick thread.</exception>
     /// <exception cref="KilnUnavailableException">kiln.creatures is missing, older than 1.0, or the noise event path is
-    /// unavailable on this build (no active server world or <c>NoiseEvent</c> reflection missing).</exception>
+    /// unavailable on this build (no active server world, <c>creatures.commands</c> / <c>kiln_creatures_noise</c>
+    /// inactive, or <c>NoiseEvent</c> reflection missing).</exception>
     [ServerOnly]
     [TickThreadOnly]
     [RequiresCapability("kiln.creatures")]
@@ -128,8 +133,8 @@ public static unsafe partial class Creatures
     {
         if (!ModContext.TryCaller("Creatures.MakeNoise", out _)) return;
         _ = Tick("Creatures.MakeNoise");
-        if (!double.IsFinite(position.X) || !double.IsFinite(position.Y) || !double.IsFinite(position.Z))
-            throw new ArgumentException($"Creatures.MakeNoise: position {position} must have finite coordinates", nameof(position));
+        if (!ValidCoord(position.X) || !ValidCoord(position.Y) || !ValidCoord(position.Z))
+            throw new ArgumentException($"Creatures.MakeNoise: position {position} must have finite coordinates within +/- {MaxNoiseCoordinate:0} m", nameof(position));
         if (!float.IsFinite(range) || range <= 0f)
             throw new ArgumentException($"Creatures.MakeNoise: range {range} must be a finite number greater than 0", nameof(range));
         if (!float.IsFinite(awareness) || awareness < 0f)
@@ -148,7 +153,9 @@ public static unsafe partial class Creatures
         };
         var rc = t->MakeNoise(&req);
         if (rc == CreaturesNative.Unavailable)
-            throw CreaturesCaps.Off(CreaturesCaps.Service, "Creatures.MakeNoise: the noise event path is unavailable (no active server world, command program inactive, or NoiseEvent reflection missing; kiln.log says why)");
+            throw CreaturesCaps.Off(CreaturesCaps.Service, "Creatures.MakeNoise: the noise event path is unavailable (no active server world, noise program inactive, or NoiseEvent reflection missing; kiln.log says why)");
         Check(rc, "make noise");
+
+        static bool ValidCoord(double v) => double.IsFinite(v) && float.IsFinite((float)v) && Math.Abs(v) <= MaxNoiseCoordinate;
     }
 }

@@ -850,12 +850,12 @@ typedef struct KilnCreaturesApi {
     KilnResult(KILN_CALL* hit_shapes_status)(KilnHitShapesStatus* out);
 
     /* ---- since 1.0 (kiln#425): emit game NoiseEvent & read back enemy01's last heard noise (check header.size >= 592) ----
-     * make_noise: tick thread, server world. Queues keen::ecs::NoiseEvent for kiln_creatures' next sim step; enemy01
-     *   and wildlife consume it through the game's own hearing, range, sleeping, weather and occlusion rules. When
-     *   request->source is non-zero, copies up to the event's tag capacity from the sender's EntityTagContainer template
-     *   component on the tick thread. KILN_OK; KILN_ERR_INVALID_ARGUMENT (null/short/non-finite/range<=0/awareness<0/
-     *   unknown flags/non-zero reserved); KILN_ERR_WRONG_THREAD; KILN_ERR_UNAVAILABLE (no active server world, command
-     *   program inactive, or NoiseEvent reflection unavailable).
+     * make_noise: tick thread, server world. Queues keen::ecs::NoiseEvent for kiln_creatures_noise's next sim step;
+     *   enemy01 and wildlife consume it through the game's own hearing, range, sleeping, weather and occlusion rules.
+     *   When request->source is non-zero, copies up to the event's tag capacity from the sender's EntityTagContainer
+     *   template component on the tick thread. KILN_OK; KILN_ERR_INVALID_ARGUMENT (null/short/non-finite or out-of-range
+     *   position/range<=0/awareness<0/unknown flags/non-zero reserved); KILN_ERR_WRONG_THREAD; KILN_ERR_UNAVAILABLE
+     *   (no active server world, noise program inactive, or NoiseEvent reflection unavailable).
      * last_noise: tick thread, server world. Reads DynamicEnemy01BehaviorState's lastNoisePosition, reactToNoisePosition,
      *   noiseEntityId, and awarenessData.lastSuspiciousEventType/lastSuspiciousPositionUpdate via reflection. Entities
      *   without DynamicEnemy01BehaviorState (wildlife, villagers) or unheard enemies return KILN_OK with flags == 0.

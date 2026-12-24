@@ -26,14 +26,20 @@ namespace {
 const KilnWorldApi* W = nullptr;
 KilnHandle g_cmd_prog = 0;
 bool g_cmd_ok = false;
+KilnHandle g_noise_prog = 0;
+bool g_noise_ok = false;
+int32_t g_noise_slot = -1;
+uint32_t g_noise_hash = 0;
+std::atomic<bool> g_noise_pending{false};
 
-enum { EV_THREAT, EV_CONTROL, EV_RESTORE, EV_START_GUARD, EV_STOP_GUARD, EV_NPC, EV_NOISE, EV_COUNT };
+enum { EV_THREAT, EV_CONTROL, EV_RESTORE, EV_START_GUARD, EV_STOP_GUARD, EV_NPC, EV_COUNT };
 const char* const kEvents[EV_COUNT] = {"AddThreatTargetEvent", "RegisterControlledCombatTargetEvent",
                                        "RestoreEnemyHealthEvent", "StartGuardingEvent", "StopGuardingEvent",
-                                       "NpcCommandEvent", "NoiseEvent"};
-const uint32_t kEventSize[EV_COUNT] = {24, 16, 24, 16, 16, 72, 0};  // reflection sizes (NoiseEvent size resolved dynamically)
+                                       "NpcCommandEvent"};
+const uint32_t kEventSize[EV_COUNT] = {24, 16, 24, 16, 16, 72};  // reflection sizes
+constexpr const char* kNoiseEventName = "NoiseEvent";
 static_assert(ecs_hash("NoiseEvent") == 0xd079d101u);
-int32_t g_ev_slot[EV_COUNT] = {-1, -1, -1, -1, -1, -1, -1};
+int32_t g_ev_slot[EV_COUNT] = {-1, -1, -1, -1, -1, -1};
 uint32_t g_ev_hash[EV_COUNT] = {};
 
 struct NoiseLayout {
@@ -70,7 +76,11 @@ bool g_noise_logged = false;
 LastNoiseLayout g_last_noise_layout;
 bool g_last_noise_logged = false;
 bool g_queue_warned = false, g_npc_queue_warned = false, g_noise_queue_warned = false;
+bool g_noise_range_warned = false, g_noise_awareness_warned = false;
 constexpr size_t kTestedQueue = 256;
+constexpr float kTestedNoiseRange = 50.0f;       // game data max: OnDestroy.noiseRange 50 m (walk/sprint 3-25 m, sequence 3-7 m)
+constexpr float kTestedNoiseAwareness = 1.0f;    // full awareness bar (game data NoiseEvent awareness 0.02-0.2, default 0.1)
+constexpr double kMaxNoiseCoord = 1e6;           // safe float32 + ProcessNoiseEvents fixed-point (cvttss2si) coordinate bound
 std::atomic<uint64_t> g_sent{0}, g_marked{0}, g_mark_runs{0};
 std::atomic<int> g_mark_logs{0};
 
@@ -154,16 +164,16 @@ struct MarkProg {
 };
 MarkProg g_mark_programs[kMarkCount];
 
-bool emit_sized(KilnProgramCtx* ctx, const uint64_t* iter, int which, uint32_t event_size, uint8_t** out) {
+bool emit_slot(KilnProgramCtx* ctx, const uint64_t* iter, int32_t slot, uint32_t hash, uint32_t event_size, uint8_t** out) {
     namespace gf = kiln::gate::functions;
     *out = nullptr;
-    if (g_ev_slot[which] < 0 || event_size < 8) return false;
-    void* job = reinterpret_cast<void*>(iter[g_ev_slot[which]]);
+    if (slot < 0 || event_size < 8) return false;
+    void* job = reinterpret_cast<void*>(iter[slot]);
     if (!job) return false;
     const auto buf = gf::gameplay::jobEventBuffer::call(g_owner, job);
     const auto pid = gf::gameplay::jobProgramId::call(g_owner, job);
     if (!buf.ok() || !buf.value || !pid.ok()) return false;
-    const auto res = gf::gameplay::emitEvent::call(g_owner, buf.value, g_ev_hash[which], event_size, pid.value);
+    const auto res = gf::gameplay::emitEvent::call(g_owner, buf.value, hash, event_size, pid.value);
     if (!res.ok() || !res.value) return false;
     auto* e = static_cast<uint8_t*>(res.value);
     int64_t now = 0;
@@ -174,22 +184,27 @@ bool emit_sized(KilnProgramCtx* ctx, const uint64_t* iter, int which, uint32_t e
 }
 
 bool emit(KilnProgramCtx* ctx, const uint64_t* iter, int which, uint8_t** out) {
-    return emit_sized(ctx, iter, which, kEventSize[which], out);
+    return emit_slot(ctx, iter, g_ev_slot[which], g_ev_hash[which], kEventSize[which], out);
 }
 
-void send_noises(KilnProgramCtx* ctx, const uint64_t* iter) {
+void KILN_CALL noise_each(KilnProgramCtx* ctx, uint64_t* iter, KilnEntity, void*) {
+    if (!g_noise_pending.load(std::memory_order_acquire)) return;
     std::vector<NoiseCmd> q;
     NoiseLayout layout;
     {
         std::lock_guard lock(g_mu);
-        if (g_noise_queue.empty()) return;
+        if (g_noise_queue.empty()) {
+            g_noise_pending.store(false, std::memory_order_release);
+            return;
+        }
         q.swap(g_noise_queue);
+        g_noise_pending.store(false, std::memory_order_release);
         layout = g_noise_layout;
     }
     if (!layout.ok || layout.event_size < 8) return;
     for (const auto& n : q) {
         uint8_t* e = nullptr;
-        if (!emit_sized(ctx, iter, EV_NOISE, layout.event_size, &e)) {
+        if (!emit_slot(ctx, iter, g_noise_slot, g_noise_hash, layout.event_size, &e)) {
             KC_W("noise at (%.1f, %.1f, %.1f) range %.1f dropped: the event buffer is full or the program lacks its slot",
                  n.pos[0], n.pos[1], n.pos[2], n.range);
             continue;
@@ -239,7 +254,6 @@ void send_npc_commands(KilnProgramCtx* ctx, uint64_t* iter) {
 
 void KILN_CALL cmd_each(KilnProgramCtx* ctx, uint64_t* iter, KilnEntity, void*) {
     send_npc_commands(ctx, iter);
-    send_noises(ctx, iter);
     motion_emit([&](const KilnNpcCommand& c) {
         uint8_t* e=nullptr; if (!emit(ctx,iter,EV_NPC,&e)) return false;
         e[8]=static_cast<uint8_t>(c.type); std::memcpy(e+0xc,&c.npc_id,4);
@@ -356,9 +370,12 @@ void KILN_CALL world_event(const KilnWorldEvent* e, void*) {
     g_queue.clear();
     g_npc_queue.clear();
     g_noise_queue.clear();
+    g_noise_pending.store(false, std::memory_order_release);
     g_queue_warned = false;
     g_npc_queue_warned = false;
     g_noise_queue_warned = false;
+    g_noise_range_warned = false;
+    g_noise_awareness_warned = false;
     g_control.clear();  // ControlTarget's pending records (since 1.0): entity ids must not carry to the next world
 }
 
@@ -519,14 +536,32 @@ void program_register(const void* api) {
             bool all = true;
             for (int i = 0; i < EV_COUNT; ++i) {
                 g_ev_slot[i] = W->program_slot(g_cmd_prog, KILN_SLOT_EVENT_OUT, out[i]);
-                if (i != EV_NOISE) all &= g_ev_slot[i] >= 0;
+                all &= g_ev_slot[i] >= 0;
             }
             g_cmd_ok = all;
-            KC_I("program kiln_creatures accepted (event-out slots %d %d %d %d %d %d %d, program time %s)", g_ev_slot[0],
-                 g_ev_slot[1], g_ev_slot[2], g_ev_slot[3], g_ev_slot[4], g_ev_slot[5], g_ev_slot[6],
+            KC_I("program kiln_creatures accepted (event-out slots %d %d %d %d %d %d, program time %s)", g_ev_slot[0],
+                 g_ev_slot[1], g_ev_slot[2], g_ev_slot[3], g_ev_slot[4], g_ev_slot[5],
                  kiln::gate::functions::gameplay::programTime::is_resolved() ? "yes" : "no");
         } else {
             KC_W("program kiln_creatures was refused by kiln.world: commands are off");
+        }
+
+        // Dedicated NoiseEvent emitter (since 1.0, kiln#425) so an absent or renamed NoiseEvent on a future game build
+        // disables only Creatures.MakeNoise without taking down kiln_creatures' other commands.
+        const KilnStr noise_ev = kstr(kNoiseEventName);
+        g_noise_hash = ecs_hash(kNoiseEventName);
+        KilnProgramDesc nd{};
+        nd.size = sizeof nd;
+        nd.flags = KILN_PROGRAM_SYSTEM | KILN_PROGRAM_HOST_ONLY;
+        nd.name = kstr("kiln_creatures_noise");
+        nd.each = &noise_each;
+        nd.events_out = KilnNames{&noise_ev, 1, 0};
+        if (W->register_program(g_owner, &nd, &g_noise_prog) == KILN_OK) {
+            g_noise_slot = W->program_slot(g_noise_prog, KILN_SLOT_EVENT_OUT, noise_ev);
+            g_noise_ok = g_noise_slot >= 0;
+            KC_I("program kiln_creatures_noise accepted (event-out slot %d)", g_noise_slot);
+        } else {
+            KC_W("program kiln_creatures_noise was refused by kiln.world: Creatures.MakeNoise is off");
         }
     }
     // replication marks
@@ -562,6 +597,7 @@ bool active(KilnHandle h, bool ok) {
 }  // namespace
 
 bool program_commands_active() { return active(g_cmd_prog, g_cmd_ok); }
+bool program_noise_active() { return active(g_noise_prog, g_noise_ok) && g_noise_slot >= 0; }
 bool program_marks_active() {
     for (const MarkProg& P : g_mark_programs)
         if (!active(P.handle, P.ok)) return false;
@@ -647,11 +683,14 @@ KilnResult KILN_CALL program_npc_command(const KilnNpcCommand* c) {
 KilnResult KILN_CALL program_make_noise(const KilnCreatureNoiseRequest* req) {
     if (!req || req->size < sizeof(KilnCreatureNoiseRequest) || req->reserved != 0 || (req->flags & ~KILN_NOISE_SNEAKING) != 0)
         return KILN_ERR_INVALID_ARGUMENT;
-    if (!std::isfinite(req->position.x) || !std::isfinite(req->position.y) || !std::isfinite(req->position.z) ||
+    auto valid_coord = [](double v) {
+        return std::isfinite(v) && std::isfinite(static_cast<float>(v)) && std::abs(v) <= kMaxNoiseCoord;
+    };
+    if (!valid_coord(req->position.x) || !valid_coord(req->position.y) || !valid_coord(req->position.z) ||
         !std::isfinite(req->range) || req->range <= 0.0f || !std::isfinite(req->awareness) || req->awareness < 0.0f)
         return KILN_ERR_INVALID_ARGUMENT;
     if (!on_tick()) return KILN_ERR_WRONG_THREAD;
-    if (!world() || !program_commands_active() || g_ev_slot[EV_NOISE] < 0) return KILN_ERR_UNAVAILABLE;
+    if (!world() || !program_noise_active()) return KILN_ERR_UNAVAILABLE;
     NoiseLayout nl;
     if (!resolve_noise_layout(&nl)) return KILN_ERR_UNAVAILABLE;
 
@@ -680,7 +719,17 @@ KilnResult KILN_CALL program_make_noise(const KilnCreatureNoiseRequest* req) {
     }
 
     std::lock_guard lock(g_mu);
+    if (req->range > kTestedNoiseRange && !g_noise_range_warned) {
+        g_noise_range_warned = true;
+        KC_W("Creatures.MakeNoise: range %.1f m exceeds the game's tested 50 m noise range; emitting anyway", req->range);
+    }
+    if (req->awareness > kTestedNoiseAwareness && !g_noise_awareness_warned) {
+        g_noise_awareness_warned = true;
+        KC_W("Creatures.MakeNoise: awareness %.2f exceeds the tested 1.0 awareness range (game default 0.1); emitting anyway",
+             req->awareness);
+    }
     g_noise_queue.push_back(cmd);
+    g_noise_pending.store(true, std::memory_order_release);
     if (g_noise_queue.size() > kTestedQueue && !g_noise_queue_warned) {
         g_noise_queue_warned = true;
         KC_W("noise queue exceeded the tested %zu noises in one step (%zu queued); the game's own event buffer may drop excess noises",

@@ -126,6 +126,8 @@ public sealed unsafe class NoiseTests
         {
             var ok = new WorldPosition(1, 2, 3);
             Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(new WorldPosition(double.NaN, 0, 0), 10f)));
+            Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(new WorldPosition(double.MaxValue, 0, 0), 10f)));
+            Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(new WorldPosition(0, 0, -2_000_000), 10f)));
             Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(ok, 0f)));
             Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(ok, -5f)));
             Assert.Throws<ArgumentException>(() => kiln.Run(() => Creatures.MakeNoise(ok, float.PositiveInfinity)));
@@ -135,6 +137,12 @@ public sealed unsafe class NoiseTests
             // Off-tick refusal
             Assert.Throws<InvalidOperationException>(() => Creatures.MakeNoise(ok, 10f));
             Assert.Empty(Sent);
+
+            // Range/awareness beyond tested game values still pass through (native warns once)
+            kiln.Run(() => Creatures.MakeNoise(ok, 120f, awareness: 2.5f));
+            var loud = Assert.Single(Sent);
+            Assert.Equal(120f, loud.Range);
+            Assert.Equal(2.5f, loud.Awareness);
         });
     }
 
@@ -170,6 +178,15 @@ public sealed unsafe class NoiseTests
             Assert.Null(anon.ReactPosition);
             Assert.False(anon.IsLatestSuspicion);
             Assert.Contains("Noise at", anon.DisplayName);
+
+            // Despawned source (OutSourceGone): Source is EntityId.None while Position stays readable
+            Heard[e.Value] = new(NoiseNative.OutHeard | NoiseNative.OutSourceGone, 0u, pos, react, 999L);
+            var gone = kiln.Run(() => Creatures.Of(e).LastNoise);
+            Assert.NotNull(gone);
+            Assert.Equal(EntityId.None, gone!.Source);
+            Assert.Equal(pos, gone.Position);
+            Assert.False(string.IsNullOrWhiteSpace(gone.DisplayName));
+            Assert.Contains("Noise at", gone.DisplayName);
         });
 
         WithFakeTable(kiln => Assert.Null(kiln.Run(() => Creatures.Of(new EntityId(99)).LastNoise)),

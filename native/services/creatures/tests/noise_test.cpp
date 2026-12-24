@@ -196,8 +196,9 @@ int checks = 0, failures = 0;
 #define CHECK(c) do { ++checks; if (!(c)) { ++failures; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 uint32_t g_program_state = KILN_PROGRAM_ACTIVE;
-KilnResult KILN_CALL fake_program_info(KilnHandle, KilnWorldProgramInfo* out) {
-    out->state = g_program_state;
+uint32_t g_noise_state = KILN_PROGRAM_ACTIVE;
+KilnResult KILN_CALL fake_program_info(KilnHandle h, KilnWorldProgramInfo* out) {
+    out->state = (h == g_noise_prog) ? g_noise_state : g_program_state;
     return KILN_OK;
 }
 
@@ -239,13 +240,17 @@ KilnResult KILN_CALL fake_gf_call(KilnOwner, uint32_t id, KilnCallFrame* f) {
 }
 
 void run_step() {
-    alignas(16) uint64_t iter[8] = {0, 0, 0, 0, 0, 0, 0, 0x5678};
-    cmd_each(nullptr, iter, 0, nullptr);
+    alignas(16) uint64_t iter[8] = {0, 0x5678, 0, 0, 0, 0, 0, 0};
+    noise_each(nullptr, iter, 0, nullptr);
 }
 
 void reset_all() {
     std::lock_guard lock(g_mu);
     g_noise_queue.clear();
+    g_noise_pending.store(false, std::memory_order_release);
+    g_noise_range_warned = false;
+    g_noise_awareness_warned = false;
+    g_noise_queue_warned = false;
     g_noise_layout = {};
     g_noise_logged = false;
     g_last_noise_layout = {};
@@ -259,6 +264,7 @@ void reset_all() {
     g_refl_noise = true;
     g_refl_dyn = true;
     g_program_state = KILN_PROGRAM_ACTIVE;
+    g_noise_state = KILN_PROGRAM_ACTIVE;
 }
 
 void test_make_noise_validation_and_emission() {
@@ -280,6 +286,10 @@ void test_make_noise_validation_and_emission() {
     bad = req; bad.awareness = -0.1f;
     CHECK(program_make_noise(&bad) == KILN_ERR_INVALID_ARGUMENT);
     bad = req; bad.position.x = std::numeric_limits<double>::quiet_NaN();
+    CHECK(program_make_noise(&bad) == KILN_ERR_INVALID_ARGUMENT);
+    bad = req; bad.position.x = 1e40;  // overflows float32 to +Inf
+    CHECK(program_make_noise(&bad) == KILN_ERR_INVALID_ARGUMENT);
+    bad = req; bad.position.z = -2e6;  // outside safe world coordinate range
     CHECK(program_make_noise(&bad) == KILN_ERR_INVALID_ARGUMENT);
     bad = req; bad.flags = 2;
     CHECK(program_make_noise(&bad) == KILN_ERR_INVALID_ARGUMENT);
@@ -347,7 +357,26 @@ void test_make_noise_validation_and_emission() {
     for (uint32_t i = 32; i < kTagsBytes; ++i) if (ev2.bytes[kOffTags + i] != 0) tags_match = false;
     CHECK(tags_match);
 
-    // World stop clears pending noise queue (no cross-world leak)
+    // Range > 50 m and awareness > 1.0 each warn once per world and still emit cleanly
+    g_logs.clear();
+    g_emitted.clear();
+    auto loud = req;
+    loud.source = 0;
+    loud.range = 120.0f;
+    loud.awareness = 2.5f;
+    CHECK(program_make_noise(&loud) == KILN_OK);
+    CHECK(program_make_noise(&loud) == KILN_OK);
+    auto count_logs = [](const char* needle) {
+        size_t n = 0;
+        for (const auto& s : g_logs) if (s.find(needle) != std::string::npos) ++n;
+        return n;
+    };
+    CHECK(count_logs("tested 50 m") == 1);
+    CHECK(count_logs("tested 1.0") == 1);
+    run_step();
+    CHECK(g_emitted.size() == 2);
+
+    // World stop clears pending noise queue (no cross-world leak) and resets one-time warnings
     g_emitted.clear();
     CHECK(program_make_noise(&req) == KILN_OK);
     KilnWorldEvent stop{};
@@ -357,6 +386,18 @@ void test_make_noise_validation_and_emission() {
     world_event(&stop, nullptr);
     run_step();
     CHECK(g_emitted.empty());
+    CHECK(program_make_noise(&loud) == KILN_OK);
+    CHECK(count_logs("tested 50 m") == 2);
+    CHECK(count_logs("tested 1.0") == 2);
+    run_step();
+    g_emitted.clear();
+
+    // Dedicated noise program refused/inactive leaves kiln_creatures commands active while MakeNoise returns UNAVAILABLE
+    g_noise_state = KILN_PROGRAM_REFUSED;
+    CHECK(program_commands_active());
+    CHECK(!program_noise_active());
+    CHECK(program_make_noise(&req) == KILN_ERR_UNAVAILABLE);
+    g_noise_state = KILN_PROGRAM_ACTIVE;
 }
 
 void test_last_noise_readback() {
@@ -433,8 +474,10 @@ int main() {
     W = &world_api;
     g_cmd_prog = 1;
     g_cmd_ok = true;
-    g_ev_slot[EV_NOISE] = 7;
-    g_ev_hash[EV_NOISE] = ecs_hash("NoiseEvent");
+    g_noise_prog = 2;
+    g_noise_ok = true;
+    g_noise_slot = 1;
+    g_noise_hash = ecs_hash("NoiseEvent");
 
     static KilnGateFunctionsApi gf_api{};
     gf_api.header = {sizeof gf_api, KILN_GATE_FUNCTIONS_VERSION};
