@@ -129,6 +129,7 @@ struct Def {
     bool orphan = false;
     bool placeholder = false; // made inert (Kiln.Content's missing-content record)
     bool starts_on_ground = false;  // templates: "startsOnGround", a new body with Flying starts in NotFlying (ground_start.h)
+    bool strip_combat_colliders = false;  // templates: "stripCombatColliders", clears Combat flag from root ColliderResourceComponent shapes (v1-hit-shapes)
     bool stand_in_told = false;  // templates: the log said once that the stand-in stays for this run
     bool rebuild = false;     // a placeholder taken over by its mod: build the record again from the base
     std::string mod;          // the owning mod ("pack <mod>" / "mod <mod>" owners; placeholders: the recorded mod)
@@ -1651,6 +1652,60 @@ bool grow_arrays(const Def& d, const TType* type, std::vector<uint8_t>* bytes, s
     return true;
 }
 
+// "stripCombatColliders": true (templates): clears the "Combat" bit from every shape's flags.isA and every entry's
+// combinedFlags.isA inside ColliderResourceComponent, disabling shapes whose isA becomes 0, while preserving
+// Interaction (corpse looting), Steering, Solid, etc. Used by bodies with custom joint-attached HitShapes.
+bool strip_combat_colliders(const Def& d, const TType* type, std::vector<uint8_t>* bytes, std::string* err) {
+    if (!d.strip_combat_colliders || d.placeholder) return true;
+    if (bytes->size() <= kCloneRoom) return true;
+    const size_t head = bytes->size() - kCloneRoom;
+    ResourceReadScope scope(bytes->data(), head);
+
+    auto clear_combat_mask = [&](const Resolved& r, uint64_t* out_after) -> bool {
+        Field f;
+        if (!r.node.t || !leaf_of(r.node.t, &f) || f.enum_kind != KILN_CONTENT_FLAGS || !f.en || !f.bytes || f.bytes > 8) return false;
+        int64_t combat_bit = -1;
+        for (const auto& [name, val] : f.en->values) if (name == "Combat") { combat_bit = val; break; }
+        if (combat_bit < 0 || combat_bit >= 64) return false;
+        const size_t off = static_cast<size_t>(r.node.addr - reinterpret_cast<uintptr_t>(bytes->data()));
+        if (off + f.bytes > head) return false;
+        uint64_t cur = 0;
+        std::memcpy(&cur, bytes->data() + off, f.bytes);
+        cur &= ~(uint64_t{1} << static_cast<unsigned>(combat_bit));
+        std::memcpy(bytes->data() + off, &cur, f.bytes);
+        if (out_after) *out_after = cur;
+        return true;
+    };
+    std::vector<Resolved> combined;
+    std::string why;
+    if (resolve(Root::Template, Node{type, reinterpret_cast<uintptr_t>(bytes->data())},
+                "ColliderResourceComponent.colliders[*].combinedFlags.isA", &combined, &why)) {
+        for (const auto& r : combined) (void)clear_combat_mask(r, nullptr);
+    }
+    std::vector<Resolved> shape_flags;
+    if (resolve(Root::Template, Node{type, reinterpret_cast<uintptr_t>(bytes->data())},
+                "ColliderResourceComponent.colliders[*].dataArray[*].flags.isA", &shape_flags, &why)) {
+        for (const auto& r : shape_flags) {
+            uint64_t after = 1;
+            if (clear_combat_mask(r, &after) && after == 0) {
+                const size_t suffix = r.path.rfind(".flags.isA");
+                if (suffix != std::string::npos) {
+                    std::vector<Resolved> en;
+                    std::string en_why;
+                    if (resolve(Root::Template, Node{type, reinterpret_cast<uintptr_t>(bytes->data())},
+                                r.path.substr(0, suffix) + ".enabled", &en, &en_why) &&
+                        en.size() == 1 && en[0].node.t) {
+                        const size_t eoff = static_cast<size_t>(en[0].node.addr - reinterpret_cast<uintptr_t>(bytes->data()));
+                        if (eoff < head) bytes->data()[eoff] = 0;
+                    }
+                }
+            }
+        }
+    }
+    (void)err;
+    return true;
+}
+
 // Registers one template definition in the active world (store_mutex held, on its thread).
 void register_template(Def& d, uintptr_t world) {
     GRegistry& T = greg(KILN_GD_TEMPLATES);
@@ -1727,7 +1782,8 @@ void register_template(Def& d, uintptr_t world) {
                         remove_components(d, T.type, &bytes, &err) &&
                         add_components(d, T.type, &bytes, &err) &&
                         copy_components(d, T.type, &bytes, &copy_wait, &err) &&
-                        grow_arrays(d, T.type, &bytes, &err);
+                        grow_arrays(d, T.type, &bytes, &err) &&
+                        strip_combat_colliders(d, T.type, &bytes, &err);
             }
             if (!built) {
                 d.state = copy_wait ? "waiting" : "error", d.problem = err;
@@ -4110,6 +4166,14 @@ bool parse_definition(KilnOwner owner, uint32_t section, const gjson& j, const s
             d.starts_on_ground = j["startsOnGround"].get<bool>();
         }
     }
+    if (j.contains("stripCombatColliders")) {
+        if (!j["stripCombatColliders"].is_boolean()) return fail("\"stripCombatColliders\" must be true or false");
+        if (section != KILN_GD_TEMPLATES) {
+            notes.push_back("stripCombatColliders is for templates (ignored)");
+        } else {
+            d.strip_combat_colliders = j["stripCombatColliders"].get<bool>();
+        }
+    }
     if (j.contains("placeholder")) {
         if (!j["placeholder"].is_object()) return fail("\"placeholder\" is Kiln's (missing content)");
         d.placeholder = true;
@@ -4206,7 +4270,8 @@ KilnResult define_parsed(KilnOwner owner, uint32_t section, const gjson& j, Def 
                 same_definition_json(part(it->body, "addComponents"), part(j, "addComponents")) &&
                 same_definition_json(part(it->body, "copyComponents"), part(j, "copyComponents")) &&
                 same_definition_json(part(it->body, "growArrays"), part(j, "growArrays")) &&
-                it->starts_on_ground == d.starts_on_ground;
+                it->starts_on_ground == d.starts_on_ground &&
+                it->strip_combat_colliders == d.strip_combat_colliders;
             state = same_definition_json(it->fields, d.fields) && it->texts == d.texts && same_struct
                         ? (it->owner == owner ? "unchanged" : "adopted")
                         : "redefined";
@@ -4218,7 +4283,8 @@ KilnResult define_parsed(KilnOwner owner, uint32_t section, const gjson& j, Def 
             it->name = d.name;
         }
         it->owner = owner, it->source = source, it->fields = d.fields, it->body = j, it->orphan = false;
-        it->texts = d.texts, it->placeholder = d.placeholder, it->starts_on_ground = d.starts_on_ground, it->mod = d.mod;
+        it->texts = d.texts, it->placeholder = d.placeholder, it->starts_on_ground = d.starts_on_ground,
+            it->strip_combat_colliders = d.strip_combat_colliders, it->mod = d.mod;
         if (state == "redefined" || state == "restored") it->reg_id = {};  // a receipt for the old content no longer names it
         ++it->version;
         // A mod may define the same clone every step. Keep a warm body hash warm, even though the listing version moved.
@@ -4885,6 +4951,7 @@ uint32_t clones_pack_rollback(KilnOwner owner) {
         const Def& was = *t->was;
         if (it->owner == was.owner && it->source == was.source && it->fields == was.fields && same_definition_json(it->body, was.body) &&
             it->texts == was.texts && it->placeholder == was.placeholder && it->starts_on_ground == was.starts_on_ground &&
+            it->strip_combat_colliders == was.strip_combat_colliders &&
             it->orphan == was.orphan && it->mod == was.mod)
             continue;  // the pack that threw left it as it was
         // as define_parsed redefines it, with the definition from before the pack: its record is written again from it
@@ -4893,7 +4960,8 @@ uint32_t clones_pack_rollback(KilnOwner owner) {
             it->applied_fields = nullptr;
         }
         it->owner = was.owner, it->source = was.source, it->fields = was.fields, it->body = was.body, it->orphan = was.orphan;
-        it->texts = was.texts, it->placeholder = was.placeholder, it->starts_on_ground = was.starts_on_ground, it->mod = was.mod, it->reg_id = was.reg_id;
+        it->texts = was.texts, it->placeholder = was.placeholder, it->starts_on_ground = was.starts_on_ground,
+            it->strip_combat_colliders = was.strip_combat_colliders, it->mod = was.mod, it->reg_id = was.reg_id;
         it->warnings = was.warnings, it->parse_notes = was.parse_notes;
         note_ground_start(*it);
         ++it->version;

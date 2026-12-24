@@ -168,6 +168,13 @@ typedef struct KilnCombatEvent {
      * hit (a player: the chest armour they are seen in, or the shield or weapon that blocked; a creature: its template's).
      * 0: none known (kiln.combat's own damage() hits, or a build where the fields are not found). HURT/HEAL: writable. */
     uint32_t material_a, material_b;
+    /* since 1.0: HURT/KNOCKBACK/DAMAGED: custom joint-attached hit shape info when the hit landed on one of a
+     * creature's BodyBlock.HitShapes child colliders (hit_shape_present == 1): hit_shape_damage_factor is the factor
+     * applied (1.0 when none), hit_shape_name is NUL-terminated UTF-8 (empty when unnamed or none). */
+    float hit_shape_damage_factor;
+    uint8_t hit_shape_present;
+    uint8_t reserved4[3];
+    char hit_shape_name[64];
 } KilnCombatEvent;
 
 /* Called on the tick thread in Pre, once per step, with the events gathered since the last call (count may be 0; the
@@ -515,8 +522,11 @@ typedef struct KilnCombatApi {
 #ifdef __cplusplus
 }
 #include <cstddef>
-static_assert(sizeof(KilnCombatEvent) == 152 && offsetof(KilnCombatEvent, program_id) == 140 &&
-                  offsetof(KilnCombatEvent, material_a) == 144 && offsetof(KilnCombatEvent, material_b) == 148,
+static_assert(sizeof(KilnCombatEvent) == 224 && offsetof(KilnCombatEvent, program_id) == 140 &&
+                  offsetof(KilnCombatEvent, material_a) == 144 && offsetof(KilnCombatEvent, material_b) == 148 &&
+                  offsetof(KilnCombatEvent, hit_shape_damage_factor) == 152 &&
+                  offsetof(KilnCombatEvent, hit_shape_present) == 156 &&
+                  offsetof(KilnCombatEvent, hit_shape_name) == 160,
               "KilnCombatEvent layout (managed mirror: Kiln.Combat/Native.cs Event)");
 static_assert(sizeof(KilnMaxHealth) == 32 && offsetof(KilnMaxHealth, refusal) == 4 && offsetof(KilnMaxHealth, current) == 8 &&
                   offsetof(KilnMaxHealth, max) == 12 && offsetof(KilnMaxHealth, natural) == 16 && offsetof(KilnMaxHealth, bonus) == 20 &&

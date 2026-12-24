@@ -227,6 +227,36 @@ The point's origin is the animated joint. Its local axes are the cooked game-spa
 +Y up and +Z forward, and individual joints can turn relative to that frame. Supply `OffsetMetres(currentParentScale)` to convert
 the offset once for the unit-scale animated frame. An entity-root attachment is a separate target, including on a rig whose graph names a `Root` slot.
 
+#### Joint-attached hit shapes (since 1.0)
+
+`hitShapes` places combat hit boxes, capsules (aligned along the joint's local X axis by default), and spheres directly
+on any joints of an authored body's skeleton without consuming any of the 36 attachment slots. Multiple shapes may share
+a joint and a creature may declare as many parts as it needs (for example a long body with a tail, eight limbs and claws,
+or a shelled body whose shell counts differently from its head). A body without `hitShapes` stays unchanged.
+
+```json
+{
+  "model": "models/creature.glb",
+  "hitShapes": [
+    { "joint": "shell", "shape": "box", "center": [0, 0.3, 0], "halfSize": [0.9, 0.5, 1.1], "name": "shell", "damageFactor": 0.25 },
+    { "joint": "head", "shape": "capsule", "radius": 0.35, "halfLength": 0.45, "name": "head", "damageFactor": 2.0 },
+    { "joint": "claw_L", "shape": "sphere", "radius": 0.25, "name": "guard", "damageFactor": 0, "enabled": false }
+  ]
+}
+```
+
+Each entry takes `joint`, `shape` (`box`, `capsule`, or `sphere`), optional `center` (metres in unscaled joint-local
+game axes), `halfSize` (box) or `radius` (capsule/sphere) plus optional `halfLength` (capsule), optional `orientation`
+quaternion `[x, y, z, w]`, optional free `name` (multiple shapes may share a name), optional `damageFactor` (default 1,
+any finite value `>= 0`), and optional initial `enabled` (default `true`). Shapes follow both the body's initial scale
+and runtime scale changes.
+
+Read the static definitions from `CreatureHandle.HitShapes`, and toggle or inspect live shapes on a spawned creature with
+`CreatureHitShapes.SetEnabled`, `CreatureHitShapes.IsEnabled`, `CreatureHitShapes.Get` (or the `CreatureRef` extensions
+`SetHitShapeEnabled`, `IsHitShapeEnabled`, `GetHitShapes`). Hits report `HitShapeName` and `HitShapeDamageFactor` on
+`EntityHurtEvent`, `EntityKnockbackEvent`, and `EntityDamagedEvent`; `EntityHurtEvent` handlers can still change `Amount`
+or cancel (including when `damageFactor` is `0`).
+
 #### Visual bounds
 
 An authored or stock body can declare `visualBounds` for a camera. `min` and `max` are `[x, y, z]` in unscaled metres relative

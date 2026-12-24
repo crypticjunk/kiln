@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: MIT
+// Host unit + thread-safety tests for joint-attached creature hit shapes (hit_shapes_math.h).
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../hit_shapes_math.h"
+
+namespace {
+
+using namespace kcr::hit_shapes;
+
+constexpr float kEps = 1e-4f;
+int g_checks = 0;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        std::abort();
+    }
+}
+
+bool nearf(float a, float b, float eps = kEps) { return std::fabs(a - b) <= eps; }
+bool neard(double a, double b, double eps = 1e-4) { return std::fabs(a - b) <= eps; }
+
+// Build a column-major 4x4 matrix from rotation quaternion (x,y,z,w), translation (tx,ty,tz) and uniform scale s.
+void make_col_major(const float q[4], const float t[3], float s, float m[16]) {
+    const double x_in[3] = {s, 0.0, 0.0};
+    const double y_in[3] = {0.0, s, 0.0};
+    const double z_in[3] = {0.0, 0.0, s};
+    double rx[3]{}, ry[3]{}, rz[3]{};
+    quat_rotate(q, x_in, rx);
+    quat_rotate(q, y_in, ry);
+    quat_rotate(q, z_in, rz);
+    m[0] = static_cast<float>(rx[0]); m[1] = static_cast<float>(rx[1]); m[2] = static_cast<float>(rx[2]); m[3] = 0.0f;
+    m[4] = static_cast<float>(ry[0]); m[5] = static_cast<float>(ry[1]); m[6] = static_cast<float>(ry[2]); m[7] = 0.0f;
+    m[8] = static_cast<float>(rz[0]); m[9] = static_cast<float>(rz[1]); m[10] = static_cast<float>(rz[2]); m[11] = 0.0f;
+    m[12] = t[0]; m[13] = t[1]; m[14] = t[2]; m[15] = 1.0f;
+}
+
+void test_extract_joint_pose() {
+    float m[16]{};
+    const float id_q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const float id_t[3] = {1.5f, -2.25f, 3.75f};
+    make_col_major(id_q, id_t, 1.0f, m);
+    float pos[3]{}, rot[4]{};
+    check(extract_joint_pose(m, pos, rot), "identity matrix extracts");
+    check(nearf(pos[0], 1.5f) && nearf(pos[1], -2.25f) && nearf(pos[2], 3.75f), "identity pos");
+    check(nearf(std::fabs(rot[3]), 1.0f), "identity rot w");
+
+    // 90-degree, 180-degree and arbitrary rotations with scale != 1 (Gram-Schmidt orthonormalizes)
+    const float h = std::sqrt(0.5f);
+    float arb[4] = {0.25f, -0.5f, 0.75f, 0.35f};
+    normalize_quat(arb);
+    const float qs[7][4] = {
+        {h, 0, 0, h},
+        {0, h, 0, h},
+        {0, 0, h, h},
+        {arb[0], arb[1], arb[2], arb[3]},
+        {1, 0, 0, 0},
+        {0, 1, 0, 0},
+        {0, 0, 1, 0},
+    };
+    const float t[3] = {0.3f, 1.1f, -0.8f};
+    const double probe[3] = {1.0, 2.0, -0.5};
+    for (int i = 0; i < 7; ++i) {
+        make_col_major(qs[i], t, 2.5f, m);
+        check(extract_joint_pose(m, pos, rot), "rotated+scaled matrix extracts");
+        double want[3]{}, got[3]{};
+        quat_rotate(qs[i], probe, want);
+        quat_rotate(rot, probe, got);
+        check(neard(want[0], got[0]) && neard(want[1], got[1]) && neard(want[2], got[2]),
+              "extracted quat matches rotation");
+    }
+
+    // Non-finite entry fails cleanly
+    m[0] = std::nanf("");
+    check(!extract_joint_pose(m, pos, rot), "NaN matrix rejected");
+}
+
+void test_compose_child_transform() {
+    // Parent at (10, 5, -20), rotated +90 deg around Y, scale = 2.0
+    const float h = std::sqrt(0.5f);
+    WorldTransformRaw parent{};
+    parent.pos[0] = static_cast<int64_t>(std::llround(10.0 * kFixedScale));
+    parent.pos[1] = static_cast<int64_t>(std::llround(5.0 * kFixedScale));
+    parent.pos[2] = static_cast<int64_t>(std::llround(-20.0 * kFixedScale));
+    parent.rot[0] = 0.0f; parent.rot[1] = h; parent.rot[2] = 0.0f; parent.rot[3] = h;
+    parent.scale[0] = parent.scale[1] = parent.scale[2] = 2.0f;
+
+    // Joint at unscaled model-space (1.0, 0.5, 0.0), rotated +90 deg around Z
+    const float jpos[3] = {1.0f, 0.5f, 0.0f};
+    const float jrot[4] = {0.0f, 0.0f, h, h};
+
+    WorldTransformRaw child{};
+    compose_child_transform(parent, jpos, jrot, &child);
+
+    // Scaled joint pos = (2, 1, 0). Rotated +90 deg around Y: (x,y,z) -> (z, y, -x) = (0, 1, -2).
+    // World pos = (10, 5, -20) + (0, 1, -2) = (10, 6, -22).
+    check(neard(static_cast<double>(child.pos[0]) / kFixedScale, 10.0), "child world X");
+    check(neard(static_cast<double>(child.pos[1]) / kFixedScale, 6.0), "child world Y");
+    check(neard(static_cast<double>(child.pos[2]) / kFixedScale, -22.0), "child world Z");
+    check(nearf(child.scale[0], 2.0f) && nearf(child.scale[1], 2.0f) && nearf(child.scale[2], 2.0f),
+          "child inherits scale");
+
+    // Combined rotation transforms local +X (1,0,0) -> joint +90Z -> (0,1,0) -> parent +90Y -> (0,1,0)
+    const double x_axis[3] = {1.0, 0.0, 0.0};
+    double out_v[3]{};
+    quat_rotate(child.rot, x_axis, out_v);
+    check(neard(out_v[0], 0.0) && neard(out_v[1], 1.0) && neard(out_v[2], 0.0), "child combined rotation");
+
+    // Round-trip through 52-byte wire format
+    uint8_t buf[52]{};
+    check(write_world_transform_bytes(buf, sizeof buf, child), "write transform bytes");
+    WorldTransformRaw rt{};
+    check(read_world_transform_bytes(buf, sizeof buf, &rt), "read transform bytes");
+    check(rt.pos[0] == child.pos[0] && rt.pos[1] == child.pos[1] && rt.pos[2] == child.pos[2], "pos round-trip");
+    check(nearf(rt.scale[0], 2.0f), "scale round-trip");
+}
+
+void test_toggle_and_live_scale_rebuild() {
+    float built_scale = 0.0f;
+    bool active = false;
+
+    // Initial sync while enabled at scale 1.0 -> turns ON, records built_scale = 1.0
+    active = next_toggle_state(true, active, 1.0f, &built_scale);
+    check(active && nearf(built_scale, 1.0f), "initial enable turns ON at scale 1.0");
+
+    // Steady scale 1.0 -> stays ON
+    active = next_toggle_state(true, active, 1.0f, &built_scale);
+    check(active && nearf(built_scale, 1.0f), "steady scale stays ON");
+
+    // Runtime scale change 1.0 -> 2.0 while active -> 1-step OFF pulse so game collider program rebuilds ScaledShape
+    active = next_toggle_state(true, active, 2.0f, &built_scale);
+    check(!active && nearf(built_scale, 2.0f), "scale change pulses OFF for 1 step");
+
+    // Next step -> turns back ON at scale 2.0
+    active = next_toggle_state(true, active, 2.0f, &built_scale);
+    check(active && nearf(built_scale, 2.0f), "next step turns back ON at scale 2.0");
+
+    // Toggle disabled -> OFF
+    active = next_toggle_state(false, active, 2.0f, &built_scale);
+    check(!active && nearf(built_scale, 2.0f), "disable turns OFF");
+
+    // Scale change while disabled -> stays OFF and tracks new scale 3.0
+    active = next_toggle_state(false, active, 3.0f, &built_scale);
+    check(!active && nearf(built_scale, 3.0f), "disabled tracks scale 3.0 without turning ON");
+
+    // Re-enable at scale 3.0 -> turns ON immediately
+    active = next_toggle_state(true, active, 3.0f, &built_scale);
+    check(active && nearf(built_scale, 3.0f), "re-enable turns ON directly at scale 3.0");
+}
+
+void test_registry_many_shapes_and_toggles() {
+    Registry reg;
+    // 30 parts across 25 distinct joints (joints 0..4 each carry 2 shapes; proves >= 24 shapes & 0 slots!)
+    std::vector<KilnHitShapePartDesc> descs;
+    for (uint32_t i = 0; i < 30; ++i) {
+        KilnHitShapePartDesc d{};
+        d.size = sizeof d;
+        d.part_entity = 5000u + i;
+        d.joint_index = static_cast<uint16_t>(i % 25);
+        d.enabled = (i == 28 || i == 29) ? 0 : 1;
+        d.damage_factor = (i == 0) ? 2.0f : (i == 1) ? 0.25f : (i == 2) ? 0.0f : 1.0f;
+        d.rest_pos[0] = static_cast<float>(i) * 0.1f;
+        d.rest_rot[3] = 1.0f;
+        std::string nm;
+        if (i == 0) nm = "head";
+        else if (i == 1 || i == 2) nm = "shell";
+        else if (i == 28) nm = "claw_L";
+        else if (i == 29) nm = "claw_R";
+        else if (i % 7 == 0) nm = "";
+        else nm = "seg_" + std::to_string(i);
+        std::strncpy(d.name, nm.c_str(), sizeof(d.name) - 1);
+        descs.push_back(d);
+    }
+
+    check(reg.bind(1, 1001, 0x1234, descs.data(), static_cast<uint32_t>(descs.size())), "bind 30 parts");
+    uint32_t cc = 0, pc = 0;
+    reg.stats(&cc, &pc);
+    check(cc == 1 && pc == 30, "stats 1 creature 30 parts");
+
+    // Verify lookup_part for named, shared, unnamed, and 0x/2x factors
+    KilnHitShapeHitInfo info{};
+    info.size = sizeof info;
+    check(reg.lookup_part(5000, &info) && info.found && info.parent == 1001 &&
+              nearf(info.damage_factor, 2.0f) && std::strcmp(info.name, "head") == 0,
+          "lookup head 2.0x");
+    check(reg.lookup_part(5001, &info) && info.found && nearf(info.damage_factor, 0.25f) &&
+              std::strcmp(info.name, "shell") == 0,
+          "lookup shell 0.25x");
+    check(reg.lookup_part(5002, &info) && info.found && nearf(info.damage_factor, 0.0f) &&
+              std::strcmp(info.name, "shell") == 0,
+          "lookup shell 0.0x");
+    check(reg.lookup_part(5007, &info) && info.found && nearf(info.damage_factor, 1.0f) && info.name[0] == '\0',
+          "lookup unnamed shape");
+    check(!reg.lookup_part(9999, &info) && !info.found, "unknown part returns not found");
+
+    // Toggle shared name "shell" off -> matches 2 parts
+    uint32_t matched = 0;
+    check(reg.set_enabled(1001, "shell", false, &matched) && matched == 2, "disable shared name matches 2");
+    check(reg.set_enabled(1001, "claw_L", true, &matched) && matched == 1, "enable claw_L matches 1");
+
+    std::vector<KilnHitShapePartState> states(30);
+    for (auto& s : states) s.size = sizeof s;
+    uint32_t total = 0;
+    check(reg.get(1001, states.data(), 30, &total) && total == 30, "get 30 parts");
+    check(states[0].enabled == 1, "head still enabled");
+    check(states[1].enabled == 0 && states[2].enabled == 0, "both shell parts disabled");
+    check(states[28].enabled == 1 && states[29].enabled == 0, "claw_L on, claw_R still off");
+
+    // Export pose mats update on unique joints (25 unique indices for 30 parts)
+    const auto reqs = reg.snapshot_requests();
+    check(reqs.size() == 1 && reqs[0].joints.size() == 25, "25 unique joints requested for 30 parts");
+    std::vector<float> mats(25 * 16, 0.0f);
+    const float id_q[4] = {0, 0, 0, 1};
+    for (size_t j = 0; j < 25; ++j) {
+        const float jt[3] = {static_cast<float>(j), 1.0f, -2.0f};
+        make_col_major(id_q, jt, 1.0f, &mats[j * 16]);
+    }
+    check(reg.update_pose_mats(1001, mats.data(), 25, 42), "update_pose_mats succeeds");
+
+    int verified_joint3 = 0;
+    reg.for_each_mut([&](TrackedCreature& cr) {
+        check(cr.has_live_pose && cr.pose_step == 42, "live pose recorded at step 42");
+        for (const auto& pt : cr.parts) {
+            if (pt.joint_index == 3) {
+                const auto& lp = cr.live_poses[pt.unique_slot];
+                check(nearf(lp.pos[0], 3.0f) && nearf(lp.pos[1], 1.0f) && nearf(lp.pos[2], -2.0f),
+                      "joint 3 pose synced to all parts on joint 3");
+                ++verified_joint3;
+            }
+        }
+        return true;
+    });
+    check(verified_joint3 == 2, "two parts share joint 3");
+
+    check(reg.unbind(1001), "unbind succeeds");
+    reg.stats(&cc, &pc);
+    check(cc == 0 && pc == 0, "empty after unbind");
+    check(!reg.lookup_part(5000, &info), "part lookup empty after unbind");
+}
+
+void test_concurrent_tsan() {
+    Registry reg;
+    KilnHitShapePartDesc d{};
+    d.size = sizeof d;
+    d.part_entity = 8001;
+    d.joint_index = 4;
+    d.enabled = 1;
+    d.damage_factor = 1.5f;
+    d.rest_rot[3] = 1.0f;
+    std::strcpy(d.name, "tail_tip");
+    check(reg.bind(1, 2001, 0x5678, &d, 1), "tsan bind");
+
+    std::thread combat_worker([&] {
+        for (int i = 0; i < 4000; ++i) {
+            KilnHitShapeHitInfo info{};
+            info.size = sizeof info;
+            if (reg.lookup_part(8001, &info)) {
+                check(nearf(info.damage_factor, 1.5f), "concurrent lookup factor");
+            }
+        }
+    });
+    std::thread anim_worker([&] {
+        float m[16]{};
+        const float id_q[4] = {0, 0, 0, 1};
+        for (int i = 0; i < 2000; ++i) {
+            const float jt[3] = {static_cast<float>(i) * 0.01f, 0.0f, 0.0f};
+            make_col_major(id_q, jt, 1.0f, m);
+            reg.update_pose_mats(2001, m, 1, static_cast<uint64_t>(i));
+        }
+    });
+    for (int i = 0; i < 1000; ++i) {
+        uint32_t m = 0;
+        reg.set_enabled(2001, "tail_tip", (i & 1) == 0, &m);
+    }
+    combat_worker.join();
+    anim_worker.join();
+    reg.clear();
+}
+
+}  // namespace
+
+int main() {
+    test_extract_joint_pose();
+    test_compose_child_transform();
+    test_toggle_and_live_scale_rebuild();
+    test_registry_many_shapes_and_toggles();
+    test_concurrent_tsan();
+    std::printf("hit-shapes-test: %d checks passed, 0 failed\n", g_checks);
+    return 0;
+}

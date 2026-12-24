@@ -404,6 +404,44 @@ pub struct KilnAnimStateStatus {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct KilnHitShapePartDesc {
+    pub size: u32,
+    pub part_entity: KilnEntity,
+    pub joint_index: u16,
+    pub enabled: u8,
+    pub reserved: u8,
+    pub damage_factor: f32,
+    pub rest_pos: [f32; 3],
+    pub rest_rot: [f32; 4],
+    pub name: [core::ffi::c_char; 64],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KilnHitShapePartState {
+    pub size: u32,
+    pub part_entity: KilnEntity,
+    pub joint_index: u16,
+    pub enabled: u8,
+    pub active: u8,
+    pub damage_factor: f32,
+    pub name: [core::ffi::c_char; 64],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KilnHitShapesStatus {
+    pub size: u32,
+    pub available: u8,
+    pub hook_installed: u8,
+    pub reserved: [u8; 2],
+    pub creatures: u32,
+    pub parts: u32,
+    pub exports: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct KilnCreaturesApi {
     pub header: KilnServiceHeader,
     pub status: Option<unsafe extern "C" fn(*mut KilnCreaturesStatus) -> KilnResult>,
@@ -472,4 +510,9 @@ pub struct KilnCreaturesApi {
     pub graph_input_show: Option<unsafe extern "C" fn(KilnOwner, KilnEntity, u32, f32, *mut KilnStr) -> KilnResult>,
     pub graph_input_hide: Option<unsafe extern "C" fn(KilnOwner, KilnEntity, u32) -> KilnResult>,
     pub graph_screen_get: Option<unsafe extern "C" fn(KilnEntity, u32, *mut KilnCreatureScreenGraph) -> KilnResult>,
+    pub hit_shapes_bind: Option<unsafe extern "C" fn(KilnOwner, KilnEntity, *const KilnHitShapePartDesc, u32) -> KilnResult>,
+    pub hit_shapes_unbind: Option<unsafe extern "C" fn(KilnEntity) -> KilnResult>,
+    pub hit_shapes_set_enabled: Option<unsafe extern "C" fn(KilnEntity, KilnStr, u8, *mut u32) -> KilnResult>,
+    pub hit_shapes_get: Option<unsafe extern "C" fn(KilnEntity, *mut KilnHitShapePartState, u32, *mut u32) -> KilnResult>,
+    pub hit_shapes_status: Option<unsafe extern "C" fn(*mut KilnHitShapesStatus) -> KilnResult>,
 }

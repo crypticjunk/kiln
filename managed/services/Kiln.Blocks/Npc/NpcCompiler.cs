@@ -142,8 +142,8 @@ internal static partial class NpcCompiler
                 !float.IsFinite((float)s.Height) || (float)s.Height <= 0))
                 throw new BlockError(ctx.Block, Join(path, "size"), "a finite width of 0 or more and a finite height above 0");
         }
-        else if (b.Colliders != null || b.Slots != null || b.Size != null)
-            throw new BlockError(ctx.Block, Join(path, b.Colliders != null ? "colliders" : b.Slots != null ? "slots" : "size"), $"a game body has its own; this is for a model of yours");
+        else if (b.Colliders != null || b.Slots != null || b.Size != null || b.HitShapes != null)
+            throw new BlockError(ctx.Block, Join(path, b.Colliders != null ? "colliders" : b.Slots != null ? "slots" : b.Size != null ? "size" : "hitShapes"), $"a game body has its own; this is for a model of yours");
         foreach (var (c, i) in (b.Colliders ?? []).Select((c, i) => (c, i)))
         {
             if (c is null) throw new BlockError(ctx.Block, Join(path, $"colliders[{i}]"), "a capsule or sphere is required");
@@ -158,6 +158,7 @@ internal static partial class NpcCompiler
         if (b.VisualBounds is { IsValid: false })
             throw new BlockError(ctx.Block, Join(path, "visualBounds"), "finite min and max coordinates in metres, ordered with a positive extent");
         BodyPoints.Validate(ctx, b, path);
+        BodyHitShapes.Validate(ctx, b, path);
         NpcPhysics.Check(ctx, b, path);
     }
 
@@ -426,7 +427,8 @@ internal static partial class NpcCompiler
     /// <summary>What the cook made of an animation for one body: the graph's GUID, skeleton and states (name -> state input value and GUID).</summary>
     internal sealed record Graph(string Name, Guid Guid, Guid Skeleton, Dictionary<string, (uint Hash, Guid? Guid, string? Engine)> States,
         Dictionary<string, int> Slots, bool Game, Dictionary<string, string>? SlotJoints = null, int JointCount = 0, JsonObject? FlightRoles = null,
-        (uint Solver, int Count)? Feet = null);
+        (uint Solver, int Count)? Feet = null, IReadOnlyList<string>? Joints = null,
+        IReadOnlyList<(System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot)>? JointRest = null);
 
     private static string Cooked(BlockContext ctx, string mod) => Path.Combine(ctx.Mod.DirectoryOf(mod), "assets", "cooked");
 
@@ -486,6 +488,41 @@ internal static partial class NpcCompiler
         if (j.AsObject().TryGetPropertyValue("jointCount", out var size) &&
             (size is not JsonValue count || !count.TryGetValue(out jointCount) || jointCount is < 1 or > 255))
             throw Invalid("jointCount");
+        List<string>? jointList = null;
+        if (j.AsObject().TryGetPropertyValue("joints", out var jointsNode))
+        {
+            if (jointsNode is not JsonArray arr) throw Invalid("joints");
+            jointList = new List<string>(arr.Count);
+            foreach (var item in arr)
+            {
+                var jname = Text(item);
+                if (string.IsNullOrWhiteSpace(jname)) throw Invalid("joints");
+                jointList.Add(jname);
+            }
+        }
+        List<(System.Numerics.Vector3 Pos, System.Numerics.Quaternion Rot)>? jointRest = null;
+        if (j.AsObject().TryGetPropertyValue("jointRest", out var restNode))
+        {
+            if (restNode is not JsonArray arr) throw Invalid("jointRest");
+            jointRest = new List<(System.Numerics.Vector3, System.Numerics.Quaternion)>(arr.Count);
+            static bool ReadFloat(JsonNode? n, out float v)
+            {
+                v = 0f;
+                return n is JsonValue jv && jv.TryGetValue<double>(out var d) && float.IsFinite((float)d) && (v = (float)d) == v;
+            }
+            foreach (var entry in arr)
+            {
+                if (entry is not JsonArray pair || pair.Count != 2 ||
+                    pair[0] is not JsonArray t || t.Count != 3 ||
+                    pair[1] is not JsonArray q || q.Count != 4 ||
+                    !ReadFloat(t[0], out var tx) || !ReadFloat(t[1], out var ty) || !ReadFloat(t[2], out var tz) ||
+                    !ReadFloat(q[0], out var qx) || !ReadFloat(q[1], out var qy) || !ReadFloat(q[2], out var qz) || !ReadFloat(q[3], out var qw))
+                    throw Invalid("jointRest");
+                var rot = new System.Numerics.Quaternion(qx, qy, qz, qw);
+                rot = rot.LengthSquared() > 1e-12f ? System.Numerics.Quaternion.Normalize(rot) : System.Numerics.Quaternion.Identity;
+                jointRest.Add((new System.Numerics.Vector3(tx, ty, tz), rot));
+            }
+        }
         // the foot solver the cook put into the graph; older cooks and graphs without one say nothing
         (uint, int)? feet = null;
         if (j.AsObject().TryGetPropertyValue("feet", out var solved))
@@ -496,7 +533,7 @@ internal static partial class NpcCompiler
                 f["count"] is not JsonValue number || !number.TryGetValue<int>(out var legs) || legs is < 1 or > 255) throw Invalid("feet");
             feet = (solver, legs);
         }
-        return new Graph(graph, guid, skeleton, states, slots, false, slotJoints, jointCount, j["flightRoles"] as JsonObject, feet);
+        return new Graph(graph, guid, skeleton, states, slots, false, slotJoints, jointCount, j["flightRoles"] as JsonObject, feet, jointList, jointRest);
     }
 
     /// <summary>The creature catalog's template of a name (tests replace it).</summary>
@@ -628,6 +665,7 @@ internal static partial class NpcCompiler
         }
 
         var points = BodyPoints.Cooked(ctx, body, graph);
+        var (hitShapes, hitShapeGroups) = BodyHitShapes.Cooked(ctx, mod, key, name, body, graph);
         var flight = NpcFlightRoles.Read(ctx, anim.FlightRoles, graph, p.Anim.Mod);
 
         // what the AI and the behaviour ask of the animation
@@ -683,7 +721,8 @@ internal static partial class NpcCompiler
             // the base creature's gear hangs on its own slots: a body of your own does without it
             var added = mine.Count > 0 ? (flightBody.Add ?? []).Concat(mine).Distinct(StringComparer.Ordinal).ToList() : flightBody.Add;
             low.Clone("templates", templateGuid, template, aiBase, fields, addComponents: added, removeComponents: GearOf(aiBase),
-                startsOnGround: flightBody.StartsOnGround);
+                startsOnGround: flightBody.StartsOnGround, stripCombatColliders: hitShapeGroups.Count > 0);
+            BodyHitShapes.LowerTemplates(low, hitShapeGroups);
             if (c.Tweak.Count > 0) low.Tweak(ctx.Block, "templates", template, c.Tweak);
             // and its hit, stun and death sequences play this animation's states, not the base creature's
             low.AfterCommit(() => NpcReactions.Add(ctx.Mod, key, name, aiBase, template, graph));
@@ -703,7 +742,7 @@ internal static partial class NpcCompiler
             Mod = mod, Name = name, Variant = $"{mod}:{name}", Template = template, TemplateGuid = templateGuid, Owner = owner,
             Sight = ai.Sight ?? 30, Faction = ai.Faction,
             Brain = bh.Brain ?? (bh.BrainName is { } bn ? NpcRuntime.Lookup(NpcRuntime.Brains, bn) : null),
-            States = stateInputs, Gaits = gaits,
+            States = stateInputs, Gaits = gaits, HitShapeGroups = hitShapeGroups,
         };
 
         // the behaviour: an arsenal of its own when it adds anything; written now on the tick thread of a server world, else when one runs
@@ -757,7 +796,7 @@ internal static partial class NpcCompiler
             if (!late) NpcServerSide.Post(ctx.Mod, ctx.Block, () => Register(ctx, info, variant, spawns));
         });
         return new CreatureHandle(mod, name, templateGuid == Guid.Empty ? BlockIds.Derive(mod, "creature", key) : templateGuid, template, c, info)
-        { AttachmentPoints = points, VisualBounds = body.VisualBounds, FlightStates = flight?.States };
+        { AttachmentPoints = points, HitShapes = hitShapes, VisualBounds = body.VisualBounds, FlightStates = flight?.States };
     }
 
     /// <summary>What of a base creature's gear its template has: removed from a template on a body of your own.</summary>

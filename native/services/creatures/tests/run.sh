@@ -112,3 +112,14 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -ffunction-sections -fdata-sections
     -I"$here/stubs" -I"$here/../../../core/abi" "$here/program_queue_test.cpp" "$here/../layers.cpp" \
     -o "$KILN_OUT/creatures-tests/program-queue-test"
 "$KILN_OUT/creatures-tests/program-queue-test"
+
+# Joint-attached creature hit shapes (since 1.0): pose extraction, scale-following transform composition,
+# live scale-change collider toggle pulse, >= 24 shapes / multiple shapes per joint, toggles and TSan concurrency.
+g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$here/../../../core/abi" "$here/hit_shapes_test.cpp" \
+    -o "$KILN_OUT/creatures-tests/hit-shapes-test"
+"$KILN_OUT/creatures-tests/hit-shapes-test"
+g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=thread \
+    -I"$here/../../../core/abi" "$here/hit_shapes_test.cpp" \
+    -o "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
+TSAN_OPTIONS="halt_on_error=1 ${TSAN_OPTIONS:-}" "$KILN_OUT/creatures-tests/hit-shapes-test-tsan"
