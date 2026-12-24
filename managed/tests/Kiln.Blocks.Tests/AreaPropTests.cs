@@ -189,7 +189,7 @@ public sealed class AreaPropTests : IDisposable
         Compiler.Lower(channelMod, "chan", new SpellBlock
         {
             Name = "Cutter Beam",
-            Cast = new CastBlock { ManaCost = 10, Channel = new ChannelBlock { ManaPerSecond = 5 } },
+            Cast = new CastBlock { Channel = new ChannelBlock { ManaPerSecond = 5 } },
             Delivery = new BeamBlock { Range = 15, Width = 1.5f, HitProps = PropTargets.Props, Effects = [BlastDamage()] },
         });
         Assert.Contains("kiln.AreaProps(", ProgramListing(channelMod));
@@ -208,7 +208,7 @@ public sealed class AreaPropTests : IDisposable
                 "hitProps": "propsAndPlants",
                 "effects": [ { "damage": { "blunt": 20, "stone": 12 } } ]
               },
-              "eternal": { "damage": { "mul": 1.25 } }
+              "eternal": { "damage": { "mul": 1.25 }, "delivery": { "radius": { "mul": 1.5 } } }
             }
             """);
         Assert.Equal(PropTargets.PropsAndPlants, ((AroundBlock)spell.Delivery).HitProps);
@@ -254,8 +254,8 @@ public sealed class AreaPropTests : IDisposable
         var crateTpl = Guid.NewGuid();
         var plantTpl = Guid.NewGuid();
         var caster = new EntityId(1);
-        var crate = new EntityId(100);
-        var plant = new EntityId(101);
+        var crate = new EntityId(10000);
+        var plant = new EntityId(10001);
         var positions = new Dictionary<EntityId, WorldPosition>
         {
             [crate] = new WorldPosition(2, 0, 0),
