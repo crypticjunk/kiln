@@ -267,6 +267,14 @@
           "pattern": "48 8B C4 55 56 48 8D A8 48 F9 FF FF 48 81 EC A8 07 00 00"
         }
       ]
+    },
+    "ui/HintDivider": {
+      "comment": "Draws the thin line between two key hints in the current widget. The mod passes (0, 0, 0.5); what the first two numbers are is a guess.",
+      "find": [
+        {
+          "pattern": "48 8B C4 48 81 EC 98 00 00 00 0F 29 70 E8 48 8D 48 98"
+        }
+      ]
     }
   },
   "constants": {},

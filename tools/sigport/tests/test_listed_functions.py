@@ -27,6 +27,10 @@ SHA = {"client": "189a2b130a91ebcd87a5735c48e54ec6f6e29f8c91db6d49c3fece672add84
        "server": "8fbc801bcbe6645cf0a37f8f98a7d9352e475506bb7118640f55e9037814a427"}  # server 27410843
 
 
+# Leaf functions without a stack frame have no row in the exe's function table; the byte before them is padding or a return.
+LEAVES = {"players/EquipmentVisibility"}
+
+
 def function_starts(image):
     va, size = image.sections[".pdata"]
     return {struct.unpack_from("<I", image.img, at)[0] for at in range(va, va + size - 11, 12)}
@@ -72,7 +76,10 @@ class Signatures:
                 found = self.symbols[symbol]
                 self.assertTrue(found.get("ok"), found)
                 self.assertEqual(int(address, 16), found["rva"])
-                self.assertIn(found["rva"], self.starts)
+                if symbol in LEAVES:
+                    self.assertIn(self.image.img[found["rva"] - 1], (0x90, 0xC3, 0xCC))
+                else:
+                    self.assertIn(found["rva"], self.starts)
 
     def test_no_other_symbol_names_the_same_function(self):
         at = {int(address, 16): symbol for symbol, address in LISTED[self.side].items()}

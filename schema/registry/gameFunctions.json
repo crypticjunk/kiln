@@ -27696,6 +27696,380 @@
         }
       ],
       "returns": "u64"
+    },
+    {
+      "id": "ui.playStateUi",
+      "displayName": "Play State UI",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/PlayStateUi",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Builds the whole in-game interface for this frame, the HUD and every open window. The widget tree is open around it: a mod draws its own window before or after.",
+      "params": [
+        {
+          "name": "ui",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "markers.mapName",
+      "displayName": "Map Marker Name",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "markers/MapName",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call",
+        "observe",
+        "before",
+        "after",
+        "override"
+      ],
+      "doc": "Writes the title the map shows for a marker under the cursor into textOut ({bytes, length, hash}) and returns it.",
+      "params": [
+        {
+          "name": "textOut",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "marker",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "ui.drawListImage",
+      "displayName": "Draw List Image",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/MapTerrainQuad",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Adds a picture to a draw list: rect is {x, y, width, height} in screen pixels, image a u32 image id, colour {u32 ABGR, f32 brightness}. The map draws its terrain tiles with it.",
+      "params": [
+        {
+          "name": "drawList",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "rect",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "image",
+          "type": "u32",
+          "reg": "r8d"
+        },
+        {
+          "name": "colour",
+          "type": "u64",
+          "reg": "r9"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "ui.clipPush",
+      "displayName": "Push UI Clip Rectangle",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/ClipPush",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Pushes a clip rectangle ({x, y, width, height}) for what is drawn next; with intersect it is cut by the one on top. Pop it again with the matching function.",
+      "params": [
+        {
+          "name": "uiContext",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "rect",
+          "type": "constOpaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "intersect",
+          "type": "bool",
+          "reg": "r8b"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "creatureFlight.writeVelocity",
+      "displayName": "Write Velocity Record",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "creature-flight/WriteVelocityRecord",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Returns the writable velocity component of a system's row slot (slot is the row's component reference) and marks it changed.",
+      "params": [
+        {
+          "name": "slot",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "players.outsideZoneTick",
+      "displayName": "Outside Zone Tick",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/OutsideZoneTick",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "before",
+        "after"
+      ],
+      "doc": "Counts down the time a player may stay outside the world's bounds (PlayerState.outsideSafeZoneCountdown) and returns whether the player is outside. row is the per-player row of the player state system.",
+      "params": [
+        {
+          "name": "row",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "bool"
+    },
+    {
+      "id": "players.equipmentVisibility",
+      "displayName": "Equipment Visibility",
+      "side": "client",
+      "thread": "jobWorker",
+      "symbol": "players/EquipmentVisibility",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "observe",
+        "after",
+        "override"
+      ],
+      "doc": "Returns how an equipment slot is shown on a character (1 = hidden).",
+      "params": [
+        {
+          "name": "context",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "slot",
+          "type": "u8",
+          "reg": "dl"
+        }
+      ],
+      "returns": "u8"
+    },
+    {
+      "id": "vfx.fxPlay",
+      "displayName": "Play Effect",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "vfx/FxPlay",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Starts an effect by its guid at a transform ({s64 x, y, z in 32.32 metres, f32 rotation[4], f32 scale[3]}) and returns its handle, 0 when it didn't start. For vfx.fxStop and vfx.fxMove.",
+      "params": [
+        {
+          "name": "fxController",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "now",
+          "type": "s64",
+          "reg": "rdx"
+        },
+        {
+          "name": "guid",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        },
+        {
+          "name": "transform",
+          "type": "constOpaquePtr",
+          "reg": "r9"
+        },
+        {
+          "name": "params",
+          "type": "constOpaquePtr",
+          "reg": "stack0"
+        }
+      ],
+      "returns": "u32",
+      "stackArgs": 1
+    },
+    {
+      "id": "vfx.fxMove",
+      "displayName": "Move Effect",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "vfx/FxMove",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Moves a running effect to a transform (same layout as vfx.fxPlay). Handle 0 does nothing.",
+      "params": [
+        {
+          "name": "fxController",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "handle",
+          "type": "u32",
+          "reg": "edx"
+        },
+        {
+          "name": "transform",
+          "type": "constOpaquePtr",
+          "reg": "r8"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "combat.addToAttribute",
+      "displayName": "Add To Attribute",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "combat/AddToAttribute",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Adds delta to one attribute (stamina, mana, health...) of a writable attribute component, by the attribute's id hash.",
+      "params": [
+        {
+          "name": "attributes",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        },
+        {
+          "name": "registry",
+          "type": "opaquePtr",
+          "reg": "rdx"
+        },
+        {
+          "name": "delta",
+          "type": "s32",
+          "reg": "r8d"
+        },
+        {
+          "name": "attribute",
+          "type": "u32",
+          "reg": "r9d"
+        }
+      ],
+      "returns": "void"
+    },
+    {
+      "id": "players.writeAttributes",
+      "displayName": "Write Attributes",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/WriteAttributes",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Returns the writable attribute component of a system's row slot and marks it changed.",
+      "params": [
+        {
+          "name": "slot",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "players.writeMotion",
+      "displayName": "Write Motion",
+      "side": "both",
+      "thread": "jobWorker",
+      "symbol": "players/WriteMotion",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Returns the writable movement state (DynamicLocomotion) of a system's row slot and marks it changed.",
+      "params": [
+        {
+          "name": "slot",
+          "type": "opaquePtr",
+          "reg": "rcx"
+        }
+      ],
+      "returns": "opaquePtr"
+    },
+    {
+      "id": "ui.hintDivider",
+      "displayName": "Hint Divider",
+      "side": "client",
+      "thread": "clientMain",
+      "symbol": "ui/HintDivider",
+      "callingConvention": "win64",
+      "stability": "service",
+      "modes": [
+        "call"
+      ],
+      "doc": "Draws the thin line between two key hints in the current widget.",
+      "params": [
+        {
+          "name": "left",
+          "type": "f32",
+          "reg": "xmm0"
+        },
+        {
+          "name": "right",
+          "type": "f32",
+          "reg": "xmm1"
+        },
+        {
+          "name": "alpha",
+          "type": "f32",
+          "reg": "xmm2"
+        }
+      ],
+      "returns": "void"
     }
   ]
 }
