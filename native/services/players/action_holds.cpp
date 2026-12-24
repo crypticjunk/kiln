@@ -714,7 +714,7 @@ bool in_server_tick() {
 }
 
 KilnResult player_availability(KilnEntity entity, uint64_t requested_stamp, uint32_t actions,
-                               PlayerKey& key, uint32_t& available, const char*& reason, bool& remote_projected) {
+                               PlayerKey& key, uint32_t& available, const char*& reason, bool& remote, bool& projected) {
     if (!in_server_tick())
         return KILN_ERR_WRONG_THREAD;
     if (!g_installed) { reason = g_setup_reason; return KILN_OK; }
@@ -727,11 +727,10 @@ KilnResult player_availability(KilnEntity entity, uint64_t requested_stamp, uint
     client.size = sizeof client;
     const bool local_host = g_client && g_client->state(&client) == KILN_OK &&
         client.session == KILN_SESSION_HOST && client.local_player == entity;
-    const bool remote = !local_host && !lab_bot(player);
+    remote = !local_host && !lab_bot(player);
     const auto peer = remote ? projected_peer_mask(entity, machine) : g_installed;
     available = effective_available(g_installed, peer, remote, actions);
-    // Only tie the hold to remote projection when the peer actually projects at least one requested action.
-    remote_projected = remote && ((actions & peer) != 0);
+    projected = remote && (actions & peer) != 0;
     if ((actions & Build) && !(g_installed & Build)) reason = "building hold requires qualified placement, removal, and undo gates";
     else if ((actions & Dodge) && !(g_installed & Dodge)) reason = "dodge hold has no qualified pre-cost gate";
     else if (actions & ~g_installed) reason = "a required game action gate is unavailable on this build";
@@ -746,8 +745,8 @@ KilnResult KILN_CALL status(KilnEntity entity, uint64_t player_stamp, uint32_t a
     result.size = sizeof result;
     PlayerKey key{};
     const char* reason = "";
-    bool remote_projected = false;
-    const auto rc = player_availability(entity, player_stamp, actions, key, result.available, reason, remote_projected);
+    bool remote = false, projected = false;
+    const auto rc = player_availability(entity, player_stamp, actions, key, result.available, reason, remote, projected);
     if (rc != KILN_OK) return rc;
     std::lock_guard lock(g_mutex);
     result.held = g_holds.mask(key);
@@ -766,16 +765,17 @@ KilnResult KILN_CALL acquire_ex(KilnOwner owner, KilnEntity entity, uint64_t pla
     PlayerKey key{};
     uint32_t available = 0;
     const char* reason = "";
-    bool remote_projected = false;
-    const auto rc = player_availability(entity, player_stamp, actions, key, available, reason, remote_projected);
+    bool remote = false, projected = false;
+    const auto rc = player_availability(entity, player_stamp, actions, key, available, reason, remote, projected);
     if (rc != KILN_OK) return rc;
     if (available != actions) return KILN_ERR_UNAVAILABLE;
     if (cut_running && !g_cut_installed) return KILN_ERR_UNAVAILABLE;
     std::lock_guard lock(g_mutex);
     uint32_t grants = 0;
     if (g_owners->grants(owner, &grants) != KILN_OK) return KILN_ERR_REVOKED;
-    if (remote_projected && !g_bridge.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
-    *out = g_holds.acquire(owner, key, actions, available, remote_projected, cut_running);
+    if (projected && !g_bridge.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    // A remote player's hold is a remote one from the start: a game that is still connecting gets it once it is ready.
+    *out = g_holds.acquire(owner, key, actions, available, remote, cut_running);
     refresh_active();
     return *out ? KILN_OK : KILN_ERR_BUFFER_TOO_SMALL;
 }

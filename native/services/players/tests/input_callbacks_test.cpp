@@ -565,6 +565,30 @@ void consumers() {
         assert(pcas_logical == Other);
         assert(holds::release(11, one) == KILN_OK);
     }
+    // A remote player whose own game is still connecting: the server holds at once, and that game gets the same hold
+    // when it is ready. A hold their game has to take part in is refused until then.
+    {
+        static uint32_t peer = 0;
+        holds::g_client = nullptr;  // a dedicated server: nobody is local
+        holds::g_peer_mask.store([](KilnEntity, uint32_t) -> uint32_t { return peer; });
+        KilnHandle attack = 0, move = 0;
+        assert(holds::acquire_ex(11, 1, stamp, holds::Move, KILN_PLAYER_HOLD_FLAG_NONE, &move) == KILN_ERR_UNAVAILABLE && !move);
+        assert(holds::acquire_ex(11, 1, stamp, holds::Attack, KILN_PLAYER_HOLD_FLAG_CUT_RUNNING, &attack) == KILN_OK);
+        assert(holds::is_installed(11, attack, &installed) == KILN_OK && installed);  // the server's own gate is all there is
+        holds::g_bridge.store(33);
+        peer = holds::All;
+        uint64_t of_world = 0, newest = 0;
+        uint32_t cut = 0;
+        assert(holds::server_state_ex(33, 1, stamp, machine, &of_world, &newest, &cut) == holds::Attack);
+        assert(of_world == 1 && newest == attack && cut == holds::Attack);
+        assert(holds::is_installed(11, attack, &installed) == KILN_OK && !installed);  // theirs has not said so yet
+        assert(holds::server_confirm(33, 1, stamp, machine, of_world, newest, holds::Attack) == KILN_OK);
+        assert(holds::is_installed(11, attack, &installed) == KILN_OK && installed);
+        assert(holds::release(11, attack) == KILN_OK);
+        holds::g_bridge.store(0);
+        holds::g_peer_mask.store(nullptr);
+        holds::g_client = &client;
+    }
     // Clean up any rearming state from Block
     frame(0, 0, true, true);
     assert(!holds::g_active.load());

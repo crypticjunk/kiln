@@ -324,6 +324,8 @@ The hold also ends on mod unload, player departure or world stop. Rejoining alwa
   those holds, so no attack, cast, block or item use takes effect, though the client may briefly predict the start
   of a swing or cast before reconciling with the server. An older 33.x server talking to a 1.0 client continues to
   use the original four-action snapshot.
+  A player whose game is still connecting is held by the server at once, and their own game gets the hold as soon as
+  its Kiln is ready.
 
 Static signatures for the 1.0 action gates are verified across pinned server and client builds (including
 27410843 / 27410447) and host-tested with fakes; live in-game client/server execution has not yet been verified.
