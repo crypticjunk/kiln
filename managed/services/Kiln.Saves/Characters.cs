@@ -454,20 +454,30 @@ internal static class CharacterStore
 
     // ---- the transport's raw access (tick thread, no mod context needed) ----
 
-    internal static long RevisionOf(CharacterKey c)
+    internal static long RevisionOf(CharacterKey c) => Meta(c, "revision");
+
+    internal static void SetRevision(CharacterKey c, long revision) => SetMeta(c, "revision", revision);
+
+    /// <summary>The revision of the last update this world sent to the character's copy (0: none): a later join's offer is
+    /// compared with it, for kiln.log.</summary>
+    internal static long SentOf(CharacterKey c) => Meta(c, "sent");
+
+    internal static void SetSent(CharacterKey c, long revision) => SetMeta(c, "sent", revision);
+
+    private static long Meta(CharacterKey c, string name)
     {
         var store = Store("CharacterData.Carried.Revision");
         store.EnsureOpen();
-        return store.FindBundle(Scope(MetaPrefix, c, OwnMod))?.Keys.GetValueOrDefault("revision")?.Json is { } j && long.TryParse(j, out var v) ? v : 0;
+        return store.FindBundle(Scope(MetaPrefix, c, OwnMod))?.Keys.GetValueOrDefault(name)?.Json is { } j && long.TryParse(j, out var v) ? v : 0;
     }
 
-    internal static void SetRevision(CharacterKey c, long revision)
+    private static void SetMeta(CharacterKey c, string name, long value)
     {
         var store = SavesRuntime.Store;
         store.EnsureOpen();
         var b = store.GetBundleRaw(Scope(MetaPrefix, c, OwnMod), OwnMod);
-        if (!b.Keys.TryGetValue("revision", out var s)) b.Keys["revision"] = s = new WorldStore.Slot();
-        s.Json = revision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!b.Keys.TryGetValue(name, out var s)) b.Keys[name] = s = new WorldStore.Slot();
+        s.Json = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>mod -> key -> JSON of everything the character carries, as of now (live objects are serialized).</summary>
