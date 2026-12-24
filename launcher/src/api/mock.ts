@@ -281,8 +281,11 @@ if (EMF_DEPS_SEED) {
   );
 }
 /** `?outside`: two mods that change the game outside Kiln (kiln_manage::outside_mods), Wayfarer on and Rusty Core off in
- *  Ember run. Off by default so existing specs keep their exact mod counts. */
+ *  Ember run. Off by default so existing specs keep their exact mod counts. Lantern Glow stands for one that is added: it
+ *  is in the Deck's Downloads and in the catalog, and a drop can bring it. With `?companions`, Map is one that has a Kiln
+ *  settings companion. */
 const OUTSIDE_SEED = typeof location !== "undefined" && new URLSearchParams(location.search).has("outside");
+const OUTSIDE_NAMES: Record<string, string> = OUTSIDE_SEED ? { "wayfarer-pack": "Wayfarer", rusty_core: "Rusty Core", "lantern-glow": "Lantern Glow", "unlock-map-markers": "Map" } : {};
 if (OUTSIDE_SEED) {
   seedMods.greeneye.push({ id: "wayfarer-pack", name: "Wayfarer", version: "0.2.0", side: "client", clients: "none" });
   seedMods.eml.push({ id: "rusty_core", name: "Rusty Core", version: "0.1.4", side: "both", clients: "mod" });
@@ -334,13 +337,6 @@ if (KEPT_SEED) {
   }
 }
 
-if (OUTSIDE_SEED) {
-  for (const e of library) {
-    if (e.id === "wayfarer-pack") e.versions[0].outside = "Wayfarer";
-    if (e.id === "rusty_core") e.versions[0].outside = "Rusty Core";
-  }
-}
-
 /** `?companions=1`: #317 fixtures (paired Map + independent Worst Map HD, paired off Radiance, orphan Deshrouded
  *  without gameplay in Library, orphan Embervale Teleport with gameplay in Library, and undeclared same-name Legacy Map).
  *  Off by default so existing specs keep their exact mod counts. */
@@ -386,6 +382,7 @@ if (COMPANIONS_SEED) {
     { kind: "kiln", id: "legacy-map-ui", name: "Legacy Map", versions: [kilnLegacy] },
   );
 }
+for (const e of library) if (OUTSIDE_NAMES[e.id]) for (const v of e.versions) v.outside = OUTSIDE_NAMES[e.id];
 
 /** library_rollback and an Undo of one (profile_revert): the version left is kept, a kept one that comes back is not;
  *  kept versions after the others (kiln_manage::kept::follow). */
@@ -4747,6 +4744,7 @@ function importPaths(paths: string[]): ImportReport {
     const seed = seedMods[kind].find((x) => x.id === d.id);
     const m: MockManifest = seed ? { ...seed, version } : { id: d.id, name: d.id.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()), version, side: "both", phase: kind === "native" ? "early" : undefined };
     const fresh = entryFor(kind, m, now(), p);
+    if (OUTSIDE_NAMES[d.id]) fresh.versions[0].outside = OUTSIDE_NAMES[d.id];
     if (ex) ex.versions.unshift(fresh.versions[0]);
     else {
       // library::list's order: kind (ModKind::ALL), then id; a new Kiln mod lands among the Kiln mods, not at the end
@@ -4756,6 +4754,8 @@ function importPaths(paths: string[]): ImportReport {
     report.names[`${kind}/${d.id}`] = ex?.name ?? fresh.name;
     report.imported.push(ref);
   }
+  const outside = [...report.imported, ...report.existing].flatMap((r) => OUTSIDE_NAMES[r.id] ?? []);
+  if (outside.length) report.outside = outside;
   return report;
 }
 

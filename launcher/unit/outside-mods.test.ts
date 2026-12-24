@@ -1,11 +1,11 @@
 // Mods that change the game outside Kiln (kiln_manage::outside_mods): the row's mark while one is on, what the add
 // says and keeps for "Last adds", and Doctor's words. A warning only: never a switch, a count or a block.
 import { expect, test } from "bun:test";
-import type { DoctorFinding, ImportReport, LibraryEntry, ModKind, Profile, ProfileMod } from "../src/api/commands";
+import type { DoctorFinding, FoundMod, ImportReport, LibraryEntry, ModKind, Profile, ProfileMod } from "../src/api/commands";
 import { emptyMods } from "../src/api/kinds";
 import { t } from "../src/i18n";
 import { doctorWords } from "../src/pages/doctor/words";
-import { detailsAction, leftOutLine, loadRecent, staysIfDetails, summarize } from "../src/shell/importResult";
+import { detailsAction, leftOutLine, loadRecent, skippedLine, staysIfDetails, summarize } from "../src/shell/importResult";
 import { buildRows, countLine, type ModInputs } from "../src/shell/mods";
 import { outsideText } from "../src/shell/outsideMods";
 
@@ -38,6 +38,15 @@ test("its row carries the mark while it is on, and nothing else changes", () => 
   expect(row("rusty_core").outside).toBeUndefined();
 });
 
+test("a mod the game folder loads by itself carries it too, one that does not load does not", () => {
+  const f = (id: string, state: FoundMod["state"], outside?: string): FoundMod =>
+    ({ kind: "greeneye", name: id, id, version: "0.2.0", path: `greeneye/${id}`, state, reason: "", ...(outside ? { outside } : {}) });
+  const rows = buildRows(inputs({ profile: profile({}), found: [f("wayfarer-pack", "loads", "Wayfarer"), f("find", "loads")] }));
+  expect(rows.find((r) => r.id === "wayfarer-pack")!.outside).toEqual({ text: "Changes the game outside Kiln", tone: "warn", title: WAYFARER });
+  expect(rows.find((r) => r.id === "find")!.outside).toBeUndefined();
+  expect(buildRows(inputs({ profile: profile({}), found: [f("wayfarer-pack", "off", "Wayfarer")] }))[0].outside).toBeUndefined();
+});
+
 const report = (outside?: string[], skipped: ImportReport["skipped"] = []): ImportReport => ({
   imported: [{ kind: "greeneye", id: "wayfarer-pack", version: "0.2.0", hash: hash("w") }], existing: [], skipped, notes: [],
   names: { "greeneye/wayfarer-pack": "Wayfarer - Floating Backpack and Menus" }, ...(outside ? { outside } : {}),
@@ -53,6 +62,10 @@ test("the add says it, stays until closed and keeps it for Last adds", () => {
   expect(detailsAction(d).map((a) => a.label)).toEqual([t("shell.importResult.details")]);
   // beside a file that was left out, the warning comes first
   expect(leftOutLine(summarize(report(["Wayfarer"], [{ path: "x/readme.txt", reason: "not a mod" }])))).toBe(`${WAYFARER} readme.txt: not a mod.`);
+  // a "not needed" line is shared by a batch's toasts without the warning, so that it is still said once (drop.tsx)
+  const carried = { ...report(["Wayfarer"]), notes: [{ path: "x/dinput8.dll", text: "Kiln loads it itself" }] };
+  expect(skippedLine(summarize(carried))).toBe("Kiln loads it itself.");
+  expect(leftOutLine(summarize(carried))).toBe(`${WAYFARER} Kiln loads it itself.`);
   // an add without one reads as before, and so does an entry kept by an older launcher
   const plain = summarize(report());
   expect(plain.outside).toBeUndefined();
