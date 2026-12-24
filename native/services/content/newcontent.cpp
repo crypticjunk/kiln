@@ -423,11 +423,11 @@ struct GameListIo {
     bool put16(uintptr_t at, uint16_t v) const { return set_u16(at, v); }
 };
 
-// `workshop`'s list at `arr`, with what its check needs.
+// `workshop`'s list at `arr`, with what its check needs (nothing where the game is untouched: it is not checked there).
 rl::List ws_list(uintptr_t rreg, uint32_t workshop, uintptr_t arr, const rl::Sizes& sizes) {
     rl::List list{arr, workshop, L.r_wid, sizes, {}};
     MapView m;
-    if (map_view(rreg + N.ws_map, &m))
+    if (!sizes.untouched && map_view(rreg + N.ws_map, &m))
         list.map = {reinterpret_cast<uintptr_t>(m.bits), reinterpret_cast<uintptr_t>(m.keys),
                     reinterpret_cast<uintptr_t>(m.values), m.cap};
     return list;

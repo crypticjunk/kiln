@@ -1251,6 +1251,29 @@ void recipe_lists() {
     why.clear();
     check(!kc::nc_registry_apply_visibility(&why) && why == unreadable_text, "hiding refuses");
     check(lists == before && ws_bits[0] == 0x1F && ws_keys[5] == 0, "not one byte of the lists or the map changed");
+
+    // The unmodified game: as before 0.2.0-dev.33.31, whatever the lists hold (one list, another workshop's recipe alone in it).
+    recipe_loader(0x1008, 0x1000, 0x200);
+    const uint8_t start[] = {0x40, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x83, 0x79, 0x20, 0x00, 0x48, 0x8B, 0xF9, 0x0F, 0x85};
+    std::memcpy(fake::recipe_code, start, sizeof start);
+    std::fill(lists.begin(), lists.end(), uint8_t{0});
+    const uint64_t foreign = recipe(kTwo);
+    std::memcpy(lists.data(), &foreign, 8);
+    lists[0x1000] = 1;
+    ws_bits[0] = 1;
+    map_header(reg + 0x200, ws_bits, ws_keys, lists.data(), 8, 1);
+    ws = kc::WorldState{};
+    ws.world = 3, ws.rreg = reinterpret_cast<uintptr_t>(reg);
+    const Sizes stock = kc::list_sizes(ws);
+    unreadable = false, why.clear();
+    check(stock.untouched && kc::first_recipe_of(ws, kBig, &unreadable) == foreign && !unreadable,
+          "the unmodified game: a list's first recipe, whosever it is");
+    const uint64_t own = recipe(kBig);
+    check(kc::ws_add(kc::ws_list(ws.rreg, kBig, first_list, stock), own, &why) == 1 && entry(0, 1) == own && lists[0x1000] == 2,
+          "the unmodified game: add is not checked");
+    const uintptr_t made = kc::ws_create(ws.rreg, kMore, stock, &why);
+    check(made == first_list + 5 * 0x1008 && why.empty() && ws_bits[0] == 0x21 && ws_keys[5] == kMore,
+          "the unmodified game: nor is a new workshop's list");
 }
 
 }  // namespace

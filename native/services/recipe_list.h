@@ -20,7 +20,13 @@ struct Sizes {
     int64_t stride = 0;  // content/recipes.ws_stride
     int64_t count = 0;   // content/recipes.ws_count
     int64_t max = 0;     // content/recipes.ws_max
-    bool operator==(const Sizes&) const = default;
+    // The running loader is the game's own: the record's numbers, and nobody's jump at its start (live() alone sets it).
+    // Kiln then uses the lists as it did before 0.2.0-dev.33.31, whatever they hold: the checks below are for a game that
+    // a mod has changed, and must not be able to refuse anything on one that none has.
+    bool untouched = false;
+    friend bool operator==(const Sizes& a, const Sizes& b) {
+        return a.stride == b.stride && a.count == b.count && a.max == b.max;
+    }
 };
 
 // kiln-game-value: sigdb content/recipes.ws_stride (the scope size of @content/RecipeFinishLoading.workshops)
@@ -39,14 +45,22 @@ inline bool fits(const Sizes& s) {
            s.stride <= kLongestList;
 }
 
+inline kiln::sigdb::Pattern parse(const char* text) {
+    kiln::sigdb::Pattern p;
+    std::string error;
+    kiln::sigdb::parse_pattern(text, p, error);
+    return p;
+}
+
+// `code` begins with the game's own first instructions of content/RecipeFinishLoading.
+inline bool own_start(const uint8_t* code, size_t n) {
+    // kiln-game-value: sigdb content/RecipeFinishLoading (sigdb's own pattern, matched again in the live bytes)
+    static const kiln::sigdb::Pattern start = parse("40 57 48 83 EC 70 48 83 79 {resource:d8} 00 48 8B F9 0F 85");
+    return n >= start.bytes.size() && !kiln::sigdb::scan(start, code, code + start.bytes.size(), 1).empty();
+}
+
 // The numbers in `code`: the two patterns of @content/RecipeFinishLoading.workshops, each found exactly once.
 inline bool find(const uint8_t* code, size_t n, Sizes* out) {
-    static const auto parse = [](const char* text) {
-        kiln::sigdb::Pattern p;
-        std::string error;
-        kiln::sigdb::parse_pattern(text, p, error);
-        return p;
-    };
     // kiln-game-value: sigdb content/recipes.ws_stride (sigdb's own pattern, matched again in the live bytes)
     static const kiln::sigdb::Pattern stride = parse("49 69 D0 {stride:d32} 41 83 E2 3F");
     // kiln-game-value: sigdb content/recipes.ws_count (sigdb's own pattern, matched again in the live bytes)
@@ -77,6 +91,7 @@ Sizes live(uintptr_t function, const Sizes& record, Read&& read) {
     Sizes s;
     if (!function || !read(function, static_cast<void*>(code), sizeof code) || !find(code, sizeof code, &s) || !fits(s))
         return record;
+    s.untouched = s == record && own_start(code, sizeof code);
     return s;
 }
 
@@ -122,13 +137,20 @@ bool own(Io& io, const List& l, uintptr_t at, uint64_t i, uint32_t workshop) {
     return get(io, at + i * 8, &recipe) && recipe && get(io, static_cast<uintptr_t>(recipe) + l.recipe_workshop, &named) &&
            named == workshop;
 }
+// The `n` entries of the list at `at` begin or end with a recipe of `workshop`: the game puts only a workshop's own
+// recipes into its list, a mod may put others before or behind them.
+template <class Io>
+bool named_by_ends(Io& io, const List& l, uintptr_t at, uint16_t n, uint32_t workshop) {
+    return n && (own(io, l, at, 0, workshop) || own(io, l, at, n - 1u, workshop));
+}
 }  // namespace detail
 
-// Whether these numbers read this map right: of its lists that hold something, at least two start with a recipe of their
-// own workshop, and more do than don't. With wrong numbers only the map's first list is at its place; every later one is
-// read inside another workshop's. (The game has dozens of lists.)
+// Whether these numbers read this map right: of its lists that hold something, at least two begin or end with a recipe of
+// their own workshop, and more do than don't. With wrong numbers only the map's first list is at its place; every later
+// one is read inside another workshop's. (The game has dozens of lists.) Always so where the game is untouched.
 template <class Io>
 bool layout_holds(Io& io, const List& l) {
+    if (l.sizes.untouched) return true;
     const Map& m = l.map;
     if (!fits(l.sizes) || !m.bits || !m.keys || !m.values || !m.cap || m.cap > kMostSlots) return false;
     uint64_t good = 0, bad = 0, word = 0;
@@ -141,21 +163,22 @@ bool layout_holds(Io& io, const List& l) {
         if (!detail::get(io, m.keys + slot * 4, &workshop) || !detail::get(io, at + l.sizes.count, &n))
             ++bad;
         else if (n)
-            ++(n <= l.sizes.max && detail::own(io, l, at, 0, workshop) ? good : bad);
+            ++(n <= l.sizes.max && detail::named_by_ends(io, l, at, n, workshop) ? good : bad);
     }
     return good > bad && good > 1;
 }
 
-// Whether Kiln may change this list: its count lies within the limit, its first or last entry is a recipe of this
-// workshop and no further one follows the count. Anything else takes the whole map reading right (layout_holds): an empty
-// list, a full one, one another mod filled with other workshops' recipes, and one that goes on past its count (the map's
-// first list is at its place under any numbers, so a wrong count offset shows only there).
+// Whether Kiln may change this list. Where the game is untouched: always, as before this check. Else its count lies within
+// the limit, its first or last entry is a recipe of this workshop and no further one follows the count. Anything else takes
+// the whole map reading right (layout_holds): an empty list, a full one, one another mod filled with other workshops'
+// recipes, and one that goes on past its count (the map's first list is at its place under any numbers, so a wrong count
+// offset shows only there).
 template <class Io>
 bool checks_out(Io& io, const List& l) {
+    if (l.sizes.untouched) return true;
     uint16_t n = 0;
     if (!l.at || !fits(l.sizes) || !detail::get(io, l.at + l.sizes.count, &n) || n > l.sizes.max) return false;
-    if (n && n < l.sizes.max && (detail::own(io, l, l.at, 0, l.workshop) || detail::own(io, l, l.at, n - 1u, l.workshop)) &&
-        !detail::own(io, l, l.at, n, l.workshop))
+    if (n < l.sizes.max && detail::named_by_ends(io, l, l.at, n, l.workshop) && !detail::own(io, l, l.at, n, l.workshop))
         return true;
     return layout_holds(io, l);
 }

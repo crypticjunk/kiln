@@ -25,7 +25,9 @@ void check(bool ok, const char* what) {
 const rl::Sizes kStock{0x1008, 0x1000, 0x200}, kLonger{0x2008, 0x2000, 0x400};
 
 // ------------------------------------------------------------------------------------------- the loader's bytes ----
-// The two size instructions where the game's code has them (client build 27410447), with these numbers.
+// The function's first instructions, and the two size instructions, where the game's code has them (client build
+// 27410447), with these numbers.
+const uint8_t kStart[] = {0x40, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x83, 0x79, 0x20, 0x00, 0x48, 0x8B, 0xF9, 0x0F, 0x85};
 void write_stride(uint8_t* code, uint32_t stride) {
     const uint8_t a[] = {0x49, 0x69, 0xD0, 0, 0, 0, 0, 0x41, 0x83, 0xE2, 0x3F};
     std::memcpy(code + 0x1b7, a, sizeof a);
@@ -39,6 +41,7 @@ void write_counts(uint8_t* code, uint32_t count, uint32_t max) {
 }
 std::vector<uint8_t> loader(uint32_t stride, uint32_t count, uint32_t max) {
     std::vector<uint8_t> code(rl::kCodeBytes, 0xCC);
+    std::memcpy(code.data(), kStart, sizeof kStart);
     write_stride(code.data(), stride);
     write_counts(code.data(), count, max);
     return code;
@@ -71,6 +74,16 @@ void numbers() {
     const uint8_t jump[] = {0xE9, 0x11, 0x22, 0x33, 0x44};
     std::memcpy(hooked.data(), jump, sizeof jump);
     check(live(hooked) == kLonger, "a hook's jump at the function's start changes nothing");
+
+    // only the game's own loader, numbers and start, counts as untouched
+    check(live(loader(0x1008, 0x1000, 0x200)).untouched, "the unmodified game: untouched");
+    check(!live(loader(0x2008, 0x2000, 0x400)).untouched && !live(loader(0x1010, 0x1000, 0x200)).untouched,
+          "a mod's numbers: not untouched");
+    check(!live(loader(0x1008, 0x2000, 0x400)).untouched && !live(loader(0x1008, 0x1000, 0x200), false).untouched,
+          "numbers that could not be taken: not untouched");
+    auto replaced = loader(0x1008, 0x1000, 0x200);
+    std::memcpy(replaced.data(), jump, sizeof jump);
+    check(live(replaced) == kStock && !live(replaced).untouched, "a jump at the start of the game's loader: not untouched");
 
     check(live(loader(0x2008, 0x2000, 0x400), false) == kStock, "unreadable code: the record's numbers");
     check(rl::live(0, kStock, [](uintptr_t, void*, size_t) { return true; }) == kStock, "no such symbol: the record's numbers");
@@ -221,6 +234,41 @@ void writes(const rl::Sizes& sizes, uint32_t in_big) {
           "other workshops' recipes first and last in one list: the map reads right, so it is taken");
 }
 
+// A mod that puts other workshops' recipes in front of every list: each still ends with its own.
+void foreign_first() {
+    Game g = filled(kLonger, 700);
+    const uint64_t foreign = recipe(902, 0x7777), added = recipe(900, kTwo);
+    for (const uint32_t w : {kBig, kTwo, kThree}) std::memcpy(g.at(w), &foreign, 8);
+    std::string why;
+    check(rl::layout_holds(g, g.list(kTwo)), "other workshops' recipes first in nearly every list: the map reads right");
+    check(rl::add(g, g.list(kTwo), added, &why) == 1 && g.count(kTwo) == 4 && g.entry(kTwo, 3) == added, "and takes a recipe");
+}
+
+// The unmodified game: exactly what Kiln did before the check, whatever the lists hold. This map would not pass it: every
+// list holds another workshop's recipe alone, one is empty, one has a count past the limit.
+void untouched() {
+    const rl::Sizes sizes = live(loader(0x1008, 0x1000, 0x200));
+    Game g(kStock);
+    const uint64_t foreign = recipe(902, 0x7777), added = recipe(900, kTwo);
+    for (const uint32_t w : {kBig, kTwo, kThree, kFour}) {
+        g.add_workshop(w, 1);
+        std::memcpy(g.at(w), &foreign, 8);
+    }
+    g.set_count(kThree, 0);
+    g.set_count(kFour, 0x201);
+    std::string why;
+    check(!rl::layout_holds(g, g.list(kTwo)) && !rl::checks_out(g, g.list(kTwo)), "a map the check would refuse");
+    check(rl::layout_holds(g, g.list(kTwo, sizes)) && rl::checks_out(g, g.list(kTwo, sizes)), "is not checked on the unmodified game");
+    check(rl::add(g, g.list(kTwo, sizes), added, &why) == 1 && g.count(kTwo) == 2 && g.entry(kTwo, 1) == added, "add: appended");
+    check(rl::add(g, g.list(kTwo, sizes), added, &why) == 2, "add: already there");
+    check(rl::add(g, g.list(kThree, sizes), added, &why) == 1 && g.count(kThree) == 1, "add: into the empty list");
+    check(rl::swap(g, g.list(kTwo, sizes), foreign, 0, &why) && g.count(kTwo) == 1 && g.entry(kTwo, 0) == added &&
+              g.entry(kTwo, 1) == 0,
+          "swap: taken out");
+    check(why.empty() && rl::add(g, g.list(kFour, sizes), added, &why) == 0 && why == "the workshop list is full (513)",
+          "a count past the limit: the same words as before");
+}
+
 // Numbers that aren't the game's: nothing may be written, byte for byte.
 void refusals() {
     Game g = filled(kLonger, 700);
@@ -260,6 +308,8 @@ int main() {
     numbers();
     writes(kStock, 510);
     writes(kLonger, 700);
+    foreign_first();
+    untouched();
     refusals();
     std::printf(failures ? "recipe-list-test: %d FAILED\n" : "recipe-list-test: all passed\n", failures);
     return failures ? 1 : 0;
