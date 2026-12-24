@@ -33,6 +33,7 @@ std::vector<Wrap>& g_wraps = *new std::vector<Wrap>;
 KilnHandle g_next = 1;
 KilnTickFn g_pre_fn = nullptr;
 uint64_t g_step_no = 0;
+bool g_stopped = false;  // kiln.world has stopped the drawing program's stage
 
 KilnWorldApi g_fake_world{};
 KilnGateFunctionsApi g_gate{};
@@ -81,9 +82,11 @@ void fakes() {
     w.game_program_unwrap = [](KilnHandle h) -> KilnResult {
         return std::erase_if(g_wraps, [&](const Wrap& x) { return x.handle == h; }) ? KILN_OK : KILN_ERR_NOT_FOUND;
     };
-    w.game_wrap_info = [](KilnHandle, KilnGameWrapInfo* out) -> KilnResult {
+    w.game_wrap_info = [](KilnHandle h, KilnGameWrapInfo* out) -> KilnResult {
         out->state = KILN_WRAP_ACTIVE;
         out->disabled = KILN_WRAP_OK;
+        for (const Wrap& x : g_wraps)
+            if (x.handle == h && x.program == 0 && g_stopped) out->disabled = KILN_WRAP_BUDGET;
         return KILN_OK;
     };
     w.game_slice_iterate = [](KilnGameSlice*, KilnSliceEntityFn each, void* user) -> KilnResult {
@@ -192,6 +195,7 @@ int main(int argc, char** argv) {
     if (what == "drawn") g_runs[0] = g_runs[1] = g_runs[2] = true;
     else if (what == "moved_only") g_runs[1] = true;
     else if (what == "posed_only") g_runs[2] = true;
+    else if (what == "stopped") g_runs[0] = g_runs[1] = true;
     else return 2;
     KilnRenderOutline o{};
     o.size = sizeof o;
@@ -200,6 +204,13 @@ int main(int argc, char** argv) {
     assert(kui::outline_add(100, kCreature, &o, &h) == KILN_OK);
     step(8);  // the palette hooks go in one a step, then the stage
     assert(g_instance[kGroupAt] != 0);
+    if (what == "stopped") {
+        g_stopped = true;
+        step(40);
+        for (const Wrap& w : g_wraps) assert(w.program == 0);  // off: nothing of it is left in the other two programs
+        std::printf("outline stage, %s: passed\n", argv[1]);
+        return 0;
+    }
     assert(kui::outline_remove(h) == KILN_OK);
     step(3);
     assert(g_instance[kGroupAt] == 0);  // given back

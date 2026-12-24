@@ -13,7 +13,7 @@ g++ -std=c++20 -O1 -g -Wall -Wextra -pthread -fsanitize=address,undefined -fno-s
     -I"$here/../../../core/abi" -I"$here/stubs" -I"$here/.." -I"$here/../../../third_party" "$here/outline_stage_test.cpp" \
     -o "$KILN_OUT/outline_stage_test"
 failed=()
-for scenario in drawn moved_only posed_only; do
+for scenario in drawn moved_only posed_only stopped; do
     "$KILN_OUT/outline_stage_test" "$scenario" 2>"$KILN_OUT/outline-$scenario.log" || { failed+=("$scenario"); tail -n 4 "$KILN_OUT/outline-$scenario.log"; }
 done
 if ((${#failed[@]})); then echo "outline stage: FAILED: ${failed[*]}"; exit 1; fi

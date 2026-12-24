@@ -173,8 +173,8 @@ void fail(const std::string& why) {
         g_world->game_program_unwrap(g_wrap);
         g_wrap = 0;
         g_wrapped.store(false);
-        unwrap_spares();
     }
+    unwrap_spares();  // also when check_stage has let go of a stopped g_wrap
     if (const auto* caps = static_cast<const KilnCapsApi*>(g_api->service(ks(KILN_CAPS_SERVICE), 1)))
         caps->report(g_owner, ks("ui.world_outline"), KILN_CAP_UNAVAILABLE, KILN_CAP_REASON_FAULTED, KilnStr{why.data(), why.size()});
 }
