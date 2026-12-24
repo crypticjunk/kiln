@@ -4,6 +4,7 @@
 #include "../../../plugins/emf/tests/fake_game_types.h"
 #include "services/game_functions_core.h"
 #include <cassert>
+#include <cstdarg>
 #include <cstdio>
 #include <thread>
 
@@ -40,6 +41,8 @@ uint16_t baked_cell = 0;
 std::string config_dir;
 void* fail_once = nullptr;
 int reads = 0, warnings = 0, infos = 0, debugs = 0;
+std::string last_info;
+int unread_x = -1;  // bricks at this x have no loaded terrain
 int sleep_in_read_ms = 0;
 const void* active_ts_table = nullptr;
 int ts_enters = 0, ts_leaves = 0, ts_depth = 0, ts_notes = 0;
@@ -53,10 +56,17 @@ const KilnWorldApi* g_world = &world;
 KilnOwner g_owner = 1;
 Layout L;
 Features F;
-void logf(int severity, const char*, ...) {
+void logf(int severity, const char* format, ...) {
     if (severity == KILN_LOG_WARN) ++warnings;
-    else if (severity == KILN_LOG_INFO) ++infos;
-    else if (severity == KILN_LOG_DEBUG) ++debugs;
+    else if (severity == KILN_LOG_INFO) {
+        ++infos;
+        char line[512];
+        va_list args;
+        va_start(args, format);
+        std::vsnprintf(line, sizeof line, format, args);
+        va_end(args);
+        last_info = line;
+    } else if (severity == KILN_LOG_DEBUG) ++debugs;
 }
 bool tick_thread() { return on_tick; }
 uintptr_t server_world() { return 1; }
@@ -68,7 +78,7 @@ int block_base_brick(uintptr_t editor, const int32_t brick[3], KilnVoxel* cells,
     ++reads;
     ts_observed_in_read = ts_active_name;
     if (sleep_in_read_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_in_read_ms));
-    if (missing) return 0;
+    if (missing || brick[0] == unread_x) return 0;
     if (switch_world) ++world_id;
     if (remap_during_read) kb::editor.map.values[0] = 1;
     if (close_from_thread_during_read) {
@@ -618,7 +628,7 @@ int main(int argc, char** argv) {
         i0 = infos;
         voxel_save_begin(&mixed_list, &mixed_bzs);
         for (size_t idx = 0; idx < 2; ++idx) {
-            missing = (idx == 1); // record 0 compacts cold; final record 1 returns early with Skip::Baked
+            missing = (idx == 1); // record 0 compacts cold; the final record's terrain is not loaded
             auto data = original;
             blob = {data.data(), data.size(), data.size()};
             auto call = gf::build::voxelSaveRecord::invoke_for_test(&blob, store, &mixed_regions[idx].box, materials);
@@ -626,8 +636,41 @@ int main(int argc, char** argv) {
             assert(blob.count == (idx == 0 ? header_size : original.size()));
         }
         missing = false;
-        assert(infos == i0 + 2); // 1 for compacted record 0 + 1 pass summary even though final record warned
+        assert(infos == i0 + 2); // 1 for compacted record 0 + 1 pass summary
+        assert(last_info.find("1 record(s) keep 1 chunk(s)") != std::string::npos);
         active_bzs = &bzs;
+
+        // Terrain loaded for one chunk and not for the other: the proven one goes, the other stays, and every pass says so
+        // until the terrain is there; then only the missing brick is read.
+        voxel_save_reset();
+        original.assign(header_size, 0);
+        original[0] = 6;
+        std::memcpy(original.data() + 1, editor.guids.data(), sizeof editor.guids);
+        append_chunk(original, 64, {compressed_zero});
+        append_chunk(original, 192, {compressed_zero});
+        Bytes half(original.begin(), original.begin() + header_size);
+        append_chunk(half, 192, {compressed_zero});
+        unread_x = 24;
+        for (int pass = 0; pass < 2; ++pass) {
+            last_info.clear();
+            r0 = reads;
+            ++step;
+            prepare();
+            save(true, &half);
+            assert(reads == r0 + (pass ? 1 : 2));
+            assert(last_info.find("1 record(s) keep 1 chunk(s)") != std::string::npos);
+        }
+        unread_x = -1;
+        r0 = reads;
+        d0 = decodes;
+        ++step;
+        prepare();
+        save(true);  // header only: both cleared now
+        assert(reads == r0 + 1 && last_info.find("keep") == std::string::npos);
+        original.assign(header_size, 0);  // the one-chunk record the cases below start from
+        original[0] = 6;
+        std::memcpy(original.data() + 1, editor.guids.data(), sizeof editor.guids);
+        append_chunk(original, 192, {compressed_zero});
 
         // Cross-thread voxel_save_reset() invalidates the tick thread's thread_local plan AND clears the cache.
         voxel_save_reset();
@@ -751,7 +794,7 @@ int main(int argc, char** argv) {
         assert(ts_enters == 4 && ts_leaves == 4 && ts_depth == 0 && ts_tokens_ok);
         assert(ts_notes == 1 && ts_last_note_name == "kiln-build voxel save" && ts_last_note_ms >= 50.0f);
 
-        // 3. Early-warn abort path (Skip::Baked) still leaves the hold cleanly (no leaked hold).
+        // 3. A record whose terrain is not loaded still leaves the hold cleanly (no leaked hold).
         reset_ts();
         voxel_save_reset();
         missing = true;

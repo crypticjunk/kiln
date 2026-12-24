@@ -48,6 +48,8 @@ struct PassStats {
     size_t rebuilt_chunks = 0;
     size_t cold = 0;
     size_t unchanged = 0;
+    size_t unread_records = 0;  // records, and their chunks, with blocks kept because their terrain was not loaded
+    size_t unread_chunks = 0;
     std::chrono::steady_clock::duration elapsed{};
     float noted_ms = 0.0f;
 };
@@ -113,7 +115,7 @@ void clear_cache_and_bump_epoch() noexcept {
     }
 }
 
-enum class Skip { Hook, World, List, Rules, Level, Record, Materials, Baked, Invalid, Publish, Failure, Count };
+enum class Skip { Hook, World, List, Rules, Level, Record, Materials, Invalid, Publish, Failure, Count };
 void warn(Skip reason, const char* why) {
     static std::atomic<bool> told[static_cast<size_t>(Skip::Count)]{};
     if (!told[static_cast<size_t>(reason)].exchange(true))
@@ -323,6 +325,7 @@ struct Reader {
     uintptr_t editor;
     uint64_t columns_x, columns_z;
     bool baked(const Brick& brick, Cells& cells) const {
+        if (!block_base_available()) return false;  // after a faulted read nothing more is read (or published)
         // Outside the grid the ordinary reader can synthesize a sentinel, even without a column.
         if (brick[0] < 0 || brick[1] < 0 || brick[2] < 0 || uint32_t(brick[1]) >= 8192 / kBlock || // vox_grid
             uint64_t(brick[0]) >= columns_x || uint64_t(brick[2]) >= columns_z) return false;
@@ -386,7 +389,12 @@ void after(Event& ev) {
                 plan.stats.noted_ms = total_ms;
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(s.elapsed).count();
             const bool any_rebuilt = s.cold > 0 || s.incremental > 0;
-            if (any_rebuilt || ms >= kSlowPassLogMs) {
+            if (s.unread_records) {
+                KB_I("voxel save: pass finished in %lld ms (%zu enlarged: %zu cached, %zu incremental [%zu chunks rebuilt], %zu cold, %zu unchanged; "
+                     "%zu record(s) keep %zu chunk(s) as they are, their terrain is not loaded)",
+                     static_cast<long long>(ms), s.enlarged, s.cached, s.incremental, s.rebuilt_chunks, s.cold, s.unchanged,
+                     s.unread_records, s.unread_chunks);
+            } else if (any_rebuilt || ms >= kSlowPassLogMs) {
                 KB_I("voxel save: pass finished in %lld ms (%zu enlarged: %zu cached, %zu incremental [%zu chunks rebuilt], %zu cold, %zu unchanged)",
                      static_cast<long long>(ms), s.enlarged, s.cached, s.incremental, s.rebuilt_chunks, s.cold, s.unchanged);
             } else {
@@ -468,7 +476,6 @@ void after(Event& ev) {
     const auto result = compact_with_prior(original, *entry.stock, reader,
                                            lk.kind == CacheHit::Tier2Chunk ? &lk.prior_chunks : nullptr,
                                            summaries, reused_chunks, rebuilt_chunks);
-    if (result.status == Status::Unresolved) return warn(Skip::Baked, "baked brick unavailable");
     if (result.status != Status::Compacted && result.status != Status::Unchanged)
         return warn(Skip::Invalid, "v6 terrain decode or validation failed");
     if (!live_guards_ok()) return warn(Skip::Publish, "world or material mapping changed during compaction");
@@ -485,6 +492,10 @@ void after(Event& ev) {
         plan.stats.rebuilt_chunks += rebuilt_chunks;
     } else {
         ++plan.stats.cold;
+    }
+    if (result.unknown_blocks) {
+        ++plan.stats.unread_records;
+        plan.stats.unread_chunks += result.unknown_chunks;
     }
     if (result.status == Status::Unchanged) {
         ++plan.stats.unchanged;

@@ -126,10 +126,28 @@ int main() {
     chunk(expected, 64, {{0}, {1}, {3}});
     check(compact(src, stock, reader).bytes == expected, "uniform descriptors decode material plus one and full fill");
     reader = {};
-    reader.base.fill(0xff01);
-    reader.fail_read = 2;
-    const auto missing = compact(src, stock, reader);
-    check(missing.status == Status::Unresolved && missing.bytes.empty(), "missing column cancels even earlier changes");
+    // Decided block by block: an unreadable brick keeps only its own block, the proven ones still go.
+    {
+        Bytes some = header();
+        chunk(some, 64, {{2}, {2}, {2}});   // all three equal the baked brick
+        chunk(some, 96, {{2}});
+        Bytes some_expected = header();
+        chunk(some_expected, 64, {{0}, {2}, {0}});
+        reader = {};
+        reader.base.fill(0xff01);
+        reader.fail_read = 2;
+        const auto partly = compact(some, stock, reader);
+        check(partly.status == Status::Compacted && partly.bytes == some_expected,
+              "one unreadable brick keeps its own block only; the rest of the record still shrinks");
+        check(partly.unknown_blocks == 1 && partly.unknown_chunks == 1 && partly.before == 2 && partly.after == 1,
+              "the blocks and chunks kept for unreadable terrain are counted");
+        // Nothing readable at all: the record stays as it is, and says so.
+        struct Blind : Reader { bool baked(const Brick&, Cells&) { ++reads; return false; } } blind;
+        blind.base.fill(0xff01);
+        const auto none = compact(some, stock, blind);
+        check(none.status == Status::Unchanged && none.bytes.empty() && none.unknown_blocks == 4 && none.unknown_chunks == 2,
+              "a record with no readable terrain is unchanged and counted");
+    }
     reader = {};
     // Two blocks with one different material and identical 16-bit checks (0x21e2).
     Cells collision{};
@@ -442,12 +460,39 @@ int main() {
             Bytes rec = header();
             chunk(rec, 64, {{1}, edit});
 
-            // Cold Unresolved is NOT cached.
-            reader = {};
-            reader.fail_read = 1;
-            const auto unres = safe_cache.compact(base_scope, grown, stock, rec, reader);
-            check(unres.result.status == Status::Unresolved && safe_cache.entry_count() == 0,
-                  "Unresolved is never cached");
+            // A record with unreadable terrain is never served again as it stands: the next pass reads the missing
+            // bricks, and only those.
+            {
+                Cache partial_cache;
+                Bytes two = header();
+                chunk(two, 64, {{1}, {1}});
+                reader = {};
+                reader.fail_read = 2;
+                const auto first = partial_cache.compact(base_scope, grown, stock, two, reader);
+                check(first.result.status == Status::Compacted && first.result.unknown_blocks == 1 && reader.reads == 2,
+                      "first pass keeps the unreadable block");
+                reader = {};
+                const auto second = partial_cache.compact(base_scope, grown, stock, two, reader);
+                check(second.hit == CacheHit::Tier2Chunk && second.result.status == Status::Compacted &&
+                      second.result.unknown_blocks == 0 && second.result.after == 0 && reader.reads == 1,
+                      "the next pass reads only the brick that was missing");
+                reader = {};
+                const auto third = partial_cache.compact(base_scope, grown, stock, two, reader);
+                check(third.hit == CacheHit::Tier1Exact && reader.reads == 0, "a fully resolved record is exact again");
+            }
+            // A brick proven once stays proven for the same chunk bytes, though its terrain is gone later.
+            {
+                Cache proven_cache;
+                Bytes two = header();
+                chunk(two, 64, {{1}, {1}});
+                reader = {};
+                reader.fail_read = 2;
+                (void)proven_cache.compact(base_scope, grown, stock, two, reader);
+                struct Gone : Reader { bool baked(const Brick&, Cells&) { ++reads; return false; } } gone;
+                const auto later = proven_cache.compact(base_scope, grown, stock, two, gone);
+                check(later.result.status == Status::Compacted && later.result.unknown_blocks == 1 && gone.reads == 1,
+                      "a block once proven equal to the baked terrain is not read again");
+            }
 
             // Cold Invalid (truncated) is NOT cached.
             Bytes trunc = rec;
@@ -462,19 +507,19 @@ int main() {
             const auto good = safe_cache.compact(base_scope, grown, stock, rec, reader);
             check(good.result.status == Status::Compacted && safe_cache.entry_count() == 1, "seed valid entry");
 
-            // Tier 2 with Unresolved on a modified chunk rejects AND preserves prior valid entry!
+            // A new chunk with unreadable terrain keeps its blocks and leaves the proven chunk proven.
             Bytes rec2 = rec;
             chunk(rec2, 96, {{1}, edit});
             reader = {};
             reader.fail_read = 1;
             const auto t2_unres = safe_cache.compact(base_scope, grown, stock, rec2, reader);
-            check(t2_unres.result.status == Status::Unresolved && t2_unres.result.bytes.empty(),
-                  "Tier 2 Unresolved on new chunk fails safely");
+            check(t2_unres.result.status == Status::Compacted && t2_unres.result.unknown_blocks == 1 &&
+                  t2_unres.result.unknown_chunks == 1 && t2_unres.reused_chunks == 1,
+                  "an unreadable new chunk is kept; the proven chunk is reused");
             reader = {};
             const auto still_good = safe_cache.compact(base_scope, grown, stock, rec, reader);
-            check(still_good.hit == CacheHit::Tier1Exact && still_good.result.bytes == good.result.bytes &&
-                  reader.reads == 0 && reader.decodes == 0,
-                  "Tier 2 Unresolved leaves prior valid cache entry intact");
+            check(still_good.result.status == Status::Compacted && still_good.result.bytes == good.result.bytes &&
+                  reader.reads == 0, "the record without the new chunk compacts as before, with no new reads");
 
             // Tier 2 with corrupt_decode on modified chunk rejects AND preserves prior valid entry!
             reader = {};
