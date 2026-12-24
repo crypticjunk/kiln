@@ -250,7 +250,9 @@ game axes), `halfSize` (box) or `radius` (capsule/sphere) plus optional `halfLen
 quaternion `[x, y, z, w]`, optional free `name` (multiple shapes may share a name), optional `damageFactor` (default 1,
 any finite value `>= 0`), and optional initial `enabled` (default `true`). Shapes follow both the body's initial scale
 and runtime scale changes, sync parent faction changes (such as taming), snap cleanly across teleports, and despawn with
-the creature on death, distance despawn, world close, or mod unload without ever being saved to the world.
+the creature on death, distance despawn, or world close without ever being saved to the world or counted in spawn tracking
+or creature queries. If the mod unloads while creatures live, their child shapes stay active (and any disabled shapes are
+re-enabled) so those creatures remain hittable; reloading the mod replaces them cleanly.
 
 **Damage order and hooks.** `damageFactor` multiplies the hit's damage **after** the creature's resistances
 (`DamageSusceptibility`) and armour, rounded half-away-from-zero, and **before** `EntityHurtEvent` handlers run. When a
