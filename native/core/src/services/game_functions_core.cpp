@@ -1048,22 +1048,20 @@ struct GameFunctionsCore::Impl {
         std::atomic<uint64_t> fault_count{0};
         // feature_version at the last failed resolve (0: none). HotFunc is full, so the negative cache lives here.
         std::atomic<uint64_t> resolve_miss_epoch{0};
-        // Lock-free single-mod fast filter for first-use reporting of non-ADVANCED functions (0 = none recorded yet).
-        std::atomic<KilnOwner> fast_mod_user{0};
+        // The mods whose use of this non-ADVANCED function is noted: every later call of theirs reads it without a lock.
+        // Made with the first one (most functions have none); written under mu, a full table loses its oldest entry.
+        std::unique_ptr<std::atomic<KilnOwner>[]> noted_store;
+        std::atomic<std::atomic<KilnOwner>*> noted{nullptr};
+        uint32_t noted_next = 0;
         std::vector<std::string> non_adv_users;  // under mu: mod owner names that used this non-ADVANCED function
         std::vector<std::shared_ptr<SubRecord>> subs;
         std::shared_ptr<const EntryPlan> plan = std::make_shared<EntryPlan>();
         std::shared_ptr<FakeRecord> fake;
     };
 
-    static uint64_t next_instance_id() noexcept {
-        static std::atomic<uint64_t> seq{1};
-        return seq.fetch_add(1, std::memory_order_relaxed);
-    }
+    // Per function. A host brings its mods in as owners of their own, so this is well above a usual mod list.
+    static constexpr size_t kMaxNonAdvUsersPerFunc = 256;
 
-    static constexpr size_t kMaxNonAdvUsersPerFunc = 64;
-
-    uint64_t instance_id = next_instance_id();
     GameFunctionsCore* owner_core = nullptr;
     Env env;
     size_t num_funcs = 0;
@@ -1426,20 +1424,15 @@ struct GameFunctionsCore::Impl {
         return o == 0 ? std::string("kiln") : ("owner:" + std::to_string(o));
     }
 
-    struct ModUseTlsEntry {
-        uint64_t inst = 0;
-        KilnOwner owner = 0;
-        uint32_t func_idx = 0;
-    };
-    struct ModUseTlsCache {
-        static constexpr size_t kCap = 16;
-        ModUseTlsEntry entries[kCap]{};
-        uint32_t next = 0;
-    };
-
-    static ModUseTlsCache& mod_use_tls() noexcept {
-        thread_local ModUseTlsCache cache{};
-        return cache;
+    static bool mod_use_noted(const ColdFunc& cf, KilnOwner owner) noexcept {
+        const std::atomic<KilnOwner>* noted = cf.noted.load(std::memory_order_acquire);
+        if (!noted) return false;
+        for (size_t i = 0; i < kMaxNonAdvUsersPerFunc; ++i) {
+            const KilnOwner o = noted[i].load(std::memory_order_relaxed);
+            if (o == owner) return true;
+            if (o == 0) return false;
+        }
+        return false;
     }
 
     KILN_GF_NOINLINE void note_mod_use_slow(uint32_t func_idx, KilnOwner owner, std::string_view known_name,
@@ -1460,14 +1453,14 @@ struct GameFunctionsCore::Impl {
                         first = true;
                     }
                 }
-            }
-            if (owner != 0) {
-                KilnOwner expected = 0;
-                (void)cf.fast_mod_user.compare_exchange_strong(expected, owner, std::memory_order_relaxed,
-                                                               std::memory_order_relaxed);
-                ModUseTlsCache& tls = mod_use_tls();
-                const uint32_t slot = tls.next++ % ModUseTlsCache::kCap;
-                tls.entries[slot] = ModUseTlsEntry{instance_id, owner, func_idx};
+                if (owner != 0 && !mod_use_noted(cf, owner)) {
+                    if (!cf.noted_store) {
+                        cf.noted_store.reset(new (std::nothrow) std::atomic<KilnOwner>[kMaxNonAdvUsersPerFunc]{});
+                        cf.noted.store(cf.noted_store.get(), std::memory_order_release);
+                    }
+                    if (cf.noted_store)
+                        cf.noted_store[cf.noted_next++ % kMaxNonAdvUsersPerFunc].store(owner, std::memory_order_relaxed);
+                }
             }
             if (first) {
                 if (env.report_non_advanced_use) {
@@ -1482,14 +1475,7 @@ struct GameFunctionsCore::Impl {
     }
 
     inline void note_mod_use_hot(uint32_t func_idx, KilnOwner owner) noexcept {
-        if (owner != 0) {
-            if (cold_funcs[func_idx].fast_mod_user.load(std::memory_order_relaxed) == owner) [[likely]] return;
-            ModUseTlsCache& tls = mod_use_tls();
-            for (size_t i = 0; i < ModUseTlsCache::kCap; ++i) {
-                const auto& e = tls.entries[i];
-                if (e.inst == instance_id && e.owner == owner && e.func_idx == func_idx) [[likely]] return;
-            }
-        }
+        if (owner != 0 && mod_use_noted(cold_funcs[func_idx], owner)) [[likely]] return;
         note_mod_use_slow(func_idx, owner, std::string_view{}, true);
     }
 
