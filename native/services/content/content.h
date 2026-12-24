@@ -523,6 +523,15 @@ void store_guard_item_edit(uint32_t offset, uint8_t n, const uint8_t* value, con
 // one relaxed atomic for it and nothing more.
 using StoreFlushFollower = void (*)(const uintptr_t* moved, size_t count);
 void store_follow_flushes(StoreFlushFollower follower);
+// Layer 1 template replication-flag sync: receives 1-byte TemplateResource writes whose live byte actually changed
+// (clones, CreatureBlock tweaks, data packs, runtime gamedata edits, reverts). nullptr (the default): one relaxed load.
+struct StoreTemplateFlagWrite {
+    uint32_t template_id = 0;
+    int32_t field = -1;
+    uint8_t value = 0;
+};
+using StoreTemplateFlagHook = void (*)(const StoreTemplateFlagWrite* writes, size_t count);
+void store_set_template_flag_hook(StoreTemplateFlagHook hook);
 bool store_has(uintptr_t addr);
 // Writes every dirty slot's effective bytes (newest layer, else the original). Returns slots written.
 size_t store_flush(std::string* error);

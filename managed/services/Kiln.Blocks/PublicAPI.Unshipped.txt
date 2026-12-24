@@ -206,6 +206,8 @@ static Kiln.UiKeyContext.operator !=(Kiln.UiKeyContext? left, Kiln.UiKeyContext?
 static Kiln.UiKeyContext.operator ==(Kiln.UiKeyContext? left, Kiln.UiKeyContext? right) -> bool
 Kiln.ChannelBlock.ShroudFatigue.get -> bool?
 Kiln.ChannelBlock.ShroudFatigue.init -> void
+Kiln.CreatureBlock.VisibilityRange.get -> double?
+Kiln.CreatureBlock.VisibilityRange.init -> void
 Kiln.DecalBlock
 Kiln.DecalBlock.<Clone>$() -> Kiln.DecalBlock!
 Kiln.DecalBlock.DecalBlock() -> void

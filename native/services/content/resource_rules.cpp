@@ -40,6 +40,9 @@
 #include "../assets/kiln_assets_internal.h"
 #include "code_frontend.h"
 #include "gamedata.h"
+#if KC_GAMEDATA
+#include "template_flags.h"
+#endif
 
 namespace kc::rr {
 
@@ -671,6 +674,10 @@ void tell(const Record& r, const std::map<uint32_t, uint32_t>& spans) {
     } else if (type->name == "keen::BalancingTable" && g_running) {
         gd_section_written(KILN_GD_BALANCE);  // kiln.progression's and kiln.items' values read from the table
         gd_balance_items_written();
+    } else if (type->name == "keen::ecs::TemplateResource" && g_running && r.home) {
+        if (const uintptr_t w = active_world())
+            gd::template_flags::sync_resource_spans(r.key.guid, r.home, r.home_size, spans, w,
+                                                    active_kind() == KILN_WORLD_SERVER, &rd);
     }
 #else
     (void)r, (void)spans;

@@ -290,3 +290,12 @@ takes the status off when the holder attacks/casts/uses an item or special abili
 `ProjectileBlock.Count` (1..255) + `Spread` (degrees between extras, default 5) on a staff spell, a wand attack or an arrow:
 the game's own shot through `Combat.OnRelease`, extras free. Abilities and creature attacks: error (Kiln spawns those).
 Kiln's handler runs first (priority int.MaxValue): the block's count is the base, mods' handlers add to it.
+
+## Creature visibility range (since 1.0)
+
+`CreatureBlock.VisibilityRange` (JSON `"visibilityRange"`, metres, server-only, works with unmodified clients) sets how
+far horizontally the server replicates that creature (`0` or unset = the game's own rule; a `creatures.visibilityRange`
+registry edit wins over the block). No upper limit of Kiln's own: values above 400 m warn once and run as asked.
+`Tweak` edits to `farCulling` and `omitTransformReplication` also mirror into live `TemplateInfo` automatically. Read
+back via `World.GetTemplateVisibilityRange`, `CreatureRef.VisibilityRange` and `CreatureRef.VisibilityRangeInfo`.
+Pages: `docs/kiln/modding/npc-blocks.md`, `docs/kiln/services/world.md`, `docs/kiln/modding/limits.md`.
