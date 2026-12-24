@@ -88,6 +88,7 @@ export default function Mods() {
   const loaded = !!mods.profile && mods.paired;
   // the Kiln mods the launcher cooks for this game (made from the game: models, animations, sounds): Y cooks one again
   const cook = useQuery({ queryKey: ["cook_plan", game?.id ?? ""], queryFn: () => api.cookPlan(game!.id), enabled: !!game && installed });
+  const readPlan = () => void qc.invalidateQueries({ queryKey: ["cook_plan"] });
   const cookable = new Set((cook.data ?? []).map((j) => j.id));
   // the mod the background cook works on now (it is cooked when it is installed: shell/cookAhead.tsx)
   const cookingAhead = useCookingAhead(game?.id ?? "");
@@ -228,7 +229,7 @@ export default function Mods() {
     const r = focus;
     actions.push({ button: "y", label: cooking === r.key ? t("deck.mods.cooking") : t("deck.mods.cookAgain"), disabled: running || !!cooking, run: () => {
       setCooking(r.key);
-      void cookAgain(game.id, r.id, labelOf(r)).finally(() => {
+      void cookAgain(game.id, r.id, labelOf(r), readPlan).finally(() => {
         setCooking(null);
         void qc.invalidateQueries({ queryKey: ["cook_plan"] });
       });
@@ -420,7 +421,7 @@ export default function Mods() {
                   disabled={running || !!cooking} onClick={() => {
                     setCompanionMenuKey(null);
                     setCooking(cookTarget.key);
-                    void cookAgain(game!.id, cookTarget.id, cookTarget === comp ? fullLabelOf(comp) : labelOf(companionMenuRow)).finally(() => {
+                    void cookAgain(game!.id, cookTarget.id, cookTarget === comp ? fullLabelOf(comp) : labelOf(companionMenuRow), readPlan).finally(() => {
                       setCooking(null);
                       void qc.invalidateQueries({ queryKey: ["cook_plan"] });
                     });
@@ -545,7 +546,7 @@ export default function Mods() {
             if (!game) return;
             setDetailKey(null);
             setCooking(target.key);
-            void cookAgain(game.id, target.id, target === detailRow ? labelOf(detailRow) : fullLabelOf(target)).finally(() => {
+            void cookAgain(game.id, target.id, target === detailRow ? labelOf(detailRow) : fullLabelOf(target), readPlan).finally(() => {
               setCooking(null);
               void qc.invalidateQueries({ queryKey: ["cook_plan"] });
             });

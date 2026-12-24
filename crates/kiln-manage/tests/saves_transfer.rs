@@ -912,6 +912,7 @@ fn backup_failure_fails_closed_and_pending_profile_swap_settles_before_import() 
         backup_id: "20261209T000000Z".into(),
         phase: saves::profile_saves::SwapPhase::Swapping,
         started: "2026-12-09T00:00:00Z".into(),
+        played_backup_id: None,
     };
     std::fs::create_dir_all(fx2.dirs.installs()).unwrap();
     std::fs::write(

@@ -752,7 +752,7 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
       ...(comp.changed ? [{ label: changedFilesLabel(), disabled: running || !!busy, title: runningHint ?? busyHint, onSelect: () => void takeChanged(comp) }] : []),
       ...(withConfig.has(comp.id) && withConfig.has(r.id) ? [{ label: t("companions.menuConfigs"), onSelect: () => setConfigs(comp.id) }] : []),
       ...(comp.kind === "kiln" && comp.on && cookable.has(comp.id) ? [{ label: t("mods.list.cookAgain"), disabled: running, title: runningHint,
-        onSelect: () => void cookAgain(game.id, comp.id, fullLabelOf(comp)).then(() => qc.invalidateQueries({ queryKey: ["cook_plan"] })) }] : []),
+        onSelect: () => { const reread = () => void qc.invalidateQueries({ queryKey: ["cook_plan"] }); void cookAgain(game.id, comp.id, fullLabelOf(comp), reread).then(reread); } }] : []),
       ...otherVersions(comp.lib, compCur).map((v) => ({ label: t("companions.menuUseVersion", { version: v.version }), disabled: !loaded, title: notYet, onSelect: () => mods.setVersion(comp, v.version, v.hash) })),
       ...(comp.kind && comp.entry && pid ? rollbackTargets(comp.lib, comp.entry, pid).map((v) => ({
         label: t("companions.menuRollBack", { version: v.version }), disabled: !!busy, title: busyHint,
@@ -770,7 +770,7 @@ export function MainList({ game, mods, running }: { game: GameInstall; mods: Mod
       ...(withConfig.has(r.id) ? [{ label: t("mods.list.configs"), onSelect: () => setConfigs(r.id) }]
         : comp && withConfig.has(comp.id) ? [{ label: t("mods.list.configs"), onSelect: () => setConfigs(comp.id) }] : []),
       ...(r.kind === "kiln" && r.on && cookable.has(r.id) ? [{ label: t("mods.list.cookAgain"), disabled: running, title: runningHint,
-        onSelect: () => void cookAgain(game.id, r.id, labelOf(r)).then(() => qc.invalidateQueries({ queryKey: ["cook_plan"] })) }] : []),
+        onSelect: () => { const reread = () => void qc.invalidateQueries({ queryKey: ["cook_plan"] }); void cookAgain(game.id, r.id, labelOf(r), reread).then(reread); } }] : []),
       ...otherVersions(r.lib, cur).map((v) => ({ label: t("mods.list.useVersion", { version: v.version }), disabled: !loaded, title: notYet, onSelect: () => mods.setVersion(r, v.version, v.hash) })),
       // an earlier version an update kept, with its settings (shell/rollback.ts)
       ...(r.kind && r.entry && pid ? rollbackTargets(r.lib, r.entry, pid).map((v) => ({ label: v.version === r.entry!.version ? t("mods.list.rollBackEarlier", { version: v.version }) : t("mods.list.rollBack", { version: v.version }), disabled: !!busy, title: busyHint,

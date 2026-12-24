@@ -915,6 +915,11 @@ Two keys:
    reported disk or folder problem and restart. Check `kiln.log` and `kiln/backups/restore.result-<stamp>.json`
    for the outcome.
 
+A staged restore is not made while a restore by the launcher or `kilnctl` that was cut short waits to be put right
+(`<server folder>/.kiln-restore.json` is there, and the server was started without either). The result file says so, and
+the request is renamed to `restore.refused-<stamp>.json`, so that no later start makes it unasked (0.2.0-dev.33.32). Start
+the server once with the launcher or `kilnctl`, then ask for the restore again.
+
 `kilnctl backup <name>` archives the save folder and then `kiln/data` (sidecars of kiln.saves and kiln.spawn, mods'
 data folders) in that order, so the archive always holds the mod data of the world file in it. Restore with the server
 stopped: `tar -xzf <backup> -C <dir>`.

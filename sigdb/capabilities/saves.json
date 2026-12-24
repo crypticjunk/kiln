@@ -29,17 +29,17 @@
         {
           "symbol": "saves/RequestServerSave",
           "mode": "steer",
-          "at": "native/services/saves/saves.cpp:1155"
+          "at": "native/services/saves/saves.cpp:1163"
         },
         {
           "symbol": "saves/Save2WriteWorld",
           "mode": "steer",
-          "at": "native/services/saves/saves.cpp:1134"
+          "at": "native/services/saves/saves.cpp:1142"
         },
         {
           "symbol": "saves/LoadSavegameStep",
           "mode": "observe",
-          "at": "native/services/saves/saves.cpp:1147"
+          "at": "native/services/saves/saves.cpp:1155"
         }
       ],
       "writes": [
@@ -54,9 +54,9 @@
             "saves/ss.flags"
           ],
           "literals": [
-            "native/services/saves/saves.cpp:826 save system state 0 = idle, flags bit 4 = world running, bit 1 = save pending"
+            "native/services/saves/saves.cpp:834 save system state 0 = idle, flags bit 4 = world running, bit 1 = save pending"
           ],
-          "at": "native/services/saves/saves.cpp:834"
+          "at": "native/services/saves/saves.cpp:842"
         },
         {
           "what": "inside the game's own save request: runs WaitWorldJobs and the managed save handlers synchronously before the game takes its snapshot",
@@ -93,10 +93,10 @@
         "Saves.SnapshotStagingAvailable"
       ],
       "evidence": [
-        "native/services/saves/saves.cpp:1109-1185",
+        "native/services/saves/saves.cpp:1117-1193",
         "native/services/saves/saves.cpp:466-565",
         "native/services/saves/saves.cpp:567-585",
-        "native/services/saves/saves.cpp:821-841",
+        "native/services/saves/saves.cpp:829-849",
         "native/services/saves/saves.cpp:749-785"
       ],
       "confidence": "checked",
@@ -135,7 +135,7 @@
         {
           "symbol": "saves/LoadSavegameStep",
           "mode": "observe",
-          "at": "native/services/saves/saves.cpp:1147"
+          "at": "native/services/saves/saves.cpp:1155"
         }
       ],
       "api": [
@@ -143,7 +143,7 @@
         "Saves.WorldDataReady"
       ],
       "evidence": [
-        "native/services/saves/saves.cpp:1112-1113",
+        "native/services/saves/saves.cpp:1120-1121",
         "native/services/saves/saves.cpp:672-724"
       ],
       "confidence": "checked"
@@ -173,7 +173,7 @@
         "Saves.PlayerStoragePersistenceFailure"
       ],
       "evidence": [
-        "managed/services/Kiln.Saves/PlayerStorageStore.cs:64-75",
+        "managed/services/Kiln.Saves/PlayerStorageStore.cs:66-77",
         "managed/services/Kiln.Saves/PlayerStorageNative.cs:24-42",
         "managed/services/Kiln.Saves/PlayerStorageNative.cs:328"
       ],
@@ -198,7 +198,7 @@
         "Saves.Status"
       ],
       "evidence": [
-        "native/services/saves/saves.cpp:1118-1122",
+        "native/services/saves/saves.cpp:1126-1130",
         "native/services/saves/saves.cpp:456-464"
       ],
       "confidence": "checked",
@@ -216,7 +216,7 @@
         {
           "symbol": "saves/RequestServerSave",
           "mode": "steer",
-          "at": "native/services/saves/saves.cpp:1155"
+          "at": "native/services/saves/saves.cpp:1163"
         }
       ],
       "writes": [
@@ -231,9 +231,9 @@
             "saves/ss.flags"
           ],
           "literals": [
-            "native/services/saves/saves.cpp:826 save system state 0 = idle, flags bit 4 = world running, bit 1 = save pending"
+            "native/services/saves/saves.cpp:834 save system state 0 = idle, flags bit 4 = world running, bit 1 = save pending"
           ],
-          "at": "native/services/saves/saves.cpp:834"
+          "at": "native/services/saves/saves.cpp:842"
         }
       ],
       "api": [
@@ -241,9 +241,9 @@
         "Saves.Backup"
       ],
       "evidence": [
-        "native/services/saves/saves.cpp:1114-1117",
+        "native/services/saves/saves.cpp:1122-1125",
         "native/services/saves/saves.cpp:466-565",
-        "native/services/saves/saves.cpp:821-841"
+        "native/services/saves/saves.cpp:829-849"
       ],
       "confidence": "checked",
       "note": "saves/inst.save_block and saves/inst.last_request are required by the binder but never read."
@@ -260,7 +260,7 @@
         {
           "symbol": "saves/Save2WriteWorld",
           "mode": "steer",
-          "at": "native/services/saves/saves.cpp:1134"
+          "at": "native/services/saves/saves.cpp:1142"
         }
       ],
       "api": [
@@ -268,7 +268,7 @@
         "Saves.SnapshotStagingAvailable"
       ],
       "evidence": [
-        "native/services/saves/saves.cpp:1109-1111",
+        "native/services/saves/saves.cpp:1117-1119",
         "native/services/saves/saves.cpp:567-662"
       ],
       "confidence": "checked",

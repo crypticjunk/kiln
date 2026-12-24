@@ -2697,6 +2697,10 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_creature_control::KilnCreatureControlApi, check_landing) == 176);
     assert!(core::mem::offset_of!(crate::services::kiln_creature_control::KilnCreatureControlApi, land) == 184);
     assert!(core::mem::offset_of!(crate::services::kiln_creature_control::KilnCreatureControlApi, cancel_landing) == 192);
+    assert!(core::mem::size_of::<crate::services::kiln_creature_model::KilnCreatureModelApi>() == 16);
+    assert!(core::mem::align_of::<crate::services::kiln_creature_model::KilnCreatureModelApi>() == 8);
+    assert!(core::mem::offset_of!(crate::services::kiln_creature_model::KilnCreatureModelApi, header) == 0);
+    assert!(core::mem::offset_of!(crate::services::kiln_creature_model::KilnCreatureModelApi, why) == 8);
     assert!(core::mem::size_of::<crate::services::kiln_creatures::KilnCreatureTemplate>() == 304);
     assert!(core::mem::align_of::<crate::services::kiln_creatures::KilnCreatureTemplate>() == 4);
     assert!(core::mem::offset_of!(crate::services::kiln_creatures::KilnCreatureTemplate, size) == 0);
