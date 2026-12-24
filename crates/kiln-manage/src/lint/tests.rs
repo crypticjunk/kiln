@@ -778,6 +778,7 @@ fn blocks_recipe_station_allows_npc_block_with_own_workshop() {
     std::fs::write(
         dir.join("blocks/bakery.json"),
         r#"{
+            "format": 1,
             "npcs": {
                 "baker": {
                     "name": "Bram",
