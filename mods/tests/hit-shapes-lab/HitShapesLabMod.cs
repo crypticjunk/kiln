@@ -290,19 +290,29 @@ public sealed class HitShapesLabMod : Mod
             Check(MathF.Abs(childScaleX - 1.5f) < 0.05f,
                 $"initial scale 1.5 propagated to child CurrentTransform (scaleX={childScaleX:F2})");
 
-            // 2. Animation pose tracking: switch to Bend state and verify head child position moves!
+            // 2. Animation pose tracking: pause still AI (which otherwise overwrites DynamicNetworkLocomotion every step),
+            //    switch to Bend state, and verify head child position moves via anim/ExportJoints!
             var headIdlePos = World.Position(headPart.PartEntity);
+            var stateBefore = ActorAnimations.GraphStateOf(dummy);
+            Creatures.Of(dummy).AiEnabled = false;
+            await Steps(4);
             AnimationLease? bendLease = null;
+            string bendInfo = "no bend state";
             if (dummyHandle.States.TryGetValue("bend", out var bendId))
             {
                 var req = ActorAnimations.OverrideLocomotionStates(dummy, bendId, bendId, priority: 10);
                 bendLease = req.Lease;
+                bendInfo = $"ok={req.Ok} reason={req.Reason ?? "none"} bendId=0x{bendId:x8}";
             }
             await Steps(30);
+            var stateDuring = ActorAnimations.GraphStateOf(dummy);
             var headBendPos = World.Position(headPart.PartEntity);
             if (bendLease != null) ActorAnimations.Release(bendLease);
+            Creatures.Of(dummy).AiEnabled = true;
             await Steps(20);
             var movedDist = headIdlePos is { } a && headBendPos is { } b ? a.DistanceTo(b) : 0.0;
+            Log.Info($"[{Tag}] bend check: {bendInfo} stateBefore={stateBefore} stateDuring={stateDuring} " +
+                     $"idle={headIdlePos} bend={headBendPos} delta={movedDist:F3} m");
             Check(movedDist > 0.05, $"anim/ExportJoints moves child hit shape during Bend clip (delta={movedDist:F3} m)");
 
             // Helper: fire a REAL Jolt physics carrier explosion (ExactRadius = false, no crater) owned by player.
@@ -496,17 +506,38 @@ public sealed class HitShapesLabMod : Mod
 
             // 7c. Real melee attack (unarmed fist chain) hitting shell (0.25x):
             {
-                Creatures.Of(dummy).Scale = 1.5f;
+                // Ensure labbot reports fromClientIsReadyForGameplay = 1 so melee attack impacts activate cleanly.
+                try
+                {
+#pragma warning disable KILNX001
+                    var bot = LabBots.All().FirstOrDefault(b => b.Entity == player && b.Phase == LabBotPhase.InGame);
+                    if (bot != null) LabBots.SetReady(bot.Id, true);
+#pragma warning restore KILNX001
+                }
+                catch (Exception ex)
+                {
+                    Log.Info($"[{Tag}] LabBots.SetReady skipped: {ex.Message}");
+                }
+                for (var i = 0; i < 40 && !PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay); i++) await Steps(1);
+
+                // Scale dummy to 1.0 so its Solid capsule (r=0.45 m) does not push the player out of unarmed fist reach.
+                Creatures.Of(dummy).Scale = 1.0f;
                 CreatureHitShapes.SetEnabled(dummy, "head", false);
                 CreatureHitShapes.SetEnabled(dummy, "shell", true);
                 await Steps(12);
                 var savedPlayerPos = LivePos(player, pPos);
                 var dMelee = LivePos(dummy, dummyGround);
                 var (fx, fz) = ForwardXZ(player);
-                var standPos = new WorldPosition(dMelee.X - fx * 0.9, dMelee.Y, dMelee.Z - fz * 0.9);
+                var standPos = new WorldPosition(dMelee.X - fx * 0.95, dMelee.Y, dMelee.Z - fz * 0.95);
                 _ = await Teleport.To(player, standPos);
                 await Context.Scheduler.NextTick();
                 await Steps(8);
+                var pAfterTp = LivePos(player, standPos);
+                var dAfterTp = LivePos(dummy, dMelee);
+                var shellPosNow = LivePos(shellParts[0].PartEntity, dAfterTp);
+                Log.Info($"[{Tag}] melee setup: ready={PlayerStates.Is(player, PlayerStateId.IsReadyForGameplay)} " +
+                         $"player=({pAfterTp.X:F2},{pAfterTp.Y:F2},{pAfterTp.Z:F2}) dummy=({dAfterTp.X:F2},{dAfterTp.Y:F2},{dAfterTp.Z:F2}) " +
+                         $"shell=({shellPosNow.X:F2},{shellPosNow.Y:F2},{shellPosNow.Z:F2}) dist={pAfterTp.DistanceTo(dAfterTp):F2} fwd=({fx:F2},{fz:F2})");
                 _hurts.Clear();
                 _kbs.Clear();
                 _damaged.Clear();
@@ -522,6 +553,7 @@ public sealed class HitShapesLabMod : Mod
                     $"melee fist swing reports shell 0.25x (played={played}, hurts={meleeHurts.Count}, dmg={meleeDmg.FirstOrDefault()?.Amount}, part={meleeHurts.FirstOrDefault()?.Part.Value}, shape={meleeHurts.FirstOrDefault()?.HitShapeName ?? "<none>"})");
                 _ = await Teleport.To(player, savedPlayerPos);
                 await Context.Scheduler.NextTick();
+                Creatures.Of(dummy).Scale = 1.5f;
                 CreatureHitShapes.SetEnabled(dummy, "head", true);
                 await Steps(8);
             }

@@ -526,15 +526,20 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
                 if (part_id == 0) continue;
                 KilnHitShapeHitInfo hs{};
                 hs.size = sizeof hs;
-                if (hs_api->lookup_part(part_id, &hs) == 0 || !hs.found) continue;
+                const bool is_hs = hs_api->lookup_part(part_id, &hs) != 0 && hs.found != 0;
                 int32_t orig_hc = 0;
                 if (!read_i32(reinterpret_cast<const int32_t*>(rec + H.health_change), &orig_hc)) continue;
-                bool zh = false;
-                const int32_t scaled_hc = kc::hitshape::apply_factor(orig_hc, hs.damage_factor, &zh);
-                if (scaled_hc != orig_hc) copy_bytes(rec + H.health_change, &scaled_hc, sizeof scaled_hc);
-                if (zh) {
-                    if (zeroed_hurt.empty()) zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
-                    zeroed_hurt[static_cast<size_t>(i)] = true;
+                int32_t scaled_hc = orig_hc;
+                if (is_hs) {
+                    bool zh = false;
+                    scaled_hc = kc::hitshape::apply_factor(orig_hc, hs.damage_factor, &zh);
+                    if (scaled_hc != orig_hc) copy_bytes(rec + H.health_change, &scaled_hc, sizeof scaled_hc);
+                    if (zh) {
+                        if (zeroed_hurt.empty()) zeroed_hurt.assign(static_cast<size_t>(hs_count), false);
+                        zeroed_hurt[static_cast<size_t>(i)] = true;
+                    }
+                } else {
+                    hs = {};
                 }
                 uint32_t root_id = 0, imp_id = 0;
                 read_u32(rec + H.root_target, &root_id);
@@ -622,8 +627,8 @@ void before_conclusion(void* sys, const kc::damage::Landings& parts) {
                 const uint32_t part_id = hit_part_id(h.rec.b, H);
                 KilnHitShapeHitInfo hs{};
                 hs.size = sizeof hs;
-                if (part_id != 0 && hs_api->lookup_part(part_id, &hs) != 0 && hs.found)
-                    kc::hitshape::stage_active(g_active_hit_shapes, grp, get<int32_t>(h.rec.b, H.health_change), hs);
+                if (part_id == 0 || hs_api->lookup_part(part_id, &hs) == 0 || !hs.found) hs = {};
+                kc::hitshape::stage_active(g_active_hit_shapes, grp, get<int32_t>(h.rec.b, H.health_change), hs);
             }
         }
         if (h.request) {

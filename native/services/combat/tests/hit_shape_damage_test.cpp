@@ -133,6 +133,19 @@ void test_active_propagated_lookup() {
     check(tie_dev.hit_shape_present == 1 && tie_dev.hit_shape_damage_factor == 2.0f &&
               std::strcmp(tie_dev.hit_shape_name, "head") == 0,
           "equal-magnitude tie keeps first staged shape (head), matching game conclusion");
+
+    // Higher-damage non-hit-shape hit (e.g. parent root collider) beating a lower-damage hit shape clears attribution
+    // so EntityDamagedEvent is never mislabeled with the losing hit shape.
+    kc::hitshape::ActiveShapes non_hs_active;
+    const uint64_t non_hs_group = (uint64_t{402} << 32) | 101u;
+    KilnHitShapeHitInfo none{};
+    kc::hitshape::stage_active(non_hs_active, non_hs_group, -25, shell);
+    kc::hitshape::stage_active(non_hs_active, non_hs_group, -100, none);
+    KilnCombatEvent non_hs_dev{};
+    kc::hitshape::populate_event(non_hs_dev, nullptr);
+    kc::hitshape::attach_active(non_hs_active, non_hs_group, non_hs_dev);
+    check(non_hs_dev.hit_shape_present == 0 && non_hs_dev.hit_shape_damage_factor == 1.0f && non_hs_dev.hit_shape_name[0] == '\0',
+          "higher-damage non-hit-shape hit clears losing hit-shape attribution on EntityDamagedEvent");
 }
 
 void test_group_leader_zero_tie() {
