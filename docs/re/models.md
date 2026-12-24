@@ -382,6 +382,19 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        the poses are worked out on is another one: 131,072 bytes whatever the graph (`0x920670`), its end not checked, 26 poses
        for the player's 102 joints. The player graph itself takes about 13 at its deepest, and a nested machine one more, two when
        one of its changes takes no time.
+     - **A state that begins in the stride** **[dis] [rt]** (`StateMachineState.syncStartTime`, the byte at offset 33 of the
+       node; client build 27410447): read from the definition of the state that *begins* (`0x9350a1`), never of the one it
+       comes from. With it that state starts at the left state's share of its length (0 to 1), by its own length. A blend has
+       one share: with its number on a clip that clip's, between two that of the mixed length. Between machines the flag of
+       the outermost level that differs decides: a change between states of one machine goes by the target state's flag, a
+       change into a nested machine from outside by its wrapper state's. While a state with the flag fades in, **neither pose
+       moves on** for the whole fade (0.1 s: 6 steps of 1/60 s, 0.25 s: 15), whatever the transition's event mode, root motion
+       mode or curve; a state without the flag runs from its start at once. With a fade of 0 the picture of the change itself shows
+       the new clip at the left one's share, also through one or two wrappers whose way in takes 0, and for a state that is not
+       its machine's first: so the merge gives the way into a nested machine of such states the shortest fade of theirs. Local transitions are tried before global ones
+       (`0x945390`, `0x945100`, from `0x934710` and `0x937510`). No state of the game's graphs sets the flag. Measured by
+       running the game's animation code on graphs Kiln's merge makes from a small stand-in of the player's graph, and on a
+       creature's graph; not seen in the game.
      - **What an instance takes of the heap** **[dis]**, sizes worked out, not measured: every instance lives in one TLSF heap of
        a fixed size, `AnimationGraph_Client` 26,214,400 bytes (`0x84adb5`; `AnimationGraph_Prediction` 16,777,216 for 8 instances)
        and `AnimationGraph_Server` 46,137,344 (`0x4a21b0`). It doesn't grow and has no fallback (flags 6, `0x8c2f70`); the pose
@@ -595,3 +608,25 @@ Until 0.2.0-dev.33.31 a change to such a creature's model did nothing.
 - **What `static_render_model` sets once:** the flag byte, through `visuals/SetUnanimated` (rva `0x114490`), on a body
   whose entity has no `ClientAnimationGraphInput`. Kiln copies the byte and marks the new instance for upload (flag 2).
   The group and transparency values it passes are the create's defaults. `ArachnophobiaModelToggle` is on none of the 757.
+
+#### Kiln's other stages that stood on `dynamic_render_model` (33.31) **[data] [static]**
+
+- **Model colours** (`native/services/ui/model_colors.cpp`, `g_stages`) had their only stage there, so nothing showed on
+  the 757. Now also after `move_model` (priority 1) and before `pose_model_2` (priority -1): after the swap above in the
+  same step, whichever of the two registered first.
+  - Both programs have flags `0x601` (pinned to the world's thread) and interval 1, and their loops (rva `0x315500`,
+    `0x317a30`) have no change test: a body that stands still, or is never seen, is met in every step all the same.
+  - The upload pass (rva `0x1175c0`) goes over the marked instances and knows no camera: it packs a body out of view too.
+    It leaves one marked for a later frame while its model loads, while its cloth isn't made, and while a posed one has no
+    joints yet. The record is built anew from the instance each time, so a colour is multiplied in once per packing.
+  - By the templates: loot and storage chests, doors, Flame Altars and production machines are met; 4,991 of the 9,751
+    with a model (plain props, `Craftingstation_Workbench`) by none of the three.
+- **Outlines** (`outline.cpp`, `stage`) work on any body (the handle is read from `ModelComponent` through the ECS), but
+  took the `RenderScene` only from a `dynamic_render_model` slice: none in a client world where no body has one of the
+  five. The other two programs give it now, in a step the first didn't run in.
+- **Held-weapon mesh glow** (`mesh_glow.cpp`, `stage_dyn`) needs nothing: its targets are `VisualEquipment` bodies in a
+  hand, and of 651 such templates 650 have `Hide` (only `test_torch_toon_stack` has none of the five). No creature
+  template has a sub-entity with a model in a hand (the 13 hand sub-entities are effects): a creature's weapon is part of
+  its body, which weapon glow can't single out.
+- **Invisible players** (`self_invisible.cpp`) doesn't stand on `dynamic_render_model`: its stages are on
+  `render_equipment_models_ag2` and `local_visual_equipment_hide`, and what it hides gets `Hide`.

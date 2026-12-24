@@ -48,7 +48,7 @@ public sealed class BigSaveTestMod : Mod
 {
     private const string Altar = "Home_Base_FlameAltar", Chest = "Prop_Decoration_T1_Storage_24";
     private const string Logs = "Material_T1_Wood_Logs", Charcoal = "Material_T1_Charcoal";
-    private const float Side = 160;      // metres; the game's own for a level 1 altar is 80
+    private const float Side = 160, Height = 240;  // metres; the game's own for a level 1 altar is 40. High, for mountain ground
     private static readonly BuildOptions Edit = new() { Flags = BuildFlags.InBases, Journal = false };
 
     private Plan _plan = new();
@@ -60,7 +60,7 @@ public sealed class BigSaveTestMod : Mod
 
     public override void OnBoot(BootContext boot)
     {
-        var staged = BootDefinitions.For(boot).Define("large", new BaseRulesBlock { MinimumAltars = 16, Sizes = [new AltarSize(1, new Vector3(Side, Side, Side))] });
+        var staged = BootDefinitions.For(boot).Define("large", new BaseRulesBlock { MinimumAltars = 16, Sizes = [new AltarSize(1, new Vector3(Side, Height, Side))] });
         if (!staged.Ok) throw new InvalidOperationException($"bigsave-test: the enlarged zones were not staged: {staged.Reason}");
     }
 
@@ -143,7 +143,7 @@ public sealed class BigSaveTestMod : Mod
         foreach (var (dx, dz) in Edits.Select(e => (e.X, e.Z)).Concat(Untouched))
         {
             zoned.Ground.Add([x + dx, await Ground(x + dx, z + dz), z + dz]);
-            if (Math.Abs(zoned.Ground[^1][1] - y) > 60) throw new InvalidOperationException($"too steep: the ground is {F(zoned.Ground[^1][1] - y)} m off at {F(dx)}, {F(dz)}");
+            if (Math.Abs(zoned.Ground[^1][1] - y) > 100) throw new InvalidOperationException($"too steep: the ground is {F(zoned.Ground[^1][1] - y)} m off at {F(dx)}, {F(dz)}");
         }
         var placed = Build.PlaceProp(Altar, new WorldPosition(x, y + 0.05, z), null, 0, new BuildOptions { Flags = BuildFlags.AllowAltars | BuildFlags.InBases });
         PlayerBase? zone = null;
@@ -159,7 +159,7 @@ public sealed class BigSaveTestMod : Mod
         $"{Build.Bases.Count} [{string.Join(" ", Build.Bases.GroupBy(b => b.Half.X * 2).Select(g => $"{F(g.Key)} m x{g.Count()}"))}]";
 
     // From the altar, in metres: what is dug (a sphere, its middle this far above the ground) or, with a material, put there. The
-    // game's own zone ends at 40, this mod's at 80. Every edit lies inside: what a player builds outside is not saved, as ever.
+    // game's own zone ends at 20, this mod's at 80. Every edit lies inside: what a player builds outside is not saved, as ever.
     private static readonly (double X, double Up, double Z, double R, byte Material)[] Edits =
     [
         (12, 0, 12, 2, 0), (60, 0, 5, 2.5, 0), (-5, 0, 62, 2, 0), (-64, 0, -60, 3, 0), (74, 0, 73, 2, 0),
