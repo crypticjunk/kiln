@@ -27,14 +27,16 @@
     "native/services/creatures/anim_state.cpp:459-484": "void ask_for_stage()",
     "native/services/creatures/anim_state.cpp:522-543": "void settle_row() {",
     "native/services/creatures/arsenal.cpp:983-992": "void arsenal_init() {",
-    "native/services/creatures/creatures.cpp:77-137": {"text": "void resolve() {", "offset": 1},
-    "native/services/creatures/creatures.cpp:84-96": "if (feat(\"creatures.slots",
-    "native/services/creatures/creatures.cpp:94-109": "if (feat(\"creatures.ai",
-    "native/services/creatures/creatures.cpp:108-111": "if (feat(\"creatures.table",
-    "native/services/creatures/creatures.cpp:111-113": {"text": "F.ready = feat(\"creatures", "offset": 1},
-    "native/services/creatures/creatures.cpp:114-118": "if (feat(\"creatures.arsenals",
-    "native/services/creatures/creatures.cpp:117-127": {"text": "if (feat(\"creatures.reflection", "offset": 1},
-    "native/services/creatures/creatures.cpp:162": "F.slots ? \"on\" : \"off\", ai_hooks_on",
+    "native/services/creatures/creatures.cpp:80-140": {"text": "void resolve() {", "offset": 1},
+    "native/services/creatures/creatures.cpp:87-99": "if (feat(\"creatures.slots",
+    "native/services/creatures/creatures.cpp:97-112": "if (feat(\"creatures.ai",
+    "native/services/creatures/creatures.cpp:111-114": "if (feat(\"creatures.table",
+    "native/services/creatures/creatures.cpp:114-116": {"text": "F.ready = feat(\"creatures", "offset": 1},
+    "native/services/creatures/creatures.cpp:117-121": "if (feat(\"creatures.arsenals",
+    "native/services/creatures/creatures.cpp:120-130": {"text": "if (feat(\"creatures.reflection", "offset": 1},
+    "native/services/creatures/creatures.cpp:168": "F.slots ? \"on\" : \"off\", ai_hooks_on",
+    "native/services/creatures/hit_shapes.cpp:197": "auto sub = gf::creatures",
+    "native/services/creatures/hit_shapes.cpp:262-306": "if (auto* cur_dst = static_cast",
     "native/services/creatures/motion.cpp:147-195": "KilnResult KILN_CALL npc_go_to_api",
     "native/services/creatures/rules.cpp:925-936": {"text": "void rules_resolve()", "offset": 1},
     "native/services/creatures/rules.cpp:929-933": "if (g_api->constant(",
@@ -46,6 +48,7 @@
     "native/services/creatures/rules.cpp:1036": "s.start = gf::creatures",
     "native/services/creatures/stats.cpp:23-45": "void stats_init() {",
     "native/services/creatures/stats_values.h:20-53": "// sym(const char* name",
-    "sigdb/symbols/server.d/creature-stats.json:5-28": "\"symbols\": {"
+    "sigdb/symbols/server.d/creature-stats.json:5-28": "\"symbols\": {",
+    "sigdb/symbols/server.d/hit-shapes.json:67-76": "\"creatures.hit_shapes"
   }
 }

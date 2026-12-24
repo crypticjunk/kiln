@@ -404,6 +404,16 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_world_budget.h `KilnWorldBudgetApi.program_budget` @8 `0.2.4` — world_kind KILN_WORLD_SERVER or KILN_WORLD_CLIENT.
 - kiln_world_budget.h `KilnWorldBudgetApi.program_reservation` @16 `0.2.4` — Since dev.29: immutable boot declaration for (mod id, key), independent of any live world or binding.
 
+## services/kiln_world_relevance.h — service `kiln.world.relevance`
+### KilnWorldRelevanceApi — 64 bytes
+- kiln_world_relevance.h `KilnWorldRelevanceApi.available` @8 `1.0.0` — 1 when world.relevance_range resolved on this build and has not faulted.
+- kiln_world_relevance.h `KilnWorldRelevanceApi.set_template` @16 `1.0.0` — Sets or clears an owner's direct/block visibility range for a template GUID (game byte order)....
+- kiln_world_relevance.h `KilnWorldRelevanceApi.clear_owner` @24 `1.0.0` — Drops every direct/block template layer held by owner (safe on unload / hot reload).
+- kiln_world_relevance.h `KilnWorldRelevanceApi.set_registry` @32 `1.0.0` — Registry back-end setter for creatures.visibilityRange: range_meters \< 0 clears the registry layer...
+- kiln_world_relevance.h `KilnWorldRelevanceApi.get_template` @40 `1.0.0` — Reads the current custom visibilityRange configuration for a template GUID.
+- kiln_world_relevance.h `KilnWorldRelevanceApi.get_entity` @48 `1.0.0` — Reads the live effective visibility range of an entity in the active server world.
+- kiln_world_relevance.h `KilnWorldRelevanceApi.status` @56 `1.0.0` — Diagnostics snapshot.
+
 ## services/kiln_worldtables.h — service `kiln.worldtables`
 ### KilnWorldTablesApi — 184 bytes
 - kiln_worldtables.h `KilnWorldTablesApi.state` @8 — KILN_WT_*

@@ -1486,3 +1486,82 @@ alone: building fly (`player_control_building_fly_mode` writes the spark's posit
 `PlayerFocus`, so the write needs no change mark. The fields are read by name from the running build's reflection
 (`kiln.types`); `world/ObserverList` is the pattern `world.keep_area.relevance` uses. Host test
 `native/services/world/tests/rider_focus_test.cpp`; not yet run in a game.
+
+## Per-template visibility range (since 1.0)
+
+Two layers make creature replication range controllable without touching client code or wire format:
+
+### Layer 1: TemplateInfo replication-flag mirror (`gamedata.template_flags`)
+
+**[dis]** `RegisterTemplateInfo` copies `TemplateResource.farCulling` (`+0x0a`) into `TemplateInfo+0xa5` and
+`TemplateResource.omitTransformReplication` (`+0x0b`) into `TemplateInfo+0xa7` once when a template enters a world's
+`TemplateInfo` array (`alwaysRelevant` sits at `+0xa4`). Later writes to `TemplateResource` — Kiln template clone
+`fields`, `CreatureBlock.Tweak`, data-pack `templates` rules, or runtime `Content.Templates` edits — mutate the
+resource buffer in place without refreshing `TemplateInfo`. `native/services/content/template_flags.{h,cpp}` captures
+all offsets from `RegisterTemplateInfo` (`gamedata/tinfo.always_relevant`, `tinfo.far_culling`, `tinfo.omit_transform`,
+`tmplres.far_culling`, `tmplres.omit_transform`; verified across all 12 recorded server and client exes by
+`native/services/content/tests/template_flags_sigdb_test.py`) and cross-checks the `TemplateResource` offsets against
+`kiln.types`. Only templates whose flag bytes actually changed are mirrored into each live world's `TemplateInfo`
+(server immediately; hosted client world queued for its next Pre tick); untouched templates keep the game's exact bytes.
+
+### Layer 2: Per-template horizontal replication range (`world.relevance_range`, `kiln.world.relevance`)
+
+**[dis]** Each server replication step builds an `Observers` block via `world/ObserverList` (count at `+0x204`, entries
+at `+0x04` stride `0x20`: `posX +0x00`, `posY +0x04`, `posZ +0x08`, `hotX +0x0c`, `hotZ +0x10`, `playerSlot +0x14`,
+`sendStateIdx +0x15`, `normalRadius = 100 * factor` at `+0x18`, `farRadius = 200 * factor` at `+0x1c`), then evaluates
+each replicated entity via either `world/RelevanceScalar` or `world/RelevanceAvx2` (both share the Win64 ABI
+`void (EntityTrack* rcx, RelMasks* rdx, const int32_t pos[3] r8, const Thresholds* r9, const Observers* stack0)`).
+Both paths read `EntityTrack.flags` (`+0x0d`: bit 0 `alwaysRelevant`, bit 1 `predictEntity`, bit 2 `farCulling`),
+test horizontal distance against each observer's main and hot positions with ±2 m enter/leave hysteresis against the
+previous mask, and write `RelMasks.cur_main_inv` (`+0x00`, inverted per-slot mask: bit `slot == 0` means relevant,
+`1` means not relevant) while computing the 20 m client prediction mask in `RelMasks.pred_inv` (`+0x04`).
+
+| Build | `world/RelevanceScalar` | `world/RelevanceAvx2` |
+|---|---|---|
+| server `f0d824be` (26430253) | `0x6c07f0` | `0x6c0a20` |
+| server `d6037fd6` (27054986) | `0x6c4370` | `0x6c45a0` |
+| server `3eda8e4e` (27094742) | `0x6c4720` | `0x6c4950` |
+| server `41bef056` (27235125) | `0x6c45b0` | `0x6c47e0` |
+| server `8fbc801b` (27410843) | `0x6c4610` | `0x6c4840` |
+| client `ce6fdba6` (26404966) | `0xa23e60` | `0xa24090` |
+| client `5d9ef2f1` (26430625) | `0xa23f40` | `0xa24170` |
+| client `9dc2f50d` (27054636) | `0xa2a5f0` | `0xa2a820` |
+| client `20f1d447` (27063612) | `0xa2a560` | `0xa2a790` |
+| client `12360f80` (27093864) | `0xa2aab0` | `0xa2ace0` |
+| client `598f0973` (27234833) | `0xa2ad20` | `0xa2af50` |
+| client `189a2b13` (27410447) | `0xa2adf0` | `0xa2b020` |
+
+`native/services/world/relevance_range.{cpp,_core.h}` installs hooks lazily on the first non-zero `visibilityRange`
+(`ObserverList` After, `RelevanceScalar` Before/After, `RelevanceAvx2` Before/After; atomic rollback if any subscribe
+fails) and unsubscribes them again once the last custom range is removed. In `ObserverList` After (server storage only
+— a hosted client world is skipped), Kiln refreshes an 8-slot lock-free `(entityId -> custom_range_m)` snapshot
+(8,192-bit atomic Bloom filter + open-addressed table, per-slot seqlock, and idle-slot table reclamation) from the live
+entity map so entity id reuse is tracked automatically. In `RelevanceScalar` / `RelevanceAvx2`, Before checks the
+zero-RMW Bloom filter once per entity and saves the pre-call `RelMasks.cur_main_inv` and matched range in a thread-local
+slot only on hits (non-custom entities return from After in one TLS check); After — only for matched entities with
+`!(track_flags & 1)` —
+recomputes `RelMasks.cur_main_inv` using `r = floor(custom_range_m * (normalRadius / 100.0))`, `enter = max(0, r - 2)`,
+`leave = r + 2`, 128-bit squared distance against both `(posX, posZ)` and `(hotX, hotZ)`, preserving the prior bit in
+the hysteresis deadband and leaving `RelMasks.pred_inv` untouched. Every pattern and offset capture is verified across
+all 12 recorded exes by `native/services/world/tests/relevance_range_sigdb_test.py` and exercised under ASan/UBSan +
+TSan by `native/services/world/tests/relevance_range_test.sh`.
+
+### Flight past the server sleep distance (~242–258 m) [dis / source check]
+
+Checking whether `World.KeepAreaLoaded` allows an airborne-only creature driven by `kiln.creature_control` flight to
+keep flying past ~242–258 m: **no, not on its own**.
+- `actor_is_ready_for_gameplay` (`0x7e120` on server 27410843, evaluated every 16 ticks) sets `Actor` bit 50
+  (`IsReadyForGameplay`) only when **both** the 128 m level-6 `VoxelGridReady` check (`0xa56e00` → `0x84b590 == 2`) and
+  the 256 m `SceneChunkLive` check (`0x671480`) succeed.
+- `World.KeepAreaLoaded` without `playerSlot` (`KeepAreaParts.Cells` + `Creatures`) only refuses unload of already-loaded
+  256 m scene cells and prevents despawn; it never pins or loads 128 m voxel tiles. With `playerSlot`,
+  `KeepAreaParts.Relevance` moves that player's single hot point (one lease per player slot, conflicts with teleports,
+  skipped when `send_state.factor < 1`, covers one stationary point rather than a 300 m orbit).
+- In `native/services/creature_control/flight.cpp`, when bit 50 clears, `Body::NotReady` (`line 315–327`) triggers; the
+  engine holds the body in place while `NotReady`, and `goes_on` (`line 53, 1304–1324`) holds the flight waiting
+  (`f.waits = true`) for `kReadyPatience = 30 s` before terminating the lease with `LostAuthority`. Although velocity
+  orders with an infinite ceiling do not depend on ground rays (`line 1815, 1851`), keeping an open-air creature flying
+  beyond 258 m requires a separate future lane: verifying live whether `FlyingStep` (`0x1d48b0`) halts on bit 50 clear
+  (and if so adding a narrow airborne-only readiness override for Kiln-controlled flying bodies high above terrain) plus
+  an opt-in open-air cruise flag in `flight.cpp` that suspends the 30 s `kReadyPatience` drop when ceiling is infinite
+  and no landing is active.

@@ -55,7 +55,7 @@
         "CreatureControl"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:94-109",
+        "native/services/creatures/creatures.cpp:97-112",
         "native/services/creatures/ai.cpp:134-144"
       ],
       "confidence": "guess",
@@ -159,7 +159,7 @@
         "CreatureRules.Arsenal"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:114-118"
+        "native/services/creatures/creatures.cpp:117-121"
       ],
       "confidence": "checked",
       "note": "ArsenalFind called to look an arsenal up (a read)"
@@ -229,10 +229,68 @@
         "Creatures.IsReady"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:111-113"
+        "native/services/creatures/creatures.cpp:114-116"
       ],
       "confidence": "checked",
       "note": "the actor's ready bit read from its state word"
+    },
+    "creatures.hit_shapes": {
+      "kind": "sigdb-feature",
+      "sides": [
+        "server",
+        "client"
+      ],
+      "producer": "kiln.creatures",
+      "class": 4,
+      "inputs": {
+        "capabilities": [
+          "kiln.creatures",
+          "kiln.world"
+        ]
+      },
+      "hooks": [
+        {
+          "symbol": "anim/ExportJoints",
+          "mode": "observe",
+          "at": "native/services/creatures/hit_shapes.cpp:197"
+        }
+      ],
+      "writes": [
+        {
+          "what": "child hit-shape collider CurrentTransform, LastTransform, ServerToggleState and Faction in ECS program kiln_hit_shapes",
+          "via": [
+            "anim/ExportJoints"
+          ],
+          "constants": [
+            "anim/instance.slots",
+            "anim/instance.pose",
+            "anim/pose.joint_count",
+            "anim/sys.generations",
+            "anim/sys.instances",
+            "anim/instance.stride"
+          ],
+          "layouts": [
+            "keen::ecs::CurrentTransform@size",
+            "keen::ecs::LastTransform@size",
+            "keen::ecs::ServerToggleState@size",
+            "keen::ecs::Faction@size"
+          ],
+          "at": "native/services/creatures/hit_shapes.cpp:262-306"
+        }
+      ],
+      "api": [
+        "BodyBlock.HitShapes",
+        "CreatureHitShapes.SetEnabled",
+        "CreatureHitShapes.IsEnabled",
+        "CreatureHitShapes.Get"
+      ],
+      "evidence": [
+        "sigdb/symbols/server.d/hit-shapes.json:67-76",
+        "native/services/creatures/hit_shapes.cpp:197",
+        "native/services/creatures/hit_shapes.cpp:262-306"
+      ],
+      "confidence": "checked",
+      "note": "Reads arbitrary skeleton joint poses via anim/ExportJoints After hook and drives child hit-shape collider entities in kiln.world ECS program kiln_hit_shapes without consuming AttachmentSlots."
     },
     "creatures.reflection": {
       "kind": "sigdb-feature",
@@ -246,7 +304,7 @@
         "Creatures"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:117-127"
+        "native/services/creatures/creatures.cpp:120-130"
       ],
       "confidence": "checked",
       "note": "the game's type reflection read to name creature fields"
@@ -319,7 +377,7 @@
         "Creatures.Components"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:84-96"
+        "native/services/creatures/creatures.cpp:87-99"
       ],
       "confidence": "checked",
       "note": "component and template-component lookups through the entity map (reads)"
@@ -364,8 +422,8 @@
         "Creatures"
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:108-111",
-        "native/services/creatures/creatures.cpp:162"
+        "native/services/creatures/creatures.cpp:111-114",
+        "native/services/creatures/creatures.cpp:168"
       ],
       "confidence": "checked",
       "note": "the FSM transition table's address is kept in fn.transition_table and only logged (creatures.cpp:167); no code in native/services reads or writes through it"
@@ -403,7 +461,7 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_creatures.h:27",
-        "native/services/creatures/creatures.cpp:77-137"
+        "native/services/creatures/creatures.cpp:80-140"
       ],
       "confidence": "guess",
       "note": "highest class of its table (creatures.ai)"

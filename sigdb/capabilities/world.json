@@ -127,7 +127,7 @@
             "native/services/world/wraps.h:14 kEntryUpdateAt 0x28",
             "native/services/world/teleport.cpp:39 Teleport size 80"
           ],
-          "at": "native/services/world/world.cpp:549",
+          "at": "native/services/world/world.cpp:554",
           "layouts": [
             "keen::ecs::DynamicAggro@size",
             "keen::ecs::SelectedTargets@size"
@@ -139,7 +139,7 @@
       ],
       "evidence": [
         "native/core/abi/services/kiln_world.h:48",
-        "native/services/world/world.cpp:508-557"
+        "native/services/world/world.cpp:512-561"
       ],
       "confidence": "checked",
       "note": "The highest class of its table: an available table admits every member; the per-path detail is in the rows (world.programs, world.queue, world.teleport, systems.wraps, world.tracked_writes, world.ecs_write, world.named_write, kiln.internal.world.aitarget). It does not register at all when neither world.entities nor world.programs resolved."
@@ -207,7 +207,7 @@
       ],
       "evidence": [
         "native/services/world/wraps.cpp:941-949",
-        "native/services/world/world.cpp:517",
+        "native/services/world/world.cpp:522",
         "managed/services/Kiln.Systems/Define.cs:155-180"
       ],
       "confidence": "checked"
@@ -1431,7 +1431,7 @@
       "evidence": [
         "native/services/world/area.cpp:280-306",
         "managed/services/Kiln.World/KeepArea.cs:186-231",
-        "managed/services/Kiln.World/WorldRows.cs:36-39"
+        "managed/services/Kiln.World/WorldRows.cs:37-40"
       ],
       "confidence": "checked",
       "note": "Reported by kiln-world.dll at on_ready and whenever a part turns off: available while any of the three parts is (its text lists which); faulted when every part this build had turned off. Kiln.World reports it unavailable when kiln.world.area is not loaded. Town Portals 2.0.4 (GreeneyeDS / Greeneye0, MIT) showed each site; docs/re/world.md 'Keeping a far area'."
@@ -1892,6 +1892,161 @@
       ],
       "confidence": "checked",
       "note": "Server world only (a hosted server's too). Hooked the first time somebody boards. Without the feature a rider whose head is in rock is teleported to their respawn point by the game, on every seat. kiln.world lowers the row itself when the check cannot be hooked (rider_recovery.cpp rock_check_missing())."
+    },
+    "kiln.world.relevance": {
+      "kind": "service",
+      "sides": [
+        "client",
+        "server"
+      ],
+      "producer": "kiln.world",
+      "class": 4,
+      "inputs": {
+        "capabilities": [
+          "kiln.world"
+        ],
+        "features": [
+          "world.relevance_range"
+        ]
+      },
+      "writes": [
+        {
+          "what": "nothing of its own: set_template and set_registry record per-template horizontal visibility ranges in Kiln's table and install world.relevance_range's lazy hooks on the first non-zero range",
+          "via": [
+            "world/ObserverList",
+            "world/RelevanceScalar",
+            "world/RelevanceAvx2"
+          ],
+          "constants": [
+            "world/track.flags",
+            "world/relmasks.pred_inv",
+            "world/observers.count",
+            "world/observers.entries",
+            "world/observer.slot",
+            "world/observer.pos_z",
+            "world/observer.hot_x",
+            "world/observer.hot_z",
+            "world/observer.stride",
+            "world/observer.normal_radius",
+            "spawn/record.template",
+            "gamedata/tinfo.always_relevant",
+            "gamedata/tinfo.far_culling"
+          ],
+          "at": "native/services/world/relevance_range_core.h:223"
+        }
+      ],
+      "api": [
+        "KilnWorldRelevanceApi.available",
+        "KilnWorldRelevanceApi.set_template",
+        "KilnWorldRelevanceApi.clear_owner",
+        "KilnWorldRelevanceApi.set_registry",
+        "KilnWorldRelevanceApi.get_template",
+        "KilnWorldRelevanceApi.get_entity",
+        "KilnWorldRelevanceApi.status",
+        "World.GetTemplateVisibilityRange",
+        "World.GetEntityVisibilityRange"
+      ],
+      "evidence": [
+        "native/core/abi/services/kiln_world_relevance.h:1-30",
+        "native/services/world/relevance_range.cpp:555-564",
+        "native/services/world/relevance_range.cpp:659-662"
+      ],
+      "confidence": "checked",
+      "note": "Server-only per-template visibility range service table published by kiln-world.dll; nothing is hooked until a mod sets a non-zero range. See docs/re/world.md 'Per-template visibility range'."
+    },
+    "world.relevance_range": {
+      "kind": "sigdb-feature",
+      "sides": [
+        "client",
+        "server"
+      ],
+      "producer": "kiln.world",
+      "class": 4,
+      "inputs": {
+        "capabilities": [
+          "kiln.world"
+        ],
+        "constants": [
+          "world.storage",
+          "world/storage.entities",
+          "spawn/record.template",
+          "gamedata/tinfo.always_relevant",
+          "gamedata/tinfo.far_culling",
+          "world/track.flags",
+          "world/relmasks.pred_inv",
+          "world/observers.count",
+          "world/observers.entries",
+          "world/observer.slot",
+          "world/observer.pos_z",
+          "world/observer.hot_x",
+          "world/observer.hot_z",
+          "world/observer.stride",
+          "world/observer.normal_radius"
+        ]
+      },
+      "hooks": [
+        {
+          "symbol": "world/ObserverList",
+          "mode": "observe",
+          "at": "native/services/world/relevance_range.cpp:397"
+        },
+        {
+          "symbol": "world/RelevanceScalar",
+          "mode": "steer",
+          "at": "native/services/world/relevance_range.cpp:398-399"
+        },
+        {
+          "symbol": "world/RelevanceAvx2",
+          "mode": "steer",
+          "at": "native/services/world/relevance_range.cpp:400-401"
+        }
+      ],
+      "writes": [
+        {
+          "what": "after RelevanceScalar or RelevanceAvx2 evaluates an entity whose template has a custom visibilityRange (> 0 m) and is not alwaysRelevant, recomputes RelMasks.cur_main_inv (+0) per active observer using range * (normalRadius / 100), both player main and hot positions, and +-2 m hysteresis against the pre-call mask; leaves RelMasks.pred_inv untouched",
+          "via": [
+            "world/RelevanceScalar",
+            "world/RelevanceAvx2"
+          ],
+          "constants": [
+            "world/track.flags",
+            "world/relmasks.pred_inv",
+            "world/observers.count",
+            "world/observers.entries",
+            "world/observer.slot",
+            "world/observer.pos_z",
+            "world/observer.hot_x",
+            "world/observer.hot_z",
+            "world/observer.stride",
+            "world/observer.normal_radius"
+          ],
+          "literals": [
+            "native/services/world/relevance_range_core.h:169 EntityTrack.flags bit 0 = alwaysRelevant",
+            "native/services/world/relevance_range_core.h:197-198 +-2 m enter/leave hysteresis deadband",
+            "native/services/world/relevance_range_core.h:223 RelMasks.cur_main_inv at +0"
+          ],
+          "at": "native/services/world/relevance_range_core.h:223"
+        }
+      ],
+      "api": [
+        "World.RelevanceRangeAvailable",
+        "World.RelevanceRangeStatus",
+        "World.GetTemplateVisibilityRange",
+        "World.GetEntityVisibilityRange",
+        "CreatureRef.VisibilityRange",
+        "CreatureRef.VisibilityRangeInfo",
+        "CreatureBlock.VisibilityRange"
+      ],
+      "evidence": [
+        "sigdb/symbols/server.d/world-relevance.json:1-76",
+        "native/services/world/relevance_range.cpp:397-401",
+        "native/services/world/relevance_range.cpp:568-616",
+        "native/services/world/relevance_range_core.h:166-225",
+        "managed/services/Kiln.World/RelevanceRange.cs:66-140",
+        "managed/services/Kiln.World/WorldRows.cs:40-44"
+      ],
+      "confidence": "checked",
+      "note": "Server world only (dedicated server and hosted client server world); hooks install lazily on the first non-zero visibilityRange and fail closed on install failure or SEH fault without affecting other kiln.world features. Docs: docs/re/world.md 'Per-template visibility range'."
     }
   }
 }

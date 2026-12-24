@@ -100,7 +100,7 @@ Since 0.2.0-dev.32.16, `Faction` keeps its public Kiln numbers, but reads and wr
 | `Level` | `Level.dataStorage[0]` (clamped 1..`Level_Max`) + `DynamicEnemyScaling.nextUpdateTime = 0` | the game's `enemy_scaling` re-scales health (and damage) within a step: 119 → 417 at 10 (`NetworkLevel` follows), 1031 at 20, back to 119 on revert; values above `Level_Max` keep the game's clamp and warn once (raise `creatures.levelMax` in the registry to go higher) |
 | `Faction` | `Faction.faction` (keen::FactionType) | PlayerAlly (11) = fights on the players' side |
 | `Scale` | `ScaleComponent.uniformScale` + `CurrentTransform.scale` | both read back; how a client draws it: client checklist |
-| `XpFactor` | `ExperienceSource.xpMod` | |
+| `XpFactor` | `ExperienceSource.xpMod` | since 0.2.0-dev.33.31 held between 0 and 10,000,000 (past it the experience of a kill does not fit the game's number), with one warning per mod |
 | `SpeedFactor` | `Movement` speed slots (sneak, walk, run, sprint, combat, custom, patrol, flee, swim/dive) × factor of the values before the first change | walk 2.4 → 1.2 at 0.5 |
 | `DamageFactor` | `DamageMod_Multiplier`, `DamageMod` recomputed (base × multiplier + adder) | holds across `enemy_scaling` updates |
 | `Resistance[kind]` | `DamageSusceptibility` slot (19: Physical, Cut, Pierce, Blunt, …, Fire 15, Fog, Ice, Lightning) | Physical/Cut/Pierce/Blunt are clamped 0..100 by the attribute; Magical is computed from its base/multiplier/adder |
@@ -108,6 +108,7 @@ Since 0.2.0-dev.32.16, `Faction` keeps its public Kiln numbers, but reads and wr
 | `Loot.Level` / `.Node` / `.Tier` (dev.32.37+, nullable) | not on the creature: put on each container it drops (`Level`, `SceneLootNodeId` or `RandomLootContainer.parentNodeId`; a tier picks a node) through `EntityDropsEvent`, at the latest as a player first opens it | the death container takes the creature's level and the area's tier group unless set; see combat.md "What a container fills with". Managed layers (newest mod wins; a node and a tier: the newer; `Reset` and unloading drop them); settable until the loot appears (an `EntityDeathEvent` handler too); the container must not have filled yet |
 | `Features.Enable/Disable` | `DynamicEnemy01BehaviorState.enabledFeatures` / `disabledFeatures` (EnemyFeature bits) | the template mask stays shared |
 | `Home` / `Command.MoveTo` | `DynamicEnemy01BehaviorState.homeZonePosition` | roaming and return-home use it |
+| `VisibilityRange`, `VisibilityRangeInfo` (since 1.0, read-only) | `kiln.world.relevance` (`world.relevance_range`) | effective horizontal replication range in metres (`100`, `200`, custom metres, or `+∞` for `alwaysRelevant`), plus `CreatureVisibilityRange` source and hook state; set per template via `creatures.visibilityRange` or `CreatureBlock.VisibilityRange` ([world.md](world.md#per-template-visibility-range-since-10)) |
 
 The C table has the same as `set(owner, entity, KILN_CF_*, index, value)` / `get` / `reset`; owner 0 writes without a
 layer (nobody reverts it). Values outside the tested ranges for scale, speed, damage and resistance warn once and
@@ -901,6 +902,8 @@ What a mod sets here, it can read back by the same key (API contract, section 5;
 - `CreatureRef.Command.Heal(seconds)` → `Combat.GetHealth(entity)`.
 - `CreatureRef.Command.ControlTarget(target)` → `CreatureRef.ControlledTarget` (since 1.0; host only: a joined client
   reads null).
+- `creatures.visibilityRange` / `CreatureBlock.VisibilityRange` → `CreatureRef.VisibilityRange`,
+  `CreatureRef.VisibilityRangeInfo` and `World.GetTemplateVisibilityRange` (since 1.0; server only).
 - `Gameplay.ReplaceNaturalSpawns(from, to)` → `NaturalSpawnEvent.Replaced` on each spawn it replaced.
 - `Arsenals.Timing` can be read as well as set (new).
 - `Arsenals.Condition(name, check)` → `Arsenals.FindCondition(name)` and `Arsenals.Conditions` (since 1.0), and

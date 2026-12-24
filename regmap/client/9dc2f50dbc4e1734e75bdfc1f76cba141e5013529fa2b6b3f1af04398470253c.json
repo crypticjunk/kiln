@@ -112,6 +112,7 @@
     "abilities.releases[].count.min": "no lab round trip of it on this build yet",
     "abilities.releases[].forbiddenSkill": "no lab round trip of it on this build yet",
     "abilities.releases[].skill": "no lab round trip of it on this build yet",
+    "creatures.visibilityRange": "no lab round trip of it on this build yet",
     "difficultyPresets.fishingDifficulty": "fishing difficulty is no world setting on this build: each player has their own, so a difficulty preset has no place for it",
     "difficultyUi.durability": "no game code is known to read this list on this build, so an edit of it would change nothing",
     "difficultyUi.worldRefreshTime": "no game code is known to read this list on this build, so an edit of it would change nothing",
@@ -145,7 +146,7 @@
     "perks.damage.wood": "the game adds only eight kinds of a perk's damage to a hit and never reads this one from a perk, so an edit of it would change nothing"
   },
   "regmap": 1,
-  "regmapDigest": "68e67f493a485e3f6c43dd269a8e530fdb9593cb8e4da65198e7e2980d5d9905",
+  "regmapDigest": "6de91e8a337624e20f8702d2682b2b476991a53bbfd2373e019d3f6bbef88941",
   "rows": {
     "abilities.buffs": "ok",
     "abilities.buffs[].duration": "ok",
@@ -324,6 +325,7 @@
     "creatures.speed.walk": "ok",
     "creatures.tameable": "ok",
     "creatures.tamingSteps": "ok",
+    "creatures.visibilityRange": "unproven",
     "creatures.xp": "ok",
     "difficulty.bossDamageFactor.max": "ok",
     "difficulty.bossDamageFactor.min": "ok",

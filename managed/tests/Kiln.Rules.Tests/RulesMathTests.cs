@@ -112,6 +112,29 @@ public class RulesMathTests
         Assert.Equal(6, Combine(new PlayerRules { DigDamage = 2 }, new PlayerRules { DigDamage = 3 }).DigDamage);
     }
 
+    // Mods may set any number (Problems() takes it). Past the float range kiln.rules gets the largest float, not Infinity,
+    // which it would read as no value (a factor of 1, a boost of 0).
+    [Fact]
+    public void FactorsPastTheFloatRangeReachKilnRulesAsTheLargestFloat()
+    {
+        var huge = new PlayerRules { BuildCost = 1e200, BuildRefund = 1e200, DigDamage = 1e200, GlideSink = 1e200 };
+        Assert.Empty(huge.Problems());
+        var limits = RulesLimits.Default with { MaxDigDamage = 1e300 };
+        // one factor past the range, and two whose product is past the range of a double
+        foreach (var e in new[] { RulesMath.Combine(P, [(null, huge)], limits), RulesMath.Combine(P, [(null, huge), (null, huge)], limits) })
+        {
+            Assert.Equal(float.MaxValue, e.Native.BuildCost);
+            Assert.Equal(float.MaxValue, e.Native.BuildRefund);
+            Assert.Equal(float.MaxValue, e.Native.DigDamage);
+            Assert.Equal(float.MaxValue, e.Native.GlideSink);
+        }
+        var boost = Combine(new PlayerRules { GlideBoost = new GlideBoostRule { Thrust = 1e300, Lift = 1e39, Coast = 1e300 } });
+        Assert.Equal(float.MaxValue, boost.Native.GlideThrust);
+        Assert.Equal(float.MaxValue, boost.Native.GlideLift);
+        Assert.Equal(float.MaxValue, boost.Native.GlideCoast);
+        Assert.Equal(0.25f, Combine(new PlayerRules { BuildCost = 0.25 }).Native.BuildCost);
+    }
+
     [Fact]
     public void FloorsTakeTheHighest()
     {

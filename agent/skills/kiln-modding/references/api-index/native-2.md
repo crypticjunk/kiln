@@ -30,7 +30,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_creature_control.h `KilnCreatureControlApi.cancel_landing` @192 `0.2.74` — Breaks a landing off; the body flies on.
 
 ## services/kiln_creatures.h — service `kiln.creatures`
-### KilnCreaturesApi — 536 bytes
+### KilnCreaturesApi — 576 bytes
 - kiln_creatures.h `KilnCreaturesApi.status` @8 — any thread
 - kiln_creatures.h `KilnCreaturesApi.template_count` @16 — catalog (thread-safe) ----
 - kiln_creatures.h `KilnCreaturesApi.template_at` @24 — sorted by name
@@ -97,6 +97,11 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_creatures.h `KilnCreaturesApi.graph_input_show` @512 `0.2.74` — since 0.2.0-dev.33.28: this screen's own creature graphs (appended; a reader checks header.size >= 536)...
 - kiln_creatures.h `KilnCreaturesApi.graph_input_hide` @520 `0.2.74`
 - kiln_creatures.h `KilnCreaturesApi.graph_screen_get` @528 `0.2.74`
+- kiln_creatures.h `KilnCreaturesApi.hit_shapes_bind` @536 `1.0.0` — since 1.0: joint-attached creature hit shapes (appended; check header.size >= 576) ---- Drives child...
+- kiln_creatures.h `KilnCreaturesApi.hit_shapes_unbind` @544 `1.0.0`
+- kiln_creatures.h `KilnCreaturesApi.hit_shapes_set_enabled` @552 `1.0.0`
+- kiln_creatures.h `KilnCreaturesApi.hit_shapes_get` @560 `1.0.0`
+- kiln_creatures.h `KilnCreaturesApi.hit_shapes_status` @568 `1.0.0`
 
 ## services/kiln_decisions.h — service `kiln.decisions`
 ### KilnDecisionsApiV1 — 192 bytes
@@ -343,6 +348,11 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_grapple.h `KilnGameplayGrappleApi.set_decider` @8 `0.2.61` — Adds 'fn' (owner-scoped; asked after every decider set before it).
 - kiln_grapple.h `KilnGameplayGrappleApi.clear` @16 `0.2.61` — Removes a decider.
 - kiln_grapple.h `KilnGameplayGrappleApi.status` @24 `0.2.61` — A copy of the state and counters.
+
+## services/kiln_hit_shapes_internal.h — service `kiln.internal.hit_shapes`
+### KilnHitShapesInternalApi — 24 bytes
+- kiln_hit_shapes_internal.h `KilnHitShapesInternalApi.lookup_part` @8 `1.0.0` — Any thread.
+- kiln_hit_shapes_internal.h `KilnHitShapesInternalApi.any_active` @16 `1.0.0` — Any thread.
 
 ## services/kiln_hooks.h — service `kiln.hooks`
 ### KilnHooksApi — 352 bytes

@@ -24,6 +24,14 @@ public enum FlightPhase
     /// <see cref="LostAuthority"/> here. Since 0.2.0-dev.33.28.</summary>
     [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
     Falling = 6,
+    /// <summary>The server is not moving this body now, for example because no player is near enough for its world area to
+    /// be active. The flight stays in force within Kiln's readiness wait (30 s before ending with
+    /// <see cref="LostAuthority"/>) and resumes automatically when the server moves the body again, while
+    /// <see cref="FlightReading.Velocity"/> reads zero. Only <see cref="CreatureControl.ReadFlight"/>, a ride and
+    /// <see cref="FlightPhaseChangedEvent"/> report it; <see cref="CreatureControl.InspectFlight"/> keeps reporting the
+    /// underlying phase. Since 1.0.</summary>
+    [System.Diagnostics.CodeAnalysis.Experimental("KILNX038")]
+    Suspended = 7,
 }
 
 /// <summary>The outcome of a server flight operation.</summary>
@@ -280,7 +288,13 @@ public static unsafe partial class CreatureControl
     /// <summary>Flies at a velocity for one server step. Works in every flight mode. The last order of a step wins, whichever
     /// <c>DriveFlight</c> it came through. Since 0.2.0-dev.33.28.</summary>
     /// <remarks>Kiln passes the velocity on as it is: no smoothing, no gravity and no limit of speed, sink or height. The
-    /// creature has all of it at once, in the step after the order. Only at the side of the world Kiln stops a flying body in
+    /// creature has all of it at once, in the step after the order. When the server is not moving this body now (for example,
+    /// no player is near enough for its world area to be active), this call still accepts each step's order and returns
+    /// <see cref="FlightResult.Accepted"/> so existing callers keep driving without dropping their flight and resume at their
+    /// commanded velocity on the first ready step; inspect
+    /// <see cref="CreatureControl.ReadFlight"/> (which reports <see cref="FlightPhase.Suspended"/>,
+    /// <see cref="FlightResult.NotReady"/> and zero velocity) or <see cref="FlightPhaseChangedEvent"/> to detect suspension.
+    /// Only at the side of the world Kiln stops a flying body in
     /// every mode, 1 m before the edge, because the game deletes a creature that leaves it: the body slides along there as along a wall. The game's own
     /// countdown for a player outside the world starts only past the edge itself, so a rider never sees it there. A late call (code of the mod after it unloaded: from a thread, a timer or an await) asks nothing and answers
     /// <see cref="FlightResult.NoAuthority"/>.</remarks>
@@ -364,7 +378,7 @@ public static unsafe partial class CreatureControl
     // none: the reading says NotStarted there.
     internal static bool InFlight(in FlightReading reading) =>
         reading.Step != 0 && reading.Result != FlightResult.NotStarted &&
-        reading.Phase is FlightPhase.TakingOff or FlightPhase.Airborne or FlightPhase.Landing or FlightPhase.Falling;
+        reading.Phase is FlightPhase.TakingOff or FlightPhase.Airborne or FlightPhase.Landing or FlightPhase.Falling or FlightPhase.Suspended;
 
     /// <summary>Whether a landing right below would be accepted, and why not. Since 0.2.0-dev.33.28.</summary>
     /// <remarks>For a flight started with <c>StartFlight</c> the first answer is <see cref="LandingRefusal.Pending"/>: Kiln
@@ -458,6 +472,7 @@ public static unsafe partial class CreatureControl
         if (!Events.HasSubscribers<FlightPhaseChangedEvent>())
         {
             lease.Flight = null;
+            lease.FlightWasLanding = false;
             return;
         }
         var table = PlayerFlight(Entry.ReadFlight);
@@ -480,7 +495,9 @@ public static unsafe partial class CreatureControl
         var before = lease.Flight ?? (phase == FlightPhase.TakingOff ? FlightPhase.Grounded : phase);
         lease.Flight = phase;
         if (phase == before) return;
-        var refusal = before == FlightPhase.Landing && phase == FlightPhase.Airborne ? broken : LandingRefusal.None;
+        var wasLanding = before == FlightPhase.Landing || (before == FlightPhase.Suspended && lease.FlightWasLanding);
+        lease.FlightWasLanding = phase == FlightPhase.Suspended && (before == FlightPhase.Landing || lease.FlightWasLanding);
+        var refusal = wasLanding && phase == FlightPhase.Airborne ? broken : LandingRefusal.None;
         Events.Post(new FlightPhaseChangedEvent(new ControlLeaseId(lease.Handle), now.Body.Entity, before, phase, refusal, step));
     }
 

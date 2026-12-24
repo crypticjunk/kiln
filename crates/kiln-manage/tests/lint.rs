@@ -2039,3 +2039,22 @@ fn routine_travel_tasks_match_the_authoring_contract() {
         assert_eq!(errors.is_empty(), expected, "{task} {errors:?}");
     }
 }
+
+#[test]
+fn body_hit_shapes_match_the_authoring_contract() {
+    let dir = tmp("body-hit-shapes");
+    for (body, expected) in [
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"box","center":[0,0.1,0],"halfSize":[0.3,0.2,0.4],"name":"head","damageFactor":2.0},{"joint":"neck","shape":"capsule","radius":0.25,"halfLength":0.4,"orientation":[0,0,0,1]},{"joint":"claw_L","shape":"sphere","radius":0.2,"damageFactor":0,"enabled":false}]}"#, true),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","halfSize":[0.2,0.2,0.2]}]}"#, true),
+        (r#"{"like":"vukah","hitShapes":[{"joint":"head","halfSize":[0.2,0.2,0.2]}]}"#, false),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"box","radius":0.2}]}"#, false),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"capsule","radius":0.2,"halfLength":-0.1}]}"#, false),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"sphere","radius":0.2,"halfLength":0.1}]}"#, false),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"box","halfSize":[0.2,0.2,0.2],"orientation":[0,0,0,0]}]}"#, false),
+        (r#"{"model":"m.glb","hitShapes":[{"joint":"head","shape":"box","halfSize":[0.2,0.2,0.2],"damageFactor":-0.5}]}"#, false),
+    ] {
+        let text = r#"{"format":1,"bodies":{"b":BODY}}"#.replace("BODY", body);
+        let errors = refuses(&lint_as(&dir, "blocks/body.json", &text), &[]);
+        assert_eq!(errors.is_empty(), expected, "{body} {errors:?}");
+    }
+}

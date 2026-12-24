@@ -37,11 +37,11 @@
       "writes": [
         {
           "what": "an NPC commanded (go home, reset, follow)",
-          "at": "native/services/creatures/creatures.cpp:127-133"
+          "at": "native/services/creatures/creatures.cpp:130-136"
         }
       ],
       "evidence": [
-        "native/services/creatures/creatures.cpp:127-133"
+        "native/services/creatures/creatures.cpp:130-136"
       ],
       "confidence": "guess",
       "note": "NPC commands issued through the game's command functions"
@@ -303,7 +303,7 @@
         "native/core/src/tick.cpp:839-856",
         "native/core/src/tick.cpp:1079-1094",
         "sigdb/symbols/server.json:38-47",
-        "native/services/saves/saves.cpp:1251",
+        "native/services/saves/saves.cpp:1259",
         "native/services/decisions/decisions.cpp:614"
       ],
       "confidence": "checked",

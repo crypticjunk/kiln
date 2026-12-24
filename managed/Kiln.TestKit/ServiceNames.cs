@@ -162,6 +162,7 @@ internal static class ServiceNames
         "kiln.world",
         "kiln.world.area",
         "kiln.world.budget",
+        "kiln.world.relevance",
         "kiln.worldtables",
     ];
 

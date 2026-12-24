@@ -38,6 +38,7 @@ std::atomic<uint64_t> g_value_revision{0};
 std::atomic<uint64_t> g_failed_flush_revision{0};  // invalidates definition-field memoization after a write did not land
 std::atomic<bool> g_packs_stale{false};            // a data pack's value was counted on an edit that is not there any more (store_packs_stale)
 std::atomic<StoreFlushFollower> g_follower{nullptr};  // resource_rules.cpp while an edited resource follows the rules (store_follow_flushes)
+std::atomic<StoreTemplateFlagHook> g_template_flag_hook{nullptr};  // template_flags: mirrors changed TemplateResource flags into TemplateInfo
 std::atomic<uint64_t> g_fold_scope_seq{0};  // monotonic StoreFoldCacheScope id so cached folds never leak across scopes
 thread_local int t_fold_cache = 0;          // StoreFoldCacheScope nesting depth
 thread_local uint64_t t_fold_scope = 0;     // active StoreFoldCacheScope id on this thread (0: none)
@@ -1030,6 +1031,7 @@ void store_layered(uintptr_t addr, size_t size, const std::function<void(uintptr
 }
 
 void store_follow_flushes(StoreFlushFollower follower) { g_follower.store(follower, std::memory_order_relaxed); }
+void store_set_template_flag_hook(StoreTemplateFlagHook hook) { g_template_flag_hook.store(hook, std::memory_order_release); }
 
 bool store_original(uintptr_t addr, uint8_t n, uint8_t* out) {
     std::lock_guard lock(g_mu);
@@ -1212,6 +1214,10 @@ size_t store_flush_checked(std::string* error, std::vector<uintptr_t>* unwritten
     // resource_rules.cpp: the slots whose bytes changed, while an edited resource follows the rules (else no list is made)
     const StoreFlushFollower follower = g_follower.load(std::memory_order_relaxed);
     std::vector<uintptr_t> moved;
+#if KC_GAMEDATA
+    const StoreTemplateFlagHook tmpl_flag_hook = g_template_flag_hook.load(std::memory_order_relaxed);
+    std::vector<StoreTemplateFlagWrite> tmpl_flag_writes;
+#endif
     for (auto& d : dirty) {
         Slot& s = d.it->second;
         uint8_t now[kSlotBytes] = {};
@@ -1230,6 +1236,9 @@ size_t store_flush_checked(std::string* error, std::vector<uintptr_t>* unwritten
                 balance_moved = true;
                 if (gd_balance_progression_field(s.field)) balance_changed = true;
                 if (gd_balance_items_field(s.field)) durability_changed = true;
+            }
+            if (tmpl_flag_hook && s.kind == GD_KIND_BASE + KILN_GD_TEMPLATES && s.n == 1 && std::memcmp(s.current, now, 1) != 0) {
+                tmpl_flag_writes.push_back(StoreTemplateFlagWrite{s.id, s.field, now[0]});
             }
 #endif
             if (std::memcmp(s.current, now, s.n) != 0) values_moved = true;
@@ -1251,6 +1260,7 @@ size_t store_flush_checked(std::string* error, std::vector<uintptr_t>* unwritten
     if (balance_moved) g_balance_revision.fetch_add(1, std::memory_order_acq_rel);  // once per batch, every leaf landed
     if (balance_changed) gd_section_written(KILN_GD_BALANCE);
     if (durability_changed) gd_balance_items_written();  // once per batch, after all of it, as above
+    if (!tmpl_flag_writes.empty()) tmpl_flag_hook(tmpl_flag_writes.data(), tmpl_flag_writes.size());
 #endif
     return done;
 }
@@ -1360,6 +1370,8 @@ bool store_edit(const std::vector<EditRange>& ranges, uintptr_t* failed, bool* d
     }
 #if KC_GAMEDATA
     bool balance_moved = false;
+    const StoreTemplateFlagHook tmpl_flag_hook = g_template_flag_hook.load(std::memory_order_relaxed);
+    std::vector<StoreTemplateFlagWrite> tmpl_flag_writes;
 #endif
     for (const Write& w : whole) {
         const uintptr_t addr = w.addr;
@@ -1375,6 +1387,8 @@ bool store_edit(const std::vector<EditRange>& ranges, uintptr_t* failed, bool* d
             moved = true;
 #if KC_GAMEDATA
             if (s.kind == GD_KIND_BASE + KILN_GD_BALANCE) balance_moved = true;
+            if (tmpl_flag_hook && s.kind == GD_KIND_BASE + KILN_GD_TEMPLATES && s.n == 1)
+                tmpl_flag_writes.push_back(StoreTemplateFlagWrite{s.id, s.field, now[0]});
 #endif
         }
         set_slot_current(s, now);
@@ -1386,6 +1400,7 @@ bool store_edit(const std::vector<EditRange>& ranges, uintptr_t* failed, bool* d
     }
 #if KC_GAMEDATA
     if (balance_moved) g_balance_revision.fetch_add(1, std::memory_order_acq_rel);
+    if (!tmpl_flag_writes.empty()) tmpl_flag_hook(tmpl_flag_writes.data(), tmpl_flag_writes.size());
 #endif
     if (missed) {
         g_failed_flush_revision.fetch_add(1, std::memory_order_acq_rel);

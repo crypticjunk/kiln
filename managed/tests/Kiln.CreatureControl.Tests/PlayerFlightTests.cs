@@ -561,6 +561,8 @@ public sealed unsafe class PlayerFlightTests
     [InlineData(FlightPhase.Airborne, FlightResult.LandingAborted, 1ul, true)]
     [InlineData(FlightPhase.Landing, FlightResult.NotReady, 1ul, true)]
     [InlineData(FlightPhase.Falling, FlightResult.NotReady, 1ul, true)]
+    [InlineData(FlightPhase.Suspended, FlightResult.NotReady, 1ul, true)]
+    [InlineData(FlightPhase.Suspended, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Airborne, FlightResult.NotStarted, 1ul, false)]  // the engine flies it by itself
     [InlineData(FlightPhase.Grounded, FlightResult.NotStarted, 1ul, false)]
     [InlineData(FlightPhase.TimedOut, FlightResult.NotReady, 1ul, false)]
@@ -569,6 +571,35 @@ public sealed unsafe class PlayerFlightTests
     public void A_flight_of_Kilns_is_under_way_only_between_its_take_off_and_its_touch_down(FlightPhase phase, FlightResult result,
         ulong step, bool under) =>
         Assert.Equal(under, CreatureControl.InFlight(new FlightReading { Phase = phase, Result = result, Step = step }));
+
+    [Fact]
+    public void Suspended_flight_marshals_phase_result_and_zero_velocity_and_preserves_33_28_callers() => OnStub(kiln =>
+    {
+        _stub.NextDriveResult = (uint)FlightResult.Accepted;
+        _stub.NextReading = new CreatureControlNative.FlightReadingReply
+        {
+            Phase = (uint)FlightPhase.Suspended,
+            Result = (uint)FlightResult.NotReady,
+            TakeOff = (uint)FlightResult.NotReady,
+            Step = 42,
+            CommandStep = 42,
+            Velocity = Vector3.Zero,
+            Commanded = Vector3.Zero,
+            Height = -1,
+            Flags = CreatureControlNative.ReadingVelocityDriven | CreatureControlNative.ReadingHasProfile,
+            Profile = new() { Horizontal = 20, Climb = 4, Acceleration = 12, Ceiling = float.PositiveInfinity },
+        };
+        var (drive, read) = kiln.Run(() => (
+            CreatureControl.DriveFlightVelocity(Authority, new FlightVelocity(new(20, 0, 0), Vector3.UnitX)),
+            CreatureControl.ReadFlight(Authority)));
+        // Old-style 0.2.0-dev.33.28-33.30 callers compare DriveFlightVelocity with Accepted; suspension is surfaced on ReadFlight.
+        Assert.Equal(FlightResult.Accepted, drive);
+        Assert.Equal(FlightPhase.Suspended, read.Phase);
+        Assert.Equal(FlightResult.NotReady, read.Result);
+        Assert.Equal(Vector3.Zero, read.Velocity);
+        Assert.Equal(Vector3.Zero, read.CommandedVelocity);
+        Assert.True(CreatureControl.InFlight(read));
+    });
 
     [Fact]
     public void A_reading_tells_the_body_and_the_last_contact() => OnStub(kiln =>
@@ -1005,6 +1036,40 @@ public sealed unsafe class PlayerFlightTests
         _stub.NextState = State(FlightPhase.Landing, FlightResult.Accepted);  // what the service says once the stop is sent
         var state = kiln.Run(() => CreatureControl.CancelLanding(Authority));
         Assert.Equal((FlightPhase.Landing, FlightResult.NotReady), (state.Phase, state.Result));
+    });
+
+    [Fact]
+    public void Stale_landing_broken_is_not_re_reported_across_Airborne_Suspended_Airborne_while_Landing_Suspended_Airborne_keeps_it() => OnBroker((kiln, read) =>
+    {
+        var seen = new List<FlightPhaseChangedEvent>();
+        using var sub = kiln.Run(() => Events.On<FlightPhaseChangedEvent>(seen.Add));
+        _ = Leased(kiln);
+        kiln.Step(3);
+
+        // 1. Landing breaks off over water -> reported once as Landing -> Airborne (Water).
+        read(FlightPhase.Airborne, LandingRefusal.Pending);
+        read(FlightPhase.Landing, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Water);
+        // 2. Later while Airborne, native still retains f->broken = Water across Suspended -> Airborne:
+        //    must NOT re-report Water as a fresh broken landing!
+        read(FlightPhase.Suspended, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Water);
+        // 3. Entering Suspended directly from Landing and breaking off on resume: MUST report Blocked!
+        read(FlightPhase.Landing, LandingRefusal.Pending);
+        read(FlightPhase.Suspended, LandingRefusal.Pending);
+        read(FlightPhase.Airborne, LandingRefusal.Blocked);
+
+        var none = LandingRefusal.None;
+        Assert.Equal(new (FlightPhase, FlightPhase, LandingRefusal)[]
+        {
+            (FlightPhase.Airborne, FlightPhase.Landing, none),
+            (FlightPhase.Landing, FlightPhase.Airborne, LandingRefusal.Water),
+            (FlightPhase.Airborne, FlightPhase.Suspended, none),
+            (FlightPhase.Suspended, FlightPhase.Airborne, none),
+            (FlightPhase.Airborne, FlightPhase.Landing, none),
+            (FlightPhase.Landing, FlightPhase.Suspended, none),
+            (FlightPhase.Suspended, FlightPhase.Airborne, LandingRefusal.Blocked),
+        }, seen.Select(e => (e.Before, e.After, e.Refusal)));
     });
 
     [Fact]

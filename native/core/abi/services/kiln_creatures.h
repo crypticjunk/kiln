@@ -446,6 +446,39 @@ enum {
     KILN_GRAPH_INPUT_OUTRANKED = 3 /* another hold of the same number on this creature wins */
 };
 
+/* ---- since 1.0: joint-attached creature hit shapes (kiln.creatures table appended after graph_screen_get) ---- */
+typedef struct KilnHitShapePartDesc {
+    uint32_t size;          /*  0  set to sizeof(KilnHitShapePartDesc) */
+    KilnEntity part_entity; /*  4  spawned child collider entity */
+    uint16_t joint_index;   /*  8  skeleton joint index (0..65535) */
+    uint8_t enabled;        /* 10  initial enabled state (0 or 1) */
+    uint8_t reserved;       /* 11 */
+    float damage_factor;    /* 12  finite >= 0 (1.0 default) */
+    float rest_pos[3];      /* 16  model-space rest-pose fallback position (unscaled metres) */
+    float rest_rot[4];      /* 28  model-space rest-pose fallback quaternion x,y,z,w */
+    char name[64];          /* 44  optional NUL-terminated UTF-8 name (empty = unnamed) */
+} KilnHitShapePartDesc;     /* 108 bytes */
+
+typedef struct KilnHitShapePartState {
+    uint32_t size;          /*  0  set to sizeof(KilnHitShapePartState) */
+    KilnEntity part_entity; /*  4  child collider entity */
+    uint16_t joint_index;   /*  8  skeleton joint index */
+    uint8_t enabled;        /* 10  desired enabled state (0 or 1) */
+    uint8_t active;         /* 11  1 if part entity exists and its collider toggle is currently on */
+    float damage_factor;    /* 12  damage multiplier */
+    char name[64];          /* 16  NUL-terminated UTF-8 name (empty if unnamed) */
+} KilnHitShapePartState;    /* 80 bytes */
+
+typedef struct KilnHitShapesStatus {
+    uint32_t size;          /*  0  set to sizeof(KilnHitShapesStatus) */
+    uint8_t available;      /*  4  1: ExportJoints + handle lookup + ECS program ready */
+    uint8_t hook_installed; /*  5  1: ExportJoints after hook currently installed */
+    uint8_t reserved[2];    /*  6 */
+    uint32_t creatures;     /*  8  tracked creatures with custom hit shapes */
+    uint32_t parts;         /* 12  tracked child hit-shape entities */
+    uint64_t exports;       /* 16  custom joint export calls completed */
+} KilnHitShapesStatus;      /* 24 bytes */
+
 typedef struct KilnCreaturesApi {
     KilnServiceHeader header; /* { sizeof(KilnCreaturesApi), KILN_CREATURES_VERSION } */
 
@@ -779,6 +812,16 @@ typedef struct KilnCreaturesApi {
     KilnResult(KILN_CALL* graph_input_show)(KilnOwner owner, KilnEntity entity, uint32_t input, float value, KilnStr* out_reason);
     KilnResult(KILN_CALL* graph_input_hide)(KilnOwner owner, KilnEntity entity, uint32_t input);
     KilnResult(KILN_CALL* graph_screen_get)(KilnEntity entity, uint32_t input, KilnCreatureScreenGraph* out);
+
+    /* ---- since 1.0: joint-attached creature hit shapes (appended; check header.size >= 576) ----
+     * Drives child collider entities from arbitrary skeleton joints without consuming AttachmentSlots, applies
+     * per-shape damage factors in kiln.combat, follows live creature scale changes, and toggles shapes by name.
+     * Tick thread except hit_shapes_status (any thread). */
+    KilnResult(KILN_CALL* hit_shapes_bind)(KilnOwner owner, KilnEntity parent, const KilnHitShapePartDesc* parts, uint32_t count);
+    KilnResult(KILN_CALL* hit_shapes_unbind)(KilnEntity parent);
+    KilnResult(KILN_CALL* hit_shapes_set_enabled)(KilnEntity parent, KilnStr name, uint8_t enabled, uint32_t* out_matched);
+    KilnResult(KILN_CALL* hit_shapes_get)(KilnEntity parent, KilnHitShapePartState* out, uint32_t capacity, uint32_t* out_count);
+    KilnResult(KILN_CALL* hit_shapes_status)(KilnHitShapesStatus* out);
 } KilnCreaturesApi;
 
 #if defined(__cplusplus) && (defined(_WIN64) || defined(__x86_64__) || defined(__aarch64__))
@@ -793,7 +836,10 @@ static_assert(offsetof(KilnCreaturesApi, rules_job_handlers) == 448, "KilnCreatu
 static_assert(offsetof(KilnCreaturesApi, graph_input_hold) == 456, "KilnCreaturesApi.graph_input_hold (managed mirror: Kiln.PlayerAnim/GraphNumbersNative.cs, Table)");
 static_assert(offsetof(KilnCreaturesApi, graph_input_show) == 512, "KilnCreaturesApi.graph_input_show (managed mirror: Kiln.PlayerAnim/GraphNumbersNative.cs, Table)");
 static_assert(sizeof(KilnCreatureScreenGraph) == 24, "KilnCreatureScreenGraph (managed mirror: Kiln.PlayerAnim/GraphNumbersNative.cs, Screen)");
-static_assert(sizeof(KilnCreaturesApi) == 536, "KilnCreaturesApi ends after graph_screen_get (append rows after it; managed mirror: Kiln.PlayerAnim/GraphNumbersNative.cs, Table)");
+static_assert(offsetof(KilnCreaturesApi, hit_shapes_bind) == 536, "KilnCreaturesApi.hit_shapes_bind (managed mirror: Kiln.Blocks/Bodies/HitShapesNative.cs, Table)");
+static_assert(sizeof(KilnCreaturesApi) == 576, "KilnCreaturesApi ends after hit_shapes_status (append rows after it)");
+static_assert(sizeof(KilnHitShapePartDesc) == 108 && sizeof(KilnHitShapePartState) == 80 && sizeof(KilnHitShapesStatus) == 24,
+              "KilnHitShape* layouts (managed mirror: Kiln.Blocks/Bodies/HitShapesNative.cs)");
 static_assert(sizeof(KilnCreatureControlTarget) == 16, "KilnCreatureControlTarget (managed mirror: Kiln.Creatures/ControlledTarget.cs, ControlTargetNative.Out)");
 static_assert(sizeof(KilnRuleJobHandlerInfo) == 16 && offsetof(KilnRuleJobHandlerInfo, owner) == 8, "KilnRuleJobHandlerInfo (managed mirror: Kiln.Creatures/JobHandlers.cs, JobHandlersNative.Info)");
 #endif

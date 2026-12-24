@@ -89,9 +89,9 @@
     }
   },
   "declared": {
-    "symbols": 2603,
-    "constants": 2859,
-    "features": 560
+    "symbols": 2614,
+    "constants": 2880,
+    "features": 563
   },
   "features": {
     "abilities.attributes": true,
@@ -226,6 +226,7 @@
     "creatures.arsenals": true,
     "creatures.attacks": true,
     "creatures.commands": true,
+    "creatures.hit_shapes": true,
     "creatures.ready": true,
     "creatures.reflection": true,
     "creatures.rules": true,
@@ -250,6 +251,7 @@
     "gamedata.sequence_map_layout": true,
     "gamedata.template_clones": true,
     "gamedata.template_dynamic_spans": true,
+    "gamedata.template_flags": true,
     "gamedata.template_records": true,
     "gamedata.template_span_layout": true,
     "gamedata.template_table_layout": true,
@@ -642,6 +644,7 @@
     "world.programs": true,
     "world.queue": true,
     "world.read_other": true,
+    "world.relevance_range": true,
     "world.rider_fall_guard": true,
     "world.rider_mount_ids": true,
     "world.rider_mount_push": true,
@@ -679,6 +682,7 @@
     "abilities/SpecialAbilityUpdate": "0x23fb10",
     "abilities/TriggerSequence": "0x21c020",
     "altar/WorkshopCheck": "0x27b77b",
+    "anim/ExportJoints": "0x92b3f0",
     "assets/AsyncIoCreate": "0xf62870",
     "assets/ContentSubmit": "0x10ab8a0",
     "assets/KfcContentMap": "0x128d710",
@@ -2255,6 +2259,8 @@
     "world/ReadOther": "0x9b9950",
     "world/RegisterAllPrograms": "0x4b30b0",
     "world/RegisterProgram": "0x9e9ba0",
+    "world/RelevanceAvx2": "0xa2b020",
+    "world/RelevanceScalar": "0xa2adf0",
     "world/ResolveAccess": "0xa091a0",
     "world/ResolveEvents": "0x990fd0",
     "world/ResolveSingletons": "0x991330",
@@ -2297,6 +2303,12 @@
     "altar/recipe.workshop": "0x24",
     "altar/workshop.altar": "0xb326e042",
     "altar/workshop.flame": "0x6f7d5d2f",
+    "anim/instance.pose": "0x5e0",
+    "anim/instance.slots": "0x640",
+    "anim/instance.stride": "0xfd0",
+    "anim/pose.joint_count": "0x38",
+    "anim/sys.generations": "0x50",
+    "anim/sys.instances": "0x38",
     "assets/svc.by_key": "0x7d8",
     "assets/svc.by_type": "0x7d0",
     "assets/svc.data": "0x7e8",
@@ -2960,6 +2972,9 @@
     "gamedata/tarr.count": "0x8",
     "gamedata/tarr.grow": "0x18",
     "gamedata/tarr.inline_buf": "0x28",
+    "gamedata/tinfo.always_relevant": "0xa4",
+    "gamedata/tinfo.far_culling": "0xa5",
+    "gamedata/tinfo.omit_transform": "0xa7",
     "gamedata/tinfo.size": "0xa8",
     "gamedata/tinfo.world_data": "0xba8",
     "gamedata/tmap.count": "0x54",
@@ -2973,6 +2988,8 @@
     "gamedata/tmplinfo.dyn_span_shift": "0x4",
     "gamedata/tmplinfo.dyn_spans": "0x78",
     "gamedata/tmplres.comp_count": "0x14",
+    "gamedata/tmplres.far_culling": "0xa",
+    "gamedata/tmplres.omit_transform": "0xb",
     "gamedata/ts.span_alloc": "0x215388",
     "gamedata/ts.span_arena": "0x215368",
     "gamedata/ts.span_grow": "0x215380",
@@ -5063,6 +5080,14 @@
     "world/layout.offsets": "0x84",
     "world/layout.strides": "0xa84",
     "world/lifetime.emplace_inserted": "0x8",
+    "world/observer.hot_x": "0xc",
+    "world/observer.hot_z": "0x10",
+    "world/observer.normal_radius": "0x18",
+    "world/observer.pos_z": "0x8",
+    "world/observer.slot": "0x14",
+    "world/observer.stride": "0x20",
+    "world/observers.count": "0x204",
+    "world/observers.entries": "0x4",
     "world/programs.count": "0xe18b50",
     "world/programs.max": "0x380",
     "world/programs.names": "0x746360",
@@ -5087,6 +5112,7 @@
     "world/registry.singletons.keys": "0x7459f8",
     "world/registry.singletons.values": "0x745a10",
     "world/registry.templates": "0x30",
+    "world/relmasks.pred_inv": "0x4",
     "world/riderContact.found": "0x20",
     "world/riderContact.hits": "0x1c48",
     "world/scene_cell.size": "0x100",
@@ -5113,6 +5139,7 @@
     "world/teleport.applied": "0x48",
     "world/teleport.find_ground": "0x49",
     "world/teleport.target_entity": "0x38",
+    "world/track.flags": "0xd",
     "world/world.may_finalize": "0xe19558",
     "worldtables/alloc.alloc": "0x8",
     "worldtables/alloc.free": "0x10",
@@ -7786,6 +7813,7 @@
         "@gamedata/RegisterTemplateInfo.dynamic_spans": "static",
         "@gamedata/RegisterTemplateInfo.entry": "static",
         "@gamedata/RegisterTemplateInfo.fields": "static",
+        "@gamedata/RegisterTemplateInfo.flags": "static",
         "@gamedata/RegisterTemplateInfo.map": "static",
         "@gamedata/RegisterTemplateInfo.map_count": "static",
         "@gamedata/RegisterTemplateInfo.span1": "static",
@@ -7840,6 +7868,9 @@
         "gamedata/tarr.count": "static",
         "gamedata/tarr.grow": "static",
         "gamedata/tarr.inline_buf": "static",
+        "gamedata/tinfo.always_relevant": "static",
+        "gamedata/tinfo.far_culling": "static",
+        "gamedata/tinfo.omit_transform": "static",
         "gamedata/tinfo.size": "static",
         "gamedata/tinfo.world_data": "static",
         "gamedata/tmap.count": "static",
@@ -7853,6 +7884,8 @@
         "gamedata/tmplinfo.dyn_span_shift": "static",
         "gamedata/tmplinfo.dyn_spans": "static",
         "gamedata/tmplres.comp_count": "static",
+        "gamedata/tmplres.far_culling": "static",
+        "gamedata/tmplres.omit_transform": "static",
         "gamedata/ts.span_alloc": "static",
         "gamedata/ts.span_arena": "static",
         "gamedata/ts.span_grow": "static"
@@ -7865,6 +7898,7 @@
         "gamedata.sequence_map_layout": "static",
         "gamedata.template_clones": "static",
         "gamedata.template_dynamic_spans": "static",
+        "gamedata.template_flags": "static",
         "gamedata.template_records": "static",
         "gamedata.template_span_layout": "static",
         "gamedata.template_table_layout": "static"
@@ -8211,6 +8245,28 @@
       },
       "features": {
         "gameplay.grapple_pull_check": "static"
+      }
+    },
+    "hit-shapes": {
+      "level": "static",
+      "date": "2026-12-24",
+      "evidence": "resolved offline (tools/sigport/build_record.py)",
+      "symbols": {
+        "@anim/ExportJoints.poseLayout": "static",
+        "@anim/GraphEval.exportSlots": "static",
+        "@anim/LookupSlots": "static",
+        "anim/ExportJoints": "static"
+      },
+      "constants": {
+        "anim/instance.pose": "static",
+        "anim/instance.slots": "static",
+        "anim/instance.stride": "static",
+        "anim/pose.joint_count": "static",
+        "anim/sys.generations": "static",
+        "anim/sys.instances": "static"
+      },
+      "features": {
+        "creatures.hit_shapes": "static"
       }
     },
     "hooks": {
@@ -13139,6 +13195,34 @@
       },
       "features": {
         "ui.world_faces.depth": "static"
+      }
+    },
+    "world-relevance": {
+      "level": "static",
+      "date": "2026-12-24",
+      "evidence": "resolved offline (tools/sigport/build_record.py)",
+      "symbols": {
+        "@world/ObserverList.radii": "static",
+        "@world/RelevanceScalar.body": "static",
+        "@world/RelevanceScalar.entry": "static",
+        "@world/RelevanceScalar.stride": "static",
+        "world/RelevanceAvx2": "static",
+        "world/RelevanceScalar": "static"
+      },
+      "constants": {
+        "world/observer.hot_x": "static",
+        "world/observer.hot_z": "static",
+        "world/observer.normal_radius": "static",
+        "world/observer.pos_z": "static",
+        "world/observer.slot": "static",
+        "world/observer.stride": "static",
+        "world/observers.count": "static",
+        "world/observers.entries": "static",
+        "world/relmasks.pred_inv": "static",
+        "world/track.flags": "static"
+      },
+      "features": {
+        "world.relevance_range": "static"
       }
     }
   }

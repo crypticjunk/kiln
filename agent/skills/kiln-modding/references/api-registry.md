@@ -36,7 +36,7 @@ the game's entries, `<your mod id>:<name>` for yours (`game` and `kiln` are rese
 | `loot` | random loot per item | stack sizes, rarities | hide from candidates |
 | `drops` | the game's drop tables | each entry's item, count, chance, weight | no |
 | `balance` | one, `game:balance` | experience, levels, flame altars, durability, sockets, perk costs, the 19 `gearRules` keys | no |
-| `creatures` (dev.32) | every creature (`game:<name>`) | level, faction, scale, xp, health and damage scaling, 14 resistances, speeds, loot slots, enemy sight, a wild animal's `tamingSteps`; `kind`, `arsenal`, `tameable`, `favoriteBait` read only | no |
+| `creatures` (dev.32) | every creature (`game:<name>`) | level, faction, scale, xp, health and damage scaling, 14 resistances, speeds, loot slots, enemy sight, a wild animal's `tamingSteps`, `visibilityRange` (since 1.0, metres, server-only replication distance, 0 = game rule, warns > 400 m); `kind`, `arsenal`, `tameable`, `favoriteBait` read only | no |
 | `arsenals` (dev.32) | enemies' arsenals (`game:<first creature>`) | each attack's `chance`, `threat`, `minRange`, `maxRange`, `maxHeight` | no (values only) |
 | `perks` (dev.32) | every perk | `value`, `armor.*`, `damage.*` (cut, pierce, blunt, fire, ice, shroud, lightning, poison; healing and the four whole-number kinds stay refused) | no |
 | `skills` (dev.32) | skill tree nodes (`game:skill_<node id>`) | `cost`, `amount`, `amountPerLevel`, `links`; `maxLevel`, `kind`, `class`, `unlocks` read only | no (mods add nodes through `skills/*.json`) |

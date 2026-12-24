@@ -103,6 +103,7 @@
     "recipes.unlock": "client-offline"
   },
   "reasons": {
+    "creatures.visibilityRange": "no lab round trip of it on this build yet",
     "difficultyPresets.fishingDifficulty": "fishing difficulty is no world setting on this build: each player has their own, so a difficulty preset has no place for it",
     "difficultyUi.durability": "the world settings menu never reads this list, so an edit would change nothing",
     "difficultyUi.worldRefreshTime": "the world settings menu never reads this list, so an edit would change nothing",
@@ -122,7 +123,7 @@
     "perks.damage.wood": "no hit adds this share and the client's tooltip leaves it out, so an edit would change nothing"
   },
   "regmap": 1,
-  "regmapDigest": "68e67f493a485e3f6c43dd269a8e530fdb9593cb8e4da65198e7e2980d5d9905",
+  "regmapDigest": "6de91e8a337624e20f8702d2682b2b476991a53bbfd2373e019d3f6bbef88941",
   "rows": {
     "abilities.buffs": "ok",
     "abilities.buffs[].duration": "ok",
@@ -301,6 +302,7 @@
     "creatures.speed.walk": "ok",
     "creatures.tameable": "ok",
     "creatures.tamingSteps": "ok",
+    "creatures.visibilityRange": "unproven",
     "creatures.xp": "ok",
     "difficulty.bossDamageFactor.max": "ok",
     "difficulty.bossDamageFactor.min": "ok",

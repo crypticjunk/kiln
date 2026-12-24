@@ -227,6 +227,53 @@ The point's origin is the animated joint. Its local axes are the cooked game-spa
 +Y up and +Z forward, and individual joints can turn relative to that frame. Supply `OffsetMetres(currentParentScale)` to convert
 the offset once for the unit-scale animated frame. An entity-root attachment is a separate target, including on a rig whose graph names a `Root` slot.
 
+#### Joint-attached hit shapes (since 1.0)
+
+`hitShapes` places combat hit boxes, capsules (aligned along the joint's local X axis by default), and spheres directly
+on any joints of an authored body's skeleton without consuming any of the 36 attachment slots. Multiple shapes may share
+a joint and a creature may declare as many parts as it needs (for example a long body with a tail, eight limbs and claws,
+or a shelled body whose shell counts differently from its head). A body without `hitShapes` stays unchanged.
+
+```json
+{
+  "model": "models/creature.glb",
+  "hitShapes": [
+    { "joint": "shell", "shape": "box", "center": [0, 0.3, 0], "halfSize": [0.9, 0.5, 1.1], "name": "shell", "damageFactor": 0.25 },
+    { "joint": "head", "shape": "capsule", "radius": 0.35, "halfLength": 0.45, "name": "head", "damageFactor": 2.0 },
+    { "joint": "claw_L", "shape": "sphere", "radius": 0.25, "name": "guard", "damageFactor": 0, "enabled": false }
+  ]
+}
+```
+
+Each entry takes `joint`, `shape` (`box`, `capsule`, or `sphere`), optional `center` (metres in unscaled joint-local
+game axes), `halfSize` (box) or `radius` (capsule/sphere) plus optional `halfLength` (capsule), optional `orientation`
+quaternion `[x, y, z, w]`, optional free `name` (multiple shapes may share a name), optional `damageFactor` (default 1,
+any finite value `>= 0`), and optional initial `enabled` (default `true`). Shapes follow both the body's initial scale
+and runtime scale changes, sync parent faction changes (such as taming), snap cleanly across teleports, and despawn with
+the creature on death, distance despawn, or world close without ever being saved to the world or counted in spawn tracking
+or creature queries. If the mod unloads while creatures live, their child shapes stay active (and any disabled shapes are
+re-enabled) so those creatures remain hittable; reloading the mod replaces them cleanly.
+
+**Damage order and hooks.** `damageFactor` multiplies the hit's damage **after** the creature's resistances
+(`DamageSusceptibility`) and armour, rounded half-away-from-zero, and **before** `EntityHurtEvent` handlers run. When a
+single swing, shot, or blast touches several shapes, the game keeps one hit (the largest factored damage, or the first on
+a tie) — never double damage. `damageFactor: 0` deals 0 damage when no `EntityHurtEvent` handler runs, and still raises
+`EntityHurtEvent` with `Amount = 0` so a handler can override it. Heals pass through unchanged, and bodies without
+`hitShapes` compute identically to before.
+
+**Server authority, hosted worlds, and clients.** All combat hit detection (arrows, melee swings, spells, and area
+blasts) runs on the server world — both on a dedicated server and in a hosted world's in-process server. Because
+`hitShapes` requires an authored `model`, connecting clients already load the mod (`clients: "mod"`) and receive the
+replicated child collider entities (`ClientCollider`) for cursor/reticle alignment. On a game build where the joint-export
+hook is unavailable, Kiln logs one warning, keeps the body's root combat collider intact instead of stripping it, and
+spawns no child hit shapes so creatures remain fightable.
+
+Read the static definitions from `CreatureHandle.HitShapes`, and toggle or inspect live shapes on a spawned creature with
+`CreatureHitShapes.SetEnabled`, `CreatureHitShapes.IsEnabled`, `CreatureHitShapes.Get` (or the `CreatureRef` extensions
+`SetHitShapeEnabled`, `IsHitShapeEnabled`, `GetHitShapes`). Hits report `HitShapeName` and `HitShapeDamageFactor` on
+`EntityHurtEvent`, `EntityKnockbackEvent`, and `EntityDamagedEvent`; `EntityHurtEvent` handlers can still change `Amount`
+or cancel (including when `damageFactor` is `0`).
+
 #### Visual bounds
 
 An authored or stock body can declare `visualBounds` for a camera. `min` and `max` are `[x, y, z]` in unscaled metres relative
@@ -259,6 +306,28 @@ content is ready and wins). The game's creature stays as it is, so no resource p
 In C#: `AddComponents = ["SlopeAlignment"]`, `Tweak = { ... }`. A graph with [`feet`](animations.md#foot-solvers) brings `GenericFeetIKComponent` by itself.
 A component it has already stays as it is. A game body's template is the game's, so both keys are refused there.
 Kiln doesn't say what a component does: what the game does with an empty one is the game's own affair.
+Template-level replication flags written through `tweak` (`farCulling`, `omitTransformReplication`) are mirrored into the
+live world's `TemplateInfo` automatically ([gamedata.md](../services/gamedata.md#what-follows-a-change)), so setting
+`"farCulling": true` on an authored creature takes effect at 200 m without extra work.
+
+### Visibility range (`visibilityRange`, since 1.0)
+Set `VisibilityRange` on a `CreatureBlock` (JSON `"visibilityRange": 350`, in metres) to control how far horizontally
+the server replicates that creature to players. Server-only (`clients` stays `none` on a game body) and works with
+unmodified and older clients. `0` or omitted leaves the game's own rule (100 m normal, 200 m with `farCulling`, or
+infinite with `alwaysRelevant`). A `creatures.visibilityRange` registry edit takes precedence over a block's value.
+Read back the active range for a template with `World.GetTemplateVisibilityRange`, or for a live creature with
+`CreatureRef.VisibilityRange` / `CreatureRef.VisibilityRangeInfo`.
+
+Kiln imposes no upper cap: values above 400 m log one warning per owner, and 50+ live custom creatures or 400+
+creature × player pairs log one warning per world, while running as asked. `visibilityRange` does not keep creatures
+alive past the game's own lifetime limits (scene-placed creatures still unload with their 256 m cell past ~258 m and
+`ConditionalDespawn` creatures still despawn past 180 m unless kept loaded; `World.KeepAreaLoaded` without a player
+keeps scene cells and prevents despawn, but does not keep 128 m voxel tiles or flight running; dynamically spawned
+creatures survive cell unloads, but past about 242–258 m from every player the server's area sleeps so AI and flight
+pause). Volumetric fog fades contrast around 350 m, and keeping many creatures replicated far away scales replication
+bandwidth and client animation CPU by creature count × players (50 far creatures × 16 players can use roughly
+1.2–3.8 MB/s server upload and 1.5–4 ms/frame on each client;
+[limits](limits.md#known-to-work-and-above-it), [world.md](../services/world.md#per-template-visibility-range-since-10)).
 
 ### Model physics
 Since 0.2.0-dev.31 a body of your own can carry **cloth** (`ModelClothBlock`: a primitive of its model the game simulates as cloth) and **bone

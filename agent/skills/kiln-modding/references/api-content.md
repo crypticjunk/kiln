@@ -87,10 +87,14 @@ dev.21+: `Overrides.Claim`/`Release`/`RestoreAll` from a thread where no mod's c
 
 ## Creatures
 `Creatures.Template(name)`, `Creatures.Of(entity)` → `CreatureRef` (`Level`, `Faction`, `Scale`, `Resistance[kind]`,
-`SpeedFactor`, `DamageFactor`, `XpFactor`, `Loot`, `Features`, `Ai.Set(path, v)`, `Reset()`), `Command.Guard /
+`SpeedFactor`, `DamageFactor`, `XpFactor`, `Loot`, `Features`, `Ai.Set(path, v)`, `VisibilityRange`,
+`VisibilityRangeInfo` (since 1.0, read-only), `Reset()`), `Command.Guard /
 Attack / Stay / MoveTo / Heal`. Variants: `CreatureVariants.Register(new CreatureVariant { Id, Base, Level, ... })`,
 `await Creatures.Spawn(variantOrTemplate, pos)`, `CreatureVariants.AddSpawnRule(...)`. Setters are layers of your mod.
 dev.26+: `Arsenals.RulesState` (`ArsenalRulesStatus`) replaces the obsolete `Arsenals.Status` (`RulesStatus`).
+Since 1.0: `gamedata.template_flags` mirrors template `farCulling` and `omitTransformReplication` edits into live
+`TemplateInfo` automatically; for per-template distances beyond 200 m, set `creatures.visibilityRange` or
+`CreatureBlock.VisibilityRange` (`docs/kiln/services/world.md`).
 
 ## Abilities
 `Abilities.Register(new AbilityDefinition { Id = "mymod:name", DefaultKey = "G", ChatCommand, Cost, Cooldown,

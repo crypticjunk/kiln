@@ -848,8 +848,8 @@ public sealed record EffectiveRules
         (FlightArmed || NoClip ? PoseBits(FlightPose) : 0) |
         (MineAnyMaterial ? RulesNative.MineAny : 0),
         Single(BuildCost), Single(BuildRefund), Single(DigDamage), (float)MinShroudTime, Single(GlideSink),
-        (float)(GlideBoost?.Thrust ?? 0), (float)(GlideBoost?.MaxSpeed ?? 0), (float)(GlideBoost?.Lift ?? 0),
-        (float)(GlideBoost?.Coast ?? 0), (float)(GlideBoost?.Climb ?? 0), (float)(GlideSteer?.MaxClimbAngle ?? 0),
+        Single(GlideBoost?.Thrust ?? 0), Single(GlideBoost?.MaxSpeed ?? 0), Single(GlideBoost?.Lift ?? 0),
+        Single(GlideBoost?.Coast ?? 0), Single(GlideBoost?.Climb ?? 0), (float)(GlideSteer?.MaxClimbAngle ?? 0),
         (float)SkillCost, PlayerCompassDistance: PlayerCompassDistance, PlayerNameplateDistance: PlayerNameplateDistance,
         PlayerNearDistance: PlayerNearDistance, FallSpeed: (float)FallSpeed, ActiveAltarPlacement: ActiveAltarPlacement,
         DigRadius: (float)DigRadius, RakeRadius: (float)RakeRadius, OvergrowthRadius: (float)OvergrowthRadius,
@@ -857,7 +857,8 @@ public sealed record EffectiveRules
         FlightVerticalSpeed: FlightArmed || NoClip ? Single(FlightVerticalSpeed) : RulesNativePart.DefaultFlightVerticalSpeed,
         FlightVerticalSprint: FlightArmed || NoClip ? Single(FlightVerticalSprintFactor) : RulesNativePart.DefaultFlightVerticalSprint);
 
-    // A speed or factor as kiln.rules takes it: one past the float range is the largest float (no upper limit), never Infinity.
+    // A speed or factor as kiln.rules takes it: one past the float range is the largest float (no upper limit), never Infinity,
+    // which kiln.rules reads as no value (a factor of 1, a boost of 0).
     internal static float Single(double v) => (float)Math.Min(v, float.MaxValue);
 
     // KILN_RULES_FLIGHT_POSE_*: sent only with a flight (CharacterFlight or NoClip), so the bits never stand alone.
