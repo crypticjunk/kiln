@@ -318,10 +318,15 @@ public sealed class FlightSuspendedLabMod : Mod
             var profile = new FlightProfile(CircleSpeedMps, 10f, 30f, float.PositiveInfinity);
             var takeOff = CreatureControl.TakeOff(snap, new FlightTakeOff { Mode = FlightMode.Hover, Profile = profile });
             Log.Info($"{Tag}: INFO spawned {_flyer.Id} at +{heightAbovePlayer:F0} m, TakeOff={takeOff.Phase}/{takeOff.Result}");
+            if (takeOff.Result != FlightResult.Accepted)
+            {
+                Log.Info($"{Tag}: FAIL takeoff refused at +{heightAbovePlayer:F0} m: {takeOff.Phase}/{takeOff.Result}");
+                return false;
+            }
             _angle = 0;
             _lastTickSec = _clock.Elapsed.TotalSeconds;
             _active = true;
-            return takeOff.Result == FlightResult.Accepted;
+            return true;
         }
         catch (Exception ex)
         {

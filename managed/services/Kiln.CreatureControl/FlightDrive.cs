@@ -472,6 +472,7 @@ public static unsafe partial class CreatureControl
         if (!Events.HasSubscribers<FlightPhaseChangedEvent>())
         {
             lease.Flight = null;
+            lease.FlightWasLanding = false;
             return;
         }
         var table = PlayerFlight(Entry.ReadFlight);
@@ -494,7 +495,9 @@ public static unsafe partial class CreatureControl
         var before = lease.Flight ?? (phase == FlightPhase.TakingOff ? FlightPhase.Grounded : phase);
         lease.Flight = phase;
         if (phase == before) return;
-        var refusal = before is FlightPhase.Landing or FlightPhase.Suspended && phase == FlightPhase.Airborne ? broken : LandingRefusal.None;
+        var wasLanding = before == FlightPhase.Landing || (before == FlightPhase.Suspended && lease.FlightWasLanding);
+        lease.FlightWasLanding = phase == FlightPhase.Suspended && (before == FlightPhase.Landing || lease.FlightWasLanding);
+        var refusal = wasLanding && phase == FlightPhase.Airborne ? broken : LandingRefusal.None;
         Events.Post(new FlightPhaseChangedEvent(new ControlLeaseId(lease.Handle), now.Body.Entity, before, phase, refusal, step));
     }
 
