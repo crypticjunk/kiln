@@ -2057,6 +2057,7 @@ Emitted with `app.emit(name, payload)`; `launcher/src/api/commands.ts` exports `
 | `kiln://crucible-link` | `{count}` (a kiln:// Crucible link arrived; `crucible_links` hands them over; the window comes to the front) |
 | `kiln://datapack-link` | `{count}` (a data pack is waiting for review in `datapack_links`) |
 | `kiln://mod-link` | `{count}` (a `kiln://mod` link is waiting for review in `mod_links`; the window comes to the front) |
+| `kiln://mod-files` | `{}` (0.2.0-dev.33.31: files the system handed the launcher wait for `mod_package_files`; the watcher says so each second until they are taken. The window no longer asks on a timer) |
 | `kiln://mod-updates` | `CheckReport` (the result of every `updates_check`, also the daily one) |
 | `kiln://community` | `{kind: 'changed'\|'reply', post?, title?, url?, by?}` (the Discord features: something the Community page shows changed, or Kiln support replied to a post; [discord.md](discord.md)) |
 | `kiln://activation` | `{gameId}` (a profile was written again without `profile_activate`: after `profile_save`, `profile_revert` or `chain_set_late`, a change of `profile.json` outside the launcher, the watcher's start-up pass, `profile_ensure_default`; its `Activation` waits until the window takes it with `activation_notices`, which the launcher also calls once its listener is up) |

@@ -4009,6 +4009,8 @@ export interface KilnEvents {
   "kiln://datapack-link": { count: number };
   /** "Install with Kiln" links for one .kiln mod wait in `mod_links` (commands/mod_link.rs). */
   "kiln://mod-link": { count: number };
+  /** (0.2.0-dev.33.31) Files the system handed the launcher wait in `mod_package_files` (shell/modFiles.ts). */
+  "kiln://mod-files": Record<string, never>;
   /** Live status feed updates (status_feed.rs): new release metadata, pack index updates, or announcements. */
   "kiln://status-feed": StatusFeedSnapshot;
   /** (0.2.0-dev.32.35) A destructive MCP tool asks the player ("ask"), or its question is no longer open ("gone"). */

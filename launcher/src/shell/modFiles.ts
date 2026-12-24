@@ -35,3 +35,18 @@ export function takePackFiles(paths: string[], preview: (path: string) => void):
   if (pack) preview(pack);
   return paths.filter(p => !/\.kilnpack$/i.test(p));
 }
+
+/** (0.2.0-dev.33.31) The files the system handed the launcher (a double-click: commands/mod_files.rs): taken once when
+ *  the window listens, and then whenever the backend says some wait (`kiln://mod-files`, its watcher's word, again each
+ *  second until they are taken). No timer of its own: asking every second woke an open launcher for nothing. What was
+ *  taken is delivered even after `stop`: it is read once. */
+export function followModFiles(listen: (changed: () => void) => Promise<() => void>, take: () => Promise<string[]>,
+  deliver: (paths: string[]) => void): () => void {
+  let live = true;
+  let off: (() => void) | undefined;
+  const run = () => void take().then((paths) => { if (paths.length) deliver(paths); }).catch(() => {});
+  listen(() => { if (live) run(); }).then(
+    (f) => { if (!live) return f(); off = f; run(); },
+    () => { if (live) run(); });
+  return () => { live = false; off?.(); };
+}
