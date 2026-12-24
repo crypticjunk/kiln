@@ -4,7 +4,7 @@
 // a modpack zip asks for consent first. A on a folder opens it; B goes back up.
 import { offerAdded } from "../../shell/greeneye";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import * as api from "../../api/commands";
 import type { AddReport, DeckFoundMod } from "../../api/commands";
@@ -35,13 +35,17 @@ export default function AddMods() {
   const t = useT();
   const qc = useQueryClient();
   const nav = useNavigate();
-  const { game } = useGame();
+  const { game, loading } = useGame();
   const status = useGameStatus(game?.id);
   const active = useActiveProfile(game?.id);
   const profile = useProfile(active.data?.profileId);
   const scope = useRef<HTMLElement | null>(null);
   const b = useBrowse(null, scope);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [adding, setBusy] = useState<string | null>(null);
+  // a press right after the screen opened, before the game and its state are read: carried out once they are
+  const [asked, setAsked] = useState<DeckFoundMod | null>(null);
+  const known = game ? !status.isPending || status.failureCount > 0 : !loading;
+  const busy = adding ?? asked?.path ?? null;
   const [pack, setPack] = useState<string | null>(null);
   const [places, setPlaces] = useState(false);
   const f = b.q.data;
@@ -55,10 +59,12 @@ export default function AddMods() {
   };
 
   const add = async (m: DeckFoundMod) => {
-    if (busy) return;
+    if (adding) return;
+    if (!known) { setAsked(m); return; }
     if (!game) { toast.info(t("deck.addMods.noGame")); return; }
     if (m.detected.kind === "modpack") { setPack(m.path); return; }
-    if (!installed) { toast.info(t("deck.addMods.installFirst")); return; }
+    // a state that could not be read is not "no Kiln": the add itself says what is wrong
+    if (status.data && !installed) { toast.info(t("deck.addMods.installFirst")); return; }
     setBusy(m.path);
     try {
       const r = await runTask<AddReport>(() => api.libraryAdd(game.id, [m.path]), { failed: t("deck.addMods.notAdded") });
@@ -85,6 +91,13 @@ export default function AddMods() {
       else toast.info(t("deck.addMods.nothingToAdd"), leftOutLine(summarize(r.import)));
     } catch { /* toasted */ } finally { setBusy(null); }
   };
+
+  useEffect(() => {
+    if (!asked || !known) return;
+    setAsked(null);
+    void add(asked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked, known]);
 
   const actions: DeckAction[] = [{ button: "y", label: t("deck.shared.places"), run: () => setPlaces((x) => !x) }];
   if (f?.parent) actions.unshift({ button: "x", label: t("deck.shared.up"), run: () => void b.up() });
