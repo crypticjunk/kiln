@@ -354,6 +354,7 @@ void relevance_range_resolve();
 void relevance_range_ready();
 void relevance_range_pre();
 void relevance_range_world_event(const KilnWorldEvent* event);
+void relevance_range_shutdown();
 KilnResult relevance_range_register(const KilnApi* api, KilnOwner owner);
 
 // ---- entities.cpp ----

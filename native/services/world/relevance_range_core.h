@@ -25,11 +25,20 @@ namespace kw_rel {
 constexpr float kDefaultNormalMeters = 100.0f;
 constexpr float kDefaultFarCullingMeters = 200.0f;
 constexpr float kWarnAboveMeters = 400.0f;
+constexpr uint32_t kWarnManyEntities = 50u;
+constexpr uint32_t kWarnManyPairs = 400u;
 constexpr uint32_t kMaxObservers = 16u;
-constexpr uint32_t kSnapshotSlots = 4u;
+constexpr uint32_t kSnapshotSlots = 8u;
 constexpr size_t kBloomWords = 128u;  // 8,192 bits = 1 KiB (L1-resident)
+constexpr size_t kKeepTableCap = 256u;
 constexpr uint64_t kMaxEntityMapCap = 1ull << 24;
+constexpr size_t kMaxSnapshotBuckets = static_cast<size_t>(kMaxEntityMapCap) * 2u;
 constexpr uint64_t kMaxTemplateMapCap = 1ull << 20;
+
+inline bool should_warn_many_creatures(size_t active_entities, uint32_t active_observers) noexcept {
+    if (active_entities >= kWarnManyEntities) return true;
+    return active_observers > 0 && active_entities * static_cast<size_t>(active_observers) >= kWarnManyPairs;
+}
 
 using Guid = std::array<uint8_t, 16>;
 
@@ -411,9 +420,21 @@ private:
     std::atomic<uint64_t> revision_{0};
 };
 
-// ---- Lock-free 4-slot reader-counted per-step entity snapshot -------------------------------------------------------
-// Writer: ObserverList After hook on the server world thread (rebuilt before RelevanceBatchWorker runs).
+// ---- Lock-free 8-slot reader-counted per-step entity snapshot -------------------------------------------------------
+// Writer: ObserverList After hook on the server world thread (rebuilt before RelevanceBatchWorker runs), plus clear()
+// on rule removal, world stop, or fault. Serialized by publish_mu_.
 // Readers: RelevanceScalar / RelevanceAvx2 hooks on concurrent worker threads (no mutex, no allocation).
+//
+// Correctness protocol:
+//  - `current_` packs `(gen << 4) | (has_items << 3) | idx`: emptiness is atomic with generation and slot index.
+//  - Each slot carries a per-slot even/odd `seq` counter: writers bump `seq` to odd with a release fence before
+//    mutating `observers_ptr`/`bloom`/`table` and to even with release after; Bloom-miss readers verify `seq` and
+//    `current_` after an acquire fence, so a reader can never return a false miss from a slot being refilled.
+//  - Table readers pin `slots_[idx].readers` with `seq_cst` and re-check `current_` (`seq_cst`), pairing with writers'
+//    `current_.store(..., seq_cst)` + `slots_[cand].readers.load(seq_cst)` (Dekker ordering) so `s.table` is never
+//    mutated or freed while any reader probes it.
+//  - `clear()` flips `has_items = 0` in `current_` without requiring a free slot (cannot fail even when slots are
+//    pinned) and reclaims oversized `table` capacity from all idle slots.
 struct EntityRange {
     uint32_t entity_id = 0;
     float range_meters = 0.0f;
@@ -421,6 +442,11 @@ struct EntityRange {
 
 class EntitySnapshot {
 public:
+    static constexpr uint64_t kIdxMask = kSnapshotSlots - 1u;
+    static constexpr uint64_t kHasItemsBit = kSnapshotSlots;
+    static constexpr uint32_t kGenShift = 4u;
+    static_assert((kSnapshotSlots & (kSnapshotSlots - 1u)) == 0 && kSnapshotSlots == 8u);
+
     struct Bucket {
         uint32_t entity_id = 0;
         float range_meters = 0.0f;
@@ -428,79 +454,133 @@ public:
 
     // Publishes a new snapshot for `observers_ptr`. Serializes concurrent writers (ObserverList After, owner
     // retirement, world stop, fault clear) while keeping worker-thread readers 100% lock-free.
-    // Returns false only if all non-current slots are pinned by readers (cannot happen in the drained engine step).
+    // Returns false only if every non-current slot is simultaneously pinned by readers (clearing never fails).
     bool publish(uintptr_t observers_ptr, const EntityRange* items, size_t count) {
         std::lock_guard lock(publish_mu_);
+        size_t valid_count = 0;
+        if (observers_ptr && items && count > 0) {
+            for (size_t i = 0; i < count; ++i) {
+                if (items[i].entity_id != 0 && items[i].range_meters > 0.0f && std::isfinite(items[i].range_meters))
+                    ++valid_count;
+            }
+        }
+
         const uint64_t cur_tag = current_.load(std::memory_order_acquire);
-        const uint32_t cur = static_cast<uint32_t>(cur_tag & 3u);
+        const uint32_t cur = static_cast<uint32_t>(cur_tag & kIdxMask);
+        const bool cur_has_items = (cur_tag & kHasItemsBit) != 0;
+
+        if (valid_count == 0) {
+            const uint64_t next_tag = (((cur_tag >> kGenShift) + 1ull) << kGenShift) | static_cast<uint64_t>(cur);
+            current_.store(next_tag, std::memory_order_seq_cst);
+            active_entities_.store(0, std::memory_order_release);
+            reclaim_idle_slots_locked(kSnapshotSlots);
+            return true;
+        }
+
         uint32_t next = kSnapshotSlots;
         for (uint32_t offset = 1; offset < kSnapshotSlots; ++offset) {
             const uint32_t cand = (cur + offset) % kSnapshotSlots;
-            if (slots_[cand].readers.load(std::memory_order_acquire) == 0) {
+            if (slots_[cand].readers.load(std::memory_order_seq_cst) == 0) {
                 next = cand;
                 break;
             }
         }
+        if (next == kSnapshotSlots && !cur_has_items && slots_[cur].readers.load(std::memory_order_seq_cst) == 0) {
+            next = cur;
+        }
         if (next == kSnapshotSlots) return false;
 
+        const size_t capped = valid_count > (kMaxSnapshotBuckets / 2u) ? (kMaxSnapshotBuckets / 2u) : valid_count;
+        size_t cap = 16;
+        while (cap < capped * 2u && cap < kMaxSnapshotBuckets) cap <<= 1;
+
         Slot& s = slots_[next];
+        const uint64_t seq0 = s.seq.load(std::memory_order_relaxed);
+        s.seq.store(seq0 + 1ull, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+
         s.observers_ptr.store(observers_ptr, std::memory_order_relaxed);
-        s.count = static_cast<uint32_t>(count);
         for (size_t w = 0; w < kBloomWords; ++w) s.bloom[w].store(0, std::memory_order_relaxed);
 
-        if (count == 0) {
-            s.table.clear();
-            s.mask = 0;
-        } else {
-            size_t cap = 16;
-            while (cap < count * 2) cap <<= 1;
-            s.table.assign(cap, Bucket{0, 0.0f});
-            s.mask = static_cast<uint32_t>(cap - 1);
-            for (size_t i = 0; i < count; ++i) {
-                const uint32_t id = items[i].entity_id;
-                if (!id || !(items[i].range_meters > 0.0f)) continue;
-                const uint32_t h = hash_entity_id(id);
-                const size_t word = (h >> 6) & (kBloomWords - 1);
-                const uint64_t bit = uint64_t{1} << (h & 63u);
-                s.bloom[word].store(s.bloom[word].load(std::memory_order_relaxed) | bit, std::memory_order_relaxed);
-                uint32_t idx = h & s.mask;
-                while (s.table[idx].entity_id != 0 && s.table[idx].entity_id != id) idx = (idx + 1u) & s.mask;
-                s.table[idx] = Bucket{id, items[i].range_meters};
-            }
+        if (s.table.capacity() > kKeepTableCap && s.table.capacity() > cap * 4u) {
+            std::vector<Bucket>().swap(s.table);
         }
+        s.table.assign(cap, Bucket{0, 0.0f});
+        s.mask = static_cast<uint32_t>(cap - 1u);
 
-        const uint64_t next_tag = (((cur_tag >> 2) + 1ull) << 2) | static_cast<uint64_t>(next);
-        current_.store(next_tag, std::memory_order_release);
-        active_entities_.store(static_cast<uint32_t>(count), std::memory_order_release);
+        uint32_t inserted = 0;
+        for (size_t i = 0; i < count && inserted < capped; ++i) {
+            const uint32_t id = items[i].entity_id;
+            const float r = items[i].range_meters;
+            if (!id || !(r > 0.0f) || !std::isfinite(r)) continue;
+            const uint32_t h = hash_entity_id(id);
+            const size_t word = (h >> 6) & (kBloomWords - 1u);
+            const uint64_t bit = uint64_t{1} << (h & 63u);
+            s.bloom[word].store(s.bloom[word].load(std::memory_order_relaxed) | bit, std::memory_order_relaxed);
+            uint32_t pos = h & s.mask;
+            while (s.table[pos].entity_id != 0 && s.table[pos].entity_id != id) pos = (pos + 1u) & s.mask;
+            if (s.table[pos].entity_id == 0) ++inserted;
+            s.table[pos] = Bucket{id, r};
+        }
+        s.count = inserted;
+
+        std::atomic_thread_fence(std::memory_order_release);
+        s.seq.store(seq0 + 2ull, std::memory_order_release);
+
+        const uint64_t next_tag = (((cur_tag >> kGenShift) + 1ull) << kGenShift) | kHasItemsBit | static_cast<uint64_t>(next);
+        current_.store(next_tag, std::memory_order_seq_cst);
+        active_entities_.store(inserted, std::memory_order_release);
+        reclaim_idle_slots_locked(next);
         return true;
     }
 
-    void clear() { publish(0, nullptr, 0); }
+    void clear() {
+        std::lock_guard lock(publish_mu_);
+        const uint64_t cur_tag = current_.load(std::memory_order_acquire);
+        const uint64_t next_tag = (((cur_tag >> kGenShift) + 1ull) << kGenShift) | (cur_tag & kIdxMask);
+        current_.store(next_tag, std::memory_order_seq_cst);
+        active_entities_.store(0, std::memory_order_release);
+        reclaim_idle_slots_locked(kSnapshotSlots);
+    }
+
+    bool empty() const noexcept { return (current_.load(std::memory_order_acquire) & kHasItemsBit) == 0; }
 
     uint32_t active_entities() const noexcept { return active_entities_.load(std::memory_order_acquire); }
+
+    size_t max_table_capacity() const {
+        std::lock_guard lock(publish_mu_);
+        size_t best = 0;
+        for (const Slot& s : slots_) best = std::max(best, s.table.capacity());
+        return best;
+    }
 
     // Fast lock-free lookup on worker threads.
     // Returns true and sets *out_range (> 0) iff `observers_ptr` matches the server's active Observers*
     // and `entity_id` is in the snapshot.
     // The 99.9%+ miss path performs pure atomic loads only (zero atomic RMWs / zero cache-line bouncing).
     bool lookup(uintptr_t observers_ptr, uint32_t entity_id, float* out_range) const noexcept {
-        if (!observers_ptr || !entity_id || active_entities_.load(std::memory_order_acquire) == 0) return false;
+        if (!observers_ptr || !entity_id) return false;
         const uint32_t h = hash_entity_id(entity_id);
-        const size_t word = (h >> 6) & (kBloomWords - 1);
+        const size_t word = (h >> 6) & (kBloomWords - 1u);
         const uint64_t bit = uint64_t{1} << (h & 63u);
-        for (int attempt = 0; attempt < 4; ++attempt) {
+        for (int attempt = 0; attempt < 1024; ++attempt) {
             const uint64_t tag = current_.load(std::memory_order_acquire);
-            const uint32_t idx = static_cast<uint32_t>(tag & 3u);
+            if ((tag & kHasItemsBit) == 0) return false;
+            const uint32_t idx = static_cast<uint32_t>(tag & kIdxMask);
             const Slot& s = slots_[idx];
+            const uint64_t seq1 = s.seq.load(std::memory_order_acquire);
+            if ((seq1 & 1ull) != 0) continue;
             const bool bloom_hit = (s.observers_ptr.load(std::memory_order_relaxed) == observers_ptr) &&
                                    ((s.bloom[word].load(std::memory_order_relaxed) & bit) != 0);
             if (!bloom_hit) {
-                if (current_.load(std::memory_order_acquire) != tag) continue;
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (s.seq.load(std::memory_order_relaxed) != seq1 || current_.load(std::memory_order_acquire) != tag)
+                    continue;
                 return false;
             }
-            s.readers.fetch_add(1, std::memory_order_acq_rel);
-            if (current_.load(std::memory_order_acquire) != tag) {
-                s.readers.fetch_sub(1, std::memory_order_release);
+            s.readers.fetch_add(1, std::memory_order_seq_cst);
+            if (current_.load(std::memory_order_seq_cst) != tag || s.seq.load(std::memory_order_acquire) != seq1) {
+                s.readers.fetch_sub(1, std::memory_order_acq_rel);
                 continue;
             }
             bool found = false;
@@ -518,16 +598,23 @@ public:
                     pos = (pos + 1u) & s.mask;
                 }
             }
-            s.readers.fetch_sub(1, std::memory_order_release);
+            s.readers.fetch_sub(1, std::memory_order_acq_rel);
             if (found && out_range) *out_range = range;
             return found;
         }
         return false;
     }
 
+#ifdef KILN_RELEVANCE_TEST_HOOKS
+    uint32_t test_current_slot() const noexcept { return static_cast<uint32_t>(current_.load(std::memory_order_acquire) & kIdxMask); }
+    void test_pin_slot(uint32_t idx) const noexcept { slots_[idx & kIdxMask].readers.fetch_add(1, std::memory_order_seq_cst); }
+    void test_unpin_slot(uint32_t idx) const noexcept { slots_[idx & kIdxMask].readers.fetch_sub(1, std::memory_order_acq_rel); }
+#endif
+
 private:
     struct Slot {
         mutable std::atomic<uint32_t> readers{0};
+        std::atomic<uint64_t> seq{0};
         std::atomic<uintptr_t> observers_ptr{0};
         uint32_t count = 0;
         uint32_t mask = 0;
@@ -535,7 +622,25 @@ private:
         std::vector<Bucket> table;
     };
 
-    std::mutex publish_mu_;
+    void reclaim_idle_slots_locked(uint32_t keep_idx) {
+        for (uint32_t i = 0; i < kSnapshotSlots; ++i) {
+            if (i == keep_idx) continue;
+            Slot& s = slots_[i];
+            if (s.table.capacity() <= kKeepTableCap) continue;
+            if (s.readers.load(std::memory_order_seq_cst) != 0) continue;
+            const uint64_t seq0 = s.seq.load(std::memory_order_relaxed);
+            s.seq.store(seq0 + 1ull, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);
+            std::vector<Bucket>().swap(s.table);
+            s.count = 0;
+            s.mask = 0;
+            s.observers_ptr.store(0, std::memory_order_relaxed);
+            std::atomic_thread_fence(std::memory_order_release);
+            s.seq.store(seq0 + 2ull, std::memory_order_release);
+        }
+    }
+
+    mutable std::mutex publish_mu_;
     Slot slots_[kSnapshotSlots];
     std::atomic<uint64_t> current_{0};
     std::atomic<uint32_t> active_entities_{0};

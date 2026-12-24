@@ -139,21 +139,27 @@ struct SimulatedPipeline {
         if (range_m > 0.0f && (faulted || !ensure_hooked())) return KILN_ERR_UNAVAILABLE;
         bool need_hook = false;
         const KilnResult rc = rules.set_template(owner, guid, range_m, warn, &need_hook);
-        if (rc == KILN_OK && !need_hook) snap.clear();
+        if (rc == KILN_OK && !need_hook) {
+            snap.clear();
+            hooked = false;
+        }
         return rc;
     }
     KilnResult set_registry(const uint8_t guid[16], float range_m, KilnOwner owner, bool* warn = nullptr) {
         if (range_m > 0.0f && (faulted || !ensure_hooked())) return KILN_ERR_UNAVAILABLE;
         bool need_hook = false;
         const KilnResult rc = rules.set_registry(guid, range_m, owner, warn, &need_hook);
-        if (rc == KILN_OK && !need_hook) snap.clear();
+        if (rc == KILN_OK && !need_hook) {
+            snap.clear();
+            hooked = false;
+        }
         return rc;
     }
     void run_path(bool avx2, const FakeTrack& trk, FakeMasks& masks, const int32_t pos[3], const FakeObservers& obs) {
         uint16_t prev_cur = 0xffffu;
         float range = 0.0f;
         bool matched = false;
-        if (hooked && !faulted && snap.active_entities() != 0) {
+        if (hooked && !faulted && !snap.empty()) {
             uint32_t eid = 0;
             std::memcpy(&eid, trk.bytes, 4);
             if (snap.lookup(reinterpret_cast<uintptr_t>(obs.bytes), eid, &range)) {
@@ -730,10 +736,16 @@ void test_player_join_leave_over16_destroyed_and_partial_hook_fail() {
         assert(p.snap.active_entities() == 0);
     }
 
-    // 4. Going quiet when last range is removed, and partial hook install failure preserving prior state.
+    // 4. Going quiet when last range is removed (unhooks and can re-hook), and partial hook install failure preserving prior state.
     {
+        assert(p.hooked);
         assert(p.set_template(5, g.data(), 0.0f) == KILN_OK);
-        assert(p.rules.active_count() == 0 && p.snap.active_entities() == 0);
+        assert(p.rules.active_count() == 0 && p.snap.empty() && p.snap.active_entities() == 0 && !p.hooked);
+        // Re-adding a rule re-hooks cleanly.
+        assert(p.set_template(5, g.data(), 280.0f) == KILN_OK);
+        assert(p.hooked && p.rules.active_count() == 1);
+        assert(p.set_template(5, g.data(), 0.0f) == KILN_OK);
+        assert(!p.hooked && p.rules.active_count() == 0);
 
         SimulatedPipeline fail_p{l};
         fail_p.hook_install_fails = true;
@@ -750,6 +762,187 @@ void test_player_join_leave_over16_destroyed_and_partial_hook_fail() {
                "failed hook install must preserve existing registry layer");
         // Clearing (0.0f) still works even after fault.
         assert(fail_p.set_template(5, g.data(), 0.0f) == KILN_OK);
+    }
+}
+
+void test_snapshot_edge_cases_reclamation_and_no_false_miss_tsan() {
+    std::printf("-- test_snapshot_edge_cases_reclamation_and_no_false_miss_tsan\n");
+    const uintptr_t obs = 0x55550000ull;
+
+    // 1. Entity id 0 and invalid ranges must be skipped without inflating active_entities().
+    {
+        EntitySnapshot snap;
+        const EntityRange bad_only[] = {
+            EntityRange{0u, 350.0f},
+            EntityRange{10u, 0.0f},
+            EntityRange{11u, -5.0f},
+            EntityRange{12u, std::numeric_limits<float>::quiet_NaN()},
+            EntityRange{13u, std::numeric_limits<float>::infinity()},
+        };
+        assert(snap.publish(obs, bad_only, sizeof(bad_only) / sizeof(bad_only[0])));
+        assert(snap.empty());
+        assert(snap.active_entities() == 0);
+        float r = 0.0f;
+        assert(!snap.lookup(obs, 0u, &r));
+
+        const EntityRange mixed[] = {
+            EntityRange{0u, 350.0f},
+            EntityRange{42u, 350.0f},
+            EntityRange{42u, 350.0f},  // duplicate id must count once
+            EntityRange{99u, 0.0f},
+        };
+        assert(snap.publish(obs, mixed, sizeof(mixed) / sizeof(mixed[0])));
+        assert(!snap.empty());
+        assert(snap.active_entities() == 1);
+        assert(snap.lookup(obs, 42u, &r) && r == 350.0f);
+        assert(!snap.lookup(obs, 0u, &r));
+    }
+
+    // 2. Partly filled AVX2 lane groups (1..15 observers, crossing the 8-lane boundary, sparse slot IDs).
+    {
+        const Layout l = make_layout();
+        FakeTrack trk;
+        trk.set(7001, 0, l);
+        int32_t pos[3] = {250, 0, 0};
+        for (uint8_t n : {uint8_t{1}, uint8_t{3}, uint8_t{7}, uint8_t{8}, uint8_t{9}, uint8_t{13}, uint8_t{15}}) {
+            FakeObservers fo;
+            fo.clear();
+            fo.set_count(n, l);
+            uint16_t expected_clear = 0;
+            for (uint8_t i = 0; i < n; ++i) {
+                const uint8_t slot = static_cast<uint8_t>(15u - i);
+                const int32_t px = (i % 2 == 0) ? 0 : 1000;  // even entries within 250 m of 300 m range
+                fo.set_entry(i, slot, px, 0, px, 0, 1.0f, l);
+                if (i % 2 == 0) expected_clear |= static_cast<uint16_t>(1u << slot);
+            }
+            FakeMasks m;
+            m.set(0xffffu, 0x2468u, l);
+            assert(apply_custom_range(m.cur_inv(), m.bytes, 0, pos, fo.bytes, l, 300.0f));
+            assert(m.cur_inv() == static_cast<uint16_t>(0xffffu & ~expected_clear));
+            assert(m.pred_inv(l) == 0x2468u);
+        }
+    }
+
+    // 3. Entity id 0 in SimulatedPipeline is never matched even with active rules.
+    {
+        const Layout l = make_layout();
+        SimulatedPipeline p{l};
+        const Guid g = make_guid(21);
+        FakeWorld world(l);
+        const uintptr_t ti = world.add_template(0, g, false, false);
+        world.put_entity(0, 777, ti);
+        assert(p.set_template(1, g.data(), 350.0f) == KILN_OK);
+        FakeObservers fo;
+        fo.clear();
+        fo.set_count(1, l);
+        fo.set_entry(0, 0, 0, 0, 0, 0, 1.0f, l);
+        world.sync_snapshot(p, fo);
+        FakeTrack trk_zero;
+        trk_zero.set(0u, 0, l);
+        FakeMasks m;
+        m.set(0xffffu, 0x1357u, l);
+        int32_t pos[3] = {250, 0, 0};
+        p.run_path(true, trk_zero, m, pos, fo);
+        assert((m.cur_inv() & 1u) == 1u);
+        assert(p.avx2_hits.load() == 0);
+    }
+
+    // 4. Bandwidth/animation warning thresholds (no refusal/cap, fires at >=50 creatures or >=400 pairs).
+    {
+        assert(!should_warn_many_creatures(0, 16));
+        assert(!should_warn_many_creatures(2, 16));
+        assert(!should_warn_many_creatures(24, 16));
+        assert(!should_warn_many_creatures(49, 1));
+        assert(should_warn_many_creatures(50, 0));
+        assert(should_warn_many_creatures(50, 1));
+        assert(should_warn_many_creatures(25, 16));
+        assert(should_warn_many_creatures(50, 16));
+    }
+
+    // 5. Table memory reclamation: after a spike of 2,000 entities and clear(), idle slot tables shrink back.
+    {
+        EntitySnapshot snap;
+        std::vector<EntityRange> big;
+        big.reserve(2000);
+        for (uint32_t i = 1; i <= 2000; ++i) big.push_back(EntityRange{i, 350.0f});
+        assert(snap.publish(obs, big.data(), big.size()));
+        assert(snap.active_entities() == 2000);
+        assert(snap.max_table_capacity() >= 4096);
+        snap.clear();
+        assert(snap.empty() && snap.active_entities() == 0);
+        assert(snap.max_table_capacity() <= kKeepTableCap);
+    }
+
+#ifdef KILN_RELEVANCE_TEST_HOOKS
+    // 6. Pinned-slot safety and guaranteed clear(): even when every slot is pinned, clear() succeeds immediately
+    //    and hides the stale snapshot; while non-current slots are pinned, publish() still uses free slots.
+    {
+        EntitySnapshot snap;
+        const EntityRange e1{101u, 300.0f};
+        const EntityRange e2{202u, 400.0f};
+        assert(snap.publish(obs, &e1, 1));
+        const uint32_t pinned_a = snap.test_current_slot();
+        snap.test_pin_slot(pinned_a);
+
+        // Two publishes while pinned_a is held must never overwrite pinned_a.
+        assert(snap.publish(obs, &e2, 1));
+        const uint32_t slot_b = snap.test_current_slot();
+        assert(slot_b != pinned_a);
+        assert(snap.publish(obs, &e1, 1));
+        const uint32_t slot_c = snap.test_current_slot();
+        assert(slot_c != pinned_a && slot_c != slot_b);
+
+        // Pin all remaining slots too: publish() fails cleanly, but clear() STILL succeeds immediately.
+        for (uint32_t i = 0; i < kSnapshotSlots; ++i) {
+            if (i != pinned_a) snap.test_pin_slot(i);
+        }
+        assert(!snap.publish(obs, &e2, 1));
+        snap.clear();
+        assert(snap.empty());
+        assert(snap.active_entities() == 0);
+        float r = 0.0f;
+        assert(!snap.lookup(obs, 101u, &r));
+        assert(!snap.lookup(obs, 202u, &r));
+
+        for (uint32_t i = 0; i < kSnapshotSlots; ++i) snap.test_unpin_slot(i);
+        assert(snap.publish(obs, &e2, 1));
+        assert(snap.lookup(obs, 202u, &r) && r == 400.0f);
+    }
+#endif
+
+    // 7. Zero false misses under continuous writer churn (TSan): entity 1001 is present in EVERY published snapshot
+    //    while the writer rotates through all 8 slots hundreds of times; readers must NEVER see a false miss!
+    {
+        EntitySnapshot snap;
+        const EntityRange init[2] = {{1001u, 350.0f}, {2000u, 300.0f}};
+        assert(snap.publish(obs, init, 2));
+
+        std::atomic<bool> stop{false};
+        std::atomic<uint64_t> lookups{0};
+        std::vector<std::thread> readers;
+        for (int t = 0; t < 4; ++t) {
+            readers.emplace_back([&] {
+                uint64_t n = 0;
+                while (!stop.load(std::memory_order_acquire)) {
+                    float r = 0.0f;
+                    const bool hit = snap.lookup(obs, 1001u, &r);
+                    assert(hit && r == 350.0f && "persistent entity must never suffer a false Bloom or table miss");
+                    ++n;
+                }
+                lookups.fetch_add(n, std::memory_order_relaxed);
+            });
+        }
+        for (uint32_t step = 1; step <= 2000; ++step) {
+            const EntityRange batch[3] = {
+                {1001u, 350.0f},
+                {2000u + step, 275.0f},
+                {5000u + (step & 31u), 320.0f},
+            };
+            assert(snap.publish(obs, batch, 3));
+        }
+        stop.store(true, std::memory_order_release);
+        for (auto& th : readers) th.join();
+        assert(lookups.load() > 0);
     }
 }
 
@@ -807,6 +1000,7 @@ int main() {
     test_concurrent_workers_tsan();
     test_concurrent_writers_and_readers_tsan();
     test_player_join_leave_over16_destroyed_and_partial_hook_fail();
+    test_snapshot_edge_cases_reclamation_and_no_false_miss_tsan();
     bench_one_creature_16_players();
     std::printf("relevance_range_test: PASS\n");
     return 0;

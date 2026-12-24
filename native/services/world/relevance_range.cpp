@@ -43,15 +43,25 @@ std::atomic<bool> g_hooked{false};
 std::atomic<bool> g_faulted{false};
 std::atomic<const char*> g_fault_why{nullptr};
 std::atomic<bool> g_row_dirty{false};
+std::atomic<bool> g_unhook_due{false};
+std::atomic<bool> g_warned_many_creatures{false};
 std::mutex g_hook_mu;
+gf::Subscription g_sub_obs;
+gf::Subscription g_sub_sc_b;
+gf::Subscription g_sub_sc_a;
+gf::Subscription g_sub_av_b;
+gf::Subscription g_sub_av_a;
+KilnHandle g_retire_handle = 0;
 
-// Per-world cached template resolutions (accessed only on the server thread inside ObserverList After).
+// Per-world cached template resolutions (serialized by g_cache_mu across ObserverList After and world stop).
+std::mutex g_cache_mu;
 uintptr_t g_cache_world = 0;
 uint64_t g_cache_rule_rev = ~0ull;
 uint32_t g_cache_tmap_count = 0;
 std::vector<kw_rel::ActiveRule> g_scratch_rules;
 std::vector<kw_rel::ResolvedTemplate> g_cached_targets;
 std::vector<kw_rel::EntityRange> g_scratch_entities;
+std::atomic<uintptr_t> g_last_pre_world{0};
 
 std::atomic<uint64_t> c_scalar_hits{0};
 std::atomic<uint64_t> c_avx2_hits{0};
@@ -112,6 +122,7 @@ void trip_fault(const char* why, unsigned long code) {
     g_fault_why.store(why, std::memory_order_release);
     if (!g_faulted.exchange(true, std::memory_order_acq_rel)) {
         g_snap.clear();
+        g_unhook_due.store(true, std::memory_order_release);
         g_row_dirty.store(true, std::memory_order_release);
         if (code)
             KW_E("world.relevance_range: %s (exception 0x%08lx); visibilityRange is off until restart", why, code);
@@ -120,18 +131,62 @@ void trip_fault(const char* why, unsigned long code) {
     }
 }
 
+void reset_cache_and_shrink() {
+    std::lock_guard lock(g_cache_mu);
+    g_cache_world = 0;
+    g_cache_rule_rev = ~0ull;
+    g_cache_tmap_count = 0;
+    std::vector<kw_rel::ResolvedTemplate>().swap(g_cached_targets);
+    std::vector<kw_rel::EntityRange>().swap(g_scratch_entities);
+    std::vector<kw_rel::ActiveRule>().swap(g_scratch_rules);
+}
+
+// Unsubscribes all 5 game_functions callbacks when no custom rules remain (or after a fault), so
+// game_functions_core bypasses subscriber dispatch in one relaxed load. Physical detours stay installed and
+// re-subscribing later reuses them without suspending threads or taking new link slots.
+void unhook_if_quiet(bool force = false) {
+    if (!g_hooked.load(std::memory_order_acquire)) return;
+    if (!force && g_rules.active_count() > 0 && !g_faulted.load(std::memory_order_acquire)) return;
+    gf::Subscription s_obs, s_sc_b, s_sc_a, s_av_b, s_av_a;
+    bool did_unhook = false;
+    {
+        std::lock_guard lock(g_hook_mu);
+        if (!force && g_rules.active_count() > 0 && !g_faulted.load(std::memory_order_acquire)) return;
+        if (g_hooked.load(std::memory_order_relaxed)) {
+            s_obs = std::move(g_sub_obs);
+            s_sc_b = std::move(g_sub_sc_b);
+            s_sc_a = std::move(g_sub_sc_a);
+            s_av_b = std::move(g_sub_av_b);
+            s_av_a = std::move(g_sub_av_a);
+            g_hooked.store(false, std::memory_order_release);
+            did_unhook = true;
+        }
+    }
+    // Destroy moved subscriptions outside g_hook_mu, then report capability row outside any lock.
+    s_obs = {};
+    s_sc_b = {};
+    s_sc_a = {};
+    s_av_b = {};
+    s_av_a = {};
+    if (did_unhook && !force) report_row();
+}
+
 // ---- SEH-guarded bodies (no C++ objects with destructors or mutex locks in these frames) ---------------------------
 
 struct RefreshCtx {
     uintptr_t storage;
+    uintptr_t observers;
     bool rules_changed;
     uint32_t tmap_count;
+    uint32_t observer_count;
     bool ok;
 };
 
 void refresh_body(void* arg) {
     auto& x = *static_cast<RefreshCtx*>(arg);
     g_scratch_entities.clear();
+    const uint8_t raw_obs = kw_rel::read_raw<uint8_t>(reinterpret_cast<const uint8_t*>(x.observers), g_lay.observers_count);
+    x.observer_count = raw_obs < kw_rel::kMaxObservers ? static_cast<uint32_t>(raw_obs) : kw_rel::kMaxObservers;
     const uintptr_t registry = *reinterpret_cast<const uintptr_t*>(x.storage);
     if (!registry) {
         x.tmap_count = 0;
@@ -228,44 +283,58 @@ void on_observers_after(gf::world::observerList::AfterEvent& ev) {
     if (ev.unwinding() || ev.cancelled() || g_faulted.load(std::memory_order_relaxed)) return;
     if (!ev.storage || !is_server_storage(ev.storage)) return;
     if (g_rules.active_count() == 0) {
-        if (g_snap.active_entities() != 0) g_snap.clear();
+        if (!g_snap.empty()) g_snap.clear();
         return;
     }
     const uintptr_t obs = reinterpret_cast<uintptr_t>(ev.block);
     if (!obs) return;
 
     const uintptr_t storage = reinterpret_cast<uintptr_t>(ev.storage);
-    const uint64_t rev = g_rules.revision();
-    bool rules_changed = false;
-    uint64_t pulled_rev = g_cache_rule_rev;
-    if (g_cache_world != storage || g_cache_rule_rev != rev) {
-        g_rules.active_rules(g_scratch_rules, &pulled_rev);
-        rules_changed = true;
-    }
-    if (g_scratch_entities.capacity() < 64) g_scratch_entities.reserve(64);
-    if (g_cached_targets.capacity() < 16) g_cached_targets.reserve(16);
+    size_t entity_count = 0;
+    uint32_t observer_count = 0;
+    {
+        std::lock_guard cache_lock(g_cache_mu);
+        const uint64_t rev = g_rules.revision();
+        bool rules_changed = false;
+        uint64_t pulled_rev = g_cache_rule_rev;
+        if (g_cache_world != storage || g_cache_rule_rev != rev) {
+            g_rules.active_rules(g_scratch_rules, &pulled_rev);
+            rules_changed = true;
+        }
+        if (g_scratch_entities.capacity() < 64) g_scratch_entities.reserve(64);
+        if (g_cached_targets.capacity() < 16) g_cached_targets.reserve(16);
 
-    RefreshCtx ctx{storage, rules_changed, 0, false};
-    unsigned long code = 0;
-    if (!seh_call(&refresh_body, &ctx, &code)) {
-        trip_fault("ObserverList after-hook faulted", code);
-        return;
+        RefreshCtx ctx{storage, obs, rules_changed, 0, 0, false};
+        unsigned long code = 0;
+        if (!seh_call(&refresh_body, &ctx, &code)) {
+            trip_fault("ObserverList after-hook faulted", code);
+            return;
+        }
+        if (!ctx.ok) {
+            trip_fault("server template or entity map layout disagreed at runtime", 0);
+            return;
+        }
+        g_cache_world = storage;
+        g_cache_rule_rev = pulled_rev;
+        g_cache_tmap_count = ctx.tmap_count;
+        entity_count = g_scratch_entities.size();
+        observer_count = ctx.observer_count;
+        g_snap.publish(obs, g_scratch_entities.data(), entity_count);
     }
-    if (!ctx.ok) {
-        trip_fault("server template or entity map layout disagreed at runtime", 0);
-        return;
-    }
-    g_cache_world = storage;
-    g_cache_rule_rev = pulled_rev;
-    g_cache_tmap_count = ctx.tmap_count;
-    g_snap.publish(obs, g_scratch_entities.data(), g_scratch_entities.size());
     c_observer_scans.fetch_add(1, std::memory_order_relaxed);
+    if (kw_rel::should_warn_many_creatures(entity_count, observer_count) &&
+        !g_warned_many_creatures.exchange(true, std::memory_order_acq_rel)) {
+        KW_W("world.relevance_range: %zu live creature(s) have a custom visibilityRange with %u active player(s): "
+             "Kiln applies it as asked, but many far-visible creatures multiply replication traffic (roughly 1.5-4.8 KB/s "
+             "per moving creature per player) and client animation CPU (50 creatures x 16 players can use ~1.2-3.8 MB/s "
+             "server upload and ~1.5-4 ms/frame client CPU; see docs/kiln/modding/limits.md)",
+             entity_count, observer_count);
+    }
 }
 
 void relevance_before_common(const void* track, const void* masks, const void* observers) {
     t_pending.valid = false;
-    if (!track || !masks || !observers || g_faulted.load(std::memory_order_relaxed) || g_snap.active_entities() == 0)
-        return;
+    if (!track || !masks || !observers || g_faulted.load(std::memory_order_relaxed) || g_snap.empty()) return;
     BeforeReadCtx ctx{track, masks, observers, 0xffffu, 0.0f, false};
     unsigned long code = 0;
     if (!seh_call(&before_read_body, &ctx, &code)) {
@@ -318,41 +387,50 @@ void on_avx2_after(gf::world::relevanceAvx2::AfterEvent& ev) {
 // If any subscribe fails, RAII Subscription destructors roll back partial hooks and world.relevance_range turns off.
 bool ensure_hooked() {
     if (g_hooked.load(std::memory_order_acquire)) return !g_faulted.load(std::memory_order_acquire);
-    std::lock_guard lock(g_hook_mu);
-    if (g_hooked.load(std::memory_order_relaxed)) return !g_faulted.load(std::memory_order_acquire);
-    if (!g_have || g_faulted.load(std::memory_order_acquire)) return false;
+    bool need_report = false;
+    bool ok = false;
+    {
+        std::lock_guard lock(g_hook_mu);
+        if (g_hooked.load(std::memory_order_relaxed)) return !g_faulted.load(std::memory_order_acquire);
+        if (!g_have || g_faulted.load(std::memory_order_acquire)) return false;
 
-    auto s_obs = gf::world::observerList::after(g_owner, &on_observers_after, 0, 0, "world/ObserverList.relevance_range");
-    auto s_sc_b = gf::world::relevanceScalar::before(g_owner, &on_scalar_before, 0, 0, "world/RelevanceScalar.before");
-    auto s_sc_a = gf::world::relevanceScalar::after(g_owner, &on_scalar_after, 0, 0, "world/RelevanceScalar.after");
-    auto s_av_b = gf::world::relevanceAvx2::before(g_owner, &on_avx2_before, 0, 0, "world/RelevanceAvx2.before");
-    auto s_av_a = gf::world::relevanceAvx2::after(g_owner, &on_avx2_after, 0, 0, "world/RelevanceAvx2.after");
+        auto s_obs = gf::world::observerList::after(g_owner, &on_observers_after, 0, 0, "world/ObserverList.relevance_range");
+        auto s_sc_b = gf::world::relevanceScalar::before(g_owner, &on_scalar_before, 0, 0, "world/RelevanceScalar.before");
+        auto s_sc_a = gf::world::relevanceScalar::after(g_owner, &on_scalar_after, 0, 0, "world/RelevanceScalar.after");
+        auto s_av_b = gf::world::relevanceAvx2::before(g_owner, &on_avx2_before, 0, 0, "world/RelevanceAvx2.before");
+        auto s_av_a = gf::world::relevanceAvx2::after(g_owner, &on_avx2_after, 0, 0, "world/RelevanceAvx2.after");
 
-    if (!s_obs || !s_sc_b || !s_sc_a || !s_av_b || !s_av_a) {
-        KW_E("world.relevance_range: hook subscribe failed (obs=%d sc_b=%d sc_a=%d av_b=%d av_a=%d)",
-             static_cast<int>(s_obs.status()), static_cast<int>(s_sc_b.status()), static_cast<int>(s_sc_a.status()),
-             static_cast<int>(s_av_b.status()), static_cast<int>(s_av_a.status()));
-        trip_fault("one of the relevance hooks did not go in (see kiln.log)", 0);
-        report_row();
-        return false;
+        if (!s_obs || !s_sc_b || !s_sc_a || !s_av_b || !s_av_a) {
+            KW_E("world.relevance_range: hook subscribe failed (obs=%d sc_b=%d sc_a=%d av_b=%d av_a=%d)",
+                 static_cast<int>(s_obs.status()), static_cast<int>(s_sc_b.status()), static_cast<int>(s_sc_a.status()),
+                 static_cast<int>(s_av_b.status()), static_cast<int>(s_av_a.status()));
+            trip_fault("one of the relevance hooks did not go in (see kiln.log)", 0);
+            need_report = true;
+            ok = false;
+        } else {
+            g_sub_obs = std::move(s_obs);
+            g_sub_sc_b = std::move(s_sc_b);
+            g_sub_sc_a = std::move(s_sc_a);
+            g_sub_av_b = std::move(s_av_b);
+            g_sub_av_a = std::move(s_av_a);
+            g_hooked.store(true, std::memory_order_release);
+            KW_I("world.relevance_range: hooked ObserverList, RelevanceScalar and RelevanceAvx2 (custom visibilityRange active)");
+            need_report = true;
+            ok = true;
+        }
     }
-
-    s_obs.detach();
-    s_sc_b.detach();
-    s_sc_a.detach();
-    s_av_b.detach();
-    s_av_a.detach();
-    g_hooked.store(true, std::memory_order_release);
-    KW_I("world.relevance_range: hooked ObserverList, RelevanceScalar and RelevanceAvx2 (first custom visibilityRange)");
-    report_row();
-    return true;
+    if (need_report) report_row();
+    return ok;
 }
 
 void KILN_CALL on_owner_retiring(KilnOwner owner, void*) {
     if (const uint32_t n = g_rules.clear_owner(owner)) {
         KW_I("world.relevance_range: owner %llu retired; cleared %u template visibilityRange layer(s)",
              static_cast<unsigned long long>(owner), n);
-        if (g_rules.active_count() == 0) g_snap.clear();
+        if (g_rules.active_count() == 0) {
+            g_snap.clear();
+            g_unhook_due.store(true, std::memory_order_release);
+        }
     }
 }
 
@@ -379,13 +457,19 @@ KilnResult KILN_CALL r_set_template(KilnOwner owner, const uint8_t guid[16], flo
     const KilnResult rc = g_rules.set_template(owner, guid, range_meters, &warn_large, &need_hook);
     if (rc != KILN_OK) return rc;
     if (warn_large) warn_large_range(owner, range_meters);
-    if (!need_hook) g_snap.clear();
+    if (!need_hook) {
+        g_snap.clear();
+        unhook_if_quiet();
+    }
     return KILN_OK;
 }
 
 KilnResult KILN_CALL r_clear_owner(KilnOwner owner) {
     if (!tick_thread()) return KILN_ERR_WRONG_THREAD;
-    if (g_rules.clear_owner(owner) > 0 && g_rules.active_count() == 0) g_snap.clear();
+    if (g_rules.clear_owner(owner) > 0 && g_rules.active_count() == 0) {
+        g_snap.clear();
+        unhook_if_quiet();
+    }
     return KILN_OK;
 }
 
@@ -401,7 +485,10 @@ KilnResult KILN_CALL r_set_registry(const uint8_t guid[16], float range_meters, 
     const KilnResult rc = g_rules.set_registry(guid, range_meters, owner, &warn_large, &need_hook);
     if (rc != KILN_OK) return rc;
     if (warn_large) warn_large_range(owner, range_meters);
-    if (!need_hook) g_snap.clear();
+    if (!need_hook) {
+        g_snap.clear();
+        unhook_if_quiet();
+    }
     return KILN_OK;
 }
 
@@ -521,10 +608,9 @@ void relevance_range_resolve() {
     if (g_api && g_api->service) {
         const auto* hooks = static_cast<const KilnHooksApi*>(
             g_api->service(KilnStr{KILN_HOOKS_SERVICE, sizeof(KILN_HOOKS_SERVICE) - 1}, KILN_HOOKS_VERSION));
-        KilnHandle h = 0;
         if (!hooks || hooks->header.size < offsetof(KilnHooksApi, unsubscribe_owner_retiring) + sizeof(void*) ||
             !hooks->subscribe_owner_retiring ||
-            hooks->subscribe_owner_retiring(g_owner, &on_owner_retiring, nullptr, &h) != KILN_OK)
+            hooks->subscribe_owner_retiring(g_owner, &on_owner_retiring, nullptr, &g_retire_handle) != KILN_OK)
             KW_W("world.relevance_range: no owner-retiring observer here; template layers clear only via clear_owner");
     }
 }
@@ -536,16 +622,38 @@ void relevance_range_ready() {
 }
 
 void relevance_range_pre() {
+    const uintptr_t w = g_world.load(std::memory_order_acquire);
+    const uintptr_t prev = g_last_pre_world.exchange(w, std::memory_order_acq_rel);
+    if (prev && prev != w) {
+        g_snap.clear();
+        reset_cache_and_shrink();
+        g_warned_many_creatures.store(false, std::memory_order_release);
+    }
+    if (g_unhook_due.exchange(false, std::memory_order_acq_rel)) unhook_if_quiet();
     if (g_row_dirty.exchange(false, std::memory_order_acq_rel)) report_row();
 }
 
 void relevance_range_world_event(const KilnWorldEvent* event) {
     if (!event || event->kind != KILN_WORLD_SERVER || event->event != KILN_WORLD_STOPPING) return;
     g_snap.clear();
-    g_cache_world = 0;
-    g_cache_rule_rev = ~0ull;
-    g_cache_tmap_count = 0;
-    g_cached_targets.clear();
+    reset_cache_and_shrink();
+    g_warned_many_creatures.store(false, std::memory_order_release);
+    if (g_unhook_due.exchange(false, std::memory_order_acq_rel)) unhook_if_quiet();
+}
+
+void relevance_range_shutdown() {
+    if (g_retire_handle && g_api && g_api->service) {
+        const auto* hooks = static_cast<const KilnHooksApi*>(
+            g_api->service(KilnStr{KILN_HOOKS_SERVICE, sizeof(KILN_HOOKS_SERVICE) - 1}, KILN_HOOKS_VERSION));
+        if (hooks && hooks->header.size >= offsetof(KilnHooksApi, unsubscribe_owner_retiring) + sizeof(void*) &&
+            hooks->unsubscribe_owner_retiring) {
+            hooks->unsubscribe_owner_retiring(g_retire_handle);
+        }
+        g_retire_handle = 0;
+    }
+    g_snap.clear();
+    unhook_if_quiet(/*force=*/true);
+    reset_cache_and_shrink();
 }
 
 KilnResult relevance_range_register(const KilnApi* api, KilnOwner owner) {
