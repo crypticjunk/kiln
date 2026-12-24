@@ -1296,6 +1296,12 @@ bool foreign_login_reset_call() {
     return hooks->code_state(call, static_cast<size_t>(span), &state, &generation) == KILN_OK && state == KILN_CODE_FOREIGN;
 }
 
+// Kept out of handle_failed_check so clang-cl /EHa never mixes C++ EH destructors with __try/__except in one frame.
+void enqueue_reset_notice(const void* u) {
+    std::lock_guard lock(g_strip_mu);
+    if (g_reset_notice_pending.size() < 64) g_reset_notice_pending.push_back(reinterpret_cast<uintptr_t>(u));
+}
+
 // The check judged and said no: kiln.log says why. kiln#395: a "not linked to a root" is answered by rescue_list first, and then
 // becomes the game's own "not ready yet" (as on_login_before answers its waits): the caller keeps `initialized` 0, resets nothing
 // and asks again next step, with every mod's hook in the check.
@@ -1345,10 +1351,8 @@ void handle_failed_check(uint8_t* out, uint8_t* iter) {
         out[8] = 0;
         return;
     }
-    if (rebuilt && connected && levels && !foreign && !shadow::record_login_reset_notice(u)) {
-        std::lock_guard lock(g_strip_mu);
-        if (g_reset_notice_pending.size() < 64) g_reset_notice_pending.push_back(reinterpret_cast<uintptr_t>(u));
-    }
+    if (rebuilt && connected && levels && !foreign && !shadow::record_login_reset_notice(u))
+        enqueue_reset_notice(u);
     SW("the game's join check rejected a character's tree (%u nodes): %s; %s", count,
        !rebuilt ? "a node id the tree does not know" : !connected ? "some nodes are not linked to a root (an admin force unlock?)"
        : !levels ? "a level above a node's maxLevel" : "it costs more than the character's skill points",
