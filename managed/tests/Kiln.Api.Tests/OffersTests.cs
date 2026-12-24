@@ -21,9 +21,9 @@ internal sealed class FakeOfferWorld : IOfferWorld
     public WorldPosition? Position(uint e) => Positions.TryGetValue(e, out var p) ? p : null;
     public EntityRef Reference(uint e) => Exists(e) ? new(new EntityId(e), Serials.GetValueOrDefault(e)) : EntityRef.None;
 
-    public (uint Sequence, uint Verb)? ReadRuntime(uint e) =>
+    public (uint Sequence, uint Verb, uint Id)? ReadRuntime(uint e) =>
         Entities.TryGetValue(e, out var c) && c.TryGetValue(Offers.InteractionOfferRuntime, out var b)
-            ? (BitConverter.ToUInt32(b, 8), BitConverter.ToUInt32(b, 16))
+            ? (BitConverter.ToUInt32(b, 8), BitConverter.ToUInt32(b, 16), BitConverter.ToUInt32(b, 40))
             : null;
 
     public int Change(ulong owner, uint e, uint h, byte[]? data, bool add)
@@ -104,7 +104,7 @@ public sealed class OffersTests : KilnTest
         Run();
         Assert.All(Three, h => Assert.True(_w.Has(Prop, h)));
         Assert.Equal(OfferStatus.Active, As(mod, () => Offers.Status(new EntityId(Prop))));
-        Assert.Equal((OfferSequences.Touch, OfferVerbs.Talk), _w.ReadRuntime(Prop));
+        Assert.Equal((OfferSequences.Touch, OfferVerbs.Talk, 0u), _w.ReadRuntime(Prop));
         Assert.Equal(36, _w.Entities[Prop][Offers.CheckPlayerInRange][0]);  // 32 m and the game's margin
         // another mod sees no offer of its own
         Assert.False(As(NewMod("b"), () => Offers.IsActive(new EntityId(Prop))));
@@ -306,6 +306,177 @@ public sealed class OffersTests : KilnTest
         Assert.True(Backend.Logged("did not land"));
         Assert.False(As(mod, () => Offers.IsActive(new EntityId(600))));
         Assert.Empty(Offers.List());
+    }
+
+    // ------------------------------------------------------------------------------------------- Replace ----
+
+    /// <summary>The offer id the game would carry in an accept of what is on the entity now.</summary>
+    private uint OfferId(uint e = Prop) => _w.ReadRuntime(e)!.Value.Id;
+
+    private void Active(ModContext mod, Action<OfferAccepted> handler, uint verb = OfferVerbs.Talk)
+    {
+        As(mod, () => Offers.Add(new EntityId(Prop), null, verb, handler));
+        _w.EndStep();
+        Run();
+    }
+
+    [Fact]
+    public void Replace_takes_the_old_offer_off_and_puts_the_new_one_on_without_waiting()
+    {
+        var mod = NewMod("a");
+        var got = new List<string>();
+        Active(mod, _ => got.Add("old"));
+        var old = OfferId();
+
+        As(mod, () => Offers.Replace(new EntityId(Prop), "Ride", 0, _ => got.Add("new")));
+        Assert.Equal(OfferStatus.Pending, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.True(As(mod, () => Offers.IsActive(new EntityId(Prop))));
+        Assert.Equal(Offers.CustomVerbId("Ride"), Assert.Single(Offers.List()).Verb);  // what it is to be
+        // an accept of the old one that was on its way goes to nobody
+        Offers.OnAccepted(7, Prop, old);
+        Assert.Empty(got);
+
+        for (var i = 0; i < 6 && As(mod, () => Offers.Status(new EntityId(Prop))) == OfferStatus.Pending; i++)
+        {
+            _w.EndStep();
+            Run();
+            Offers.OnAccepted(7, Prop, old);
+        }
+        Assert.Equal(OfferStatus.Active, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.All(Three, h => Assert.True(_w.Has(Prop, h)));
+        Assert.Equal(Offers.CustomVerbId("Ride"), _w.ReadRuntime(Prop)!.Value.Verb);
+        Assert.Empty(got);
+        // the new one counts on, so the game declines an old press, and an old accept that arrives late is nobody's
+        Assert.True(OfferId() > old);
+        Offers.OnAccepted(7, Prop, old);
+        Assert.Empty(got);
+        Offers.OnAccepted(7, Prop, OfferId());
+        Assert.Equal(["new"], got);
+        Assert.Equal(1, Assert.Single(Offers.List()).Accepts);
+    }
+
+    [Fact]
+    public void Replace_after_an_accept_counts_on_from_the_games_own_count()
+    {
+        var mod = NewMod("a");
+        Active(mod, _ => { });
+        BitConverter.TryWriteBytes(_w.Entities[Prop][Offers.InteractionOfferRuntime].AsSpan(40), 41u);  // accepted 41 times
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => { }));
+        for (var i = 0; i < 4; i++) { _w.EndStep(); Run(); }
+        Assert.Equal(42u, OfferId());
+        // and on again
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Read, _ => { }));
+        for (var i = 0; i < 4; i++) { _w.EndStep(); Run(); }
+        Assert.Equal(43u, OfferId());
+    }
+
+    [Fact]
+    public void Replace_with_the_same_words_changes_only_the_handler()
+    {
+        var mod = NewMod("a");
+        var got = new List<string>();
+        Active(mod, _ => got.Add("old"));
+        _w.Log.Clear();
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Talk, _ => got.Add("new")));
+        Assert.Empty(_w.Queue);
+        Assert.Equal(OfferStatus.Active, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Offers.OnAccepted(7, Prop, OfferId());
+        Assert.Equal(["new"], got);
+        Assert.Empty(_w.Log);
+        // other options are another offer: they would be lost otherwise
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Talk, _ => got.Add("near"),
+            new OfferOptions { RangeMeters = 5 }));
+        Assert.Equal(OfferStatus.Pending, As(mod, () => Offers.Status(new EntityId(Prop))));
+        for (var i = 0; i < 4; i++) { _w.EndStep(); Run(); }
+        Assert.Equal(9, _w.Entities[Prop][Offers.CheckPlayerInRange][0]);  // 5 m and the game's margin
+    }
+
+    [Fact]
+    public void Replace_takes_the_last_call_also_after_Remove_and_before_the_first_one_landed()
+    {
+        var mod = NewMod("a");
+        var got = new List<string>();
+        // before the components of the first landed
+        As(mod, () => Offers.Add(new EntityId(Prop), null, OfferVerbs.Talk, _ => got.Add("one")));
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => got.Add("two")));
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Read, _ => got.Add("three")));
+        Assert.Equal(OfferStatus.Pending, As(mod, () => Offers.Status(new EntityId(Prop))));
+        for (var i = 0; i < 6; i++) { _w.EndStep(); Run(); }
+        Assert.Equal(OfferStatus.Active, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.Equal(OfferVerbs.Read, _w.ReadRuntime(Prop)!.Value.Verb);
+        Offers.OnAccepted(7, Prop, OfferId());
+        Assert.Equal(["three"], got);
+
+        // right after Remove, where TryAdd still refuses
+        Assert.True(As(mod, () => Offers.Remove(new EntityId(Prop))));
+        Assert.Contains("still being taken off", As(mod, () => Try(Prop, OfferVerbs.Open)));
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Sit, _ => got.Add("four")));
+        // the same again is the same offer: only the handler
+        Assert.Equal("", As(mod, () => Try(Prop, OfferVerbs.Sit)));
+        Assert.Contains("remove it first", As(mod, () => Try(Prop, OfferVerbs.Read)));
+        for (var i = 0; i < 6; i++) { _w.EndStep(); Run(); }
+        Assert.Equal(OfferVerbs.Sit, _w.ReadRuntime(Prop)!.Value.Verb);
+    }
+
+    [Fact]
+    public void Remove_and_unload_drop_a_waiting_replacement()
+    {
+        var mod = NewMod("a");
+        Active(mod, _ => { });
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => { }));
+        Assert.True(As(mod, () => Offers.Remove(new EntityId(Prop))));
+        Assert.Equal(OfferStatus.Removing, As(mod, () => Offers.Status(new EntityId(Prop))));
+        for (var i = 0; i < 6; i++) { _w.EndStep(); Run(); }
+        Assert.All(Three, h => Assert.False(_w.Has(Prop, h)));
+        Assert.Empty(Offers.List());
+
+        Active(mod, _ => { });
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => { }));
+        mod.Retire();
+        for (var i = 0; i < 6; i++) { _w.EndStep(); Run(); }
+        Assert.All(Three, h => Assert.False(_w.Has(Prop, h)));
+        Assert.Empty(Offers.List());
+        Assert.False(Offers.Wanted);
+    }
+
+    [Fact]
+    public void Replace_adds_where_nothing_is_and_refuses_what_Add_refuses()
+    {
+        var a = NewMod("a");
+        var b = NewMod("b");
+        _w.Spawn(2, Offers.InteractionOfferRuntime);  // a chest
+        Assert.Equal("", As(a, () => TryReplace(Prop)));
+        Assert.Equal(3, _w.Queue.Count);
+        Assert.Contains("another mod's offer", As(b, () => TryReplace(Prop, OfferVerbs.Open)));
+        Assert.Throws<InvalidOperationException>(() => As(b, () => Offers.Replace(new EntityId(Prop), null, 0, _ => { })));
+        Assert.Contains("own offer from the game", As(a, () => TryReplace(2)));
+        Assert.Contains("does not exist", As(a, () => TryReplace(999)));
+        Assert.Throws<ArgumentException>(() => As(a, () => Offers.Replace(new EntityId(Prop), "", 0, _ => { })));
+        // a refused replacement leaves the old one as it was
+        _w.EndStep();
+        Run();
+        Assert.Equal(OfferStatus.Active, As(a, () => Offers.Status(new EntityId(Prop))));
+        Assert.Equal(OfferVerbs.Use, _w.ReadRuntime(Prop)!.Value.Verb);
+    }
+
+    [Fact]
+    public void A_replacement_the_game_leaves_no_room_for_is_logged()
+    {
+        var mod = NewMod("a");
+        Active(mod, _ => { });
+        As(mod, () => Offers.Replace(new EntityId(Prop), null, OfferVerbs.Open, _ => { }));
+        _w.EndStep();
+        _w.Entities[Prop][Offers.InteractionOfferRuntime] = new byte[56];  // the game put its own offer there
+        for (var i = 0; i < Offers.VerifySteps + 2; i++) { Run(); _w.EndStep(); }  // the removal is given up
+        Assert.True(Backend.Logged("could not be put on"));
+        Assert.Equal(OfferStatus.None, As(mod, () => Offers.Status(new EntityId(Prop))));
+        Assert.Empty(Offers.List());
+    }
+
+    private static string TryReplace(uint e, uint verb = OfferVerbs.Use)
+    {
+        Offers.TryReplace(new EntityId(e), null, verb, _ => { }, out var why);
+        return why;
     }
 
     [Fact]
