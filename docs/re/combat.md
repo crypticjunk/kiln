@@ -676,10 +676,12 @@ five exes; `@combat/DamageHit.player`): `(rootSource - 1) <= limit`. No 1023 cei
   same for guarding creatures.
 - **A taken hit**: health change 0; stamina from the un-armoured damage sum times `staminaMod` (1.0 unconnected, `0x180923`)
   and the blocker's block modifiers of the hit's category; `HitEventFlags.WasBlocked`; `wasBlocked` written when connected
-  (`0x182504`). `BlockBroken` is not set here. With health change 0, kiln.combat reports neither a hurt nor a damaged event.
+  (`0x182504`). The apply (`0x1941d0`) takes the stamina, and sets `BlockBroken` in the HitEvent when none is left (`0x194c36`); the
+  health stays. With health change 0, kiln.combat reports neither a hurt nor a damaged event.
 - **What the other inputs cost.** `attackCategory` unconnected is `Other` (`0x180ae7`), and an empty mask makes the call do
   nothing. `canCrit` unconnected allows the crit roll of a damaging hit (`0x1815a4..0x1815bb`, roll `0x1819e7`) with the
-  attacker entity's critical chance.
+  attacker entity's critical chance. The attacker's `DamageMod` (where the root source is a player), its modifiers against kinds
+  of targets and the hit-from-behind factors apply as well; those of an attack category do not to `Other`.
 - **What `attacker` feeds**: the attacker stats (damage modifiers, critical chance), the guard angle, and the source
   transform at record `+0x108` (`0x1824bb`, the push-back's direction). The record's `rootSource` (`+0x90`) and `source`
   (`+0xA4`) come from the impact, not from this argument. So an entity without stats at a chosen place can strike for

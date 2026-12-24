@@ -4,7 +4,7 @@
 // target, Root = the attacker, its DamageSetup the amount in the kind's place: the game's applyDamage does the rest (resistances,
 // armour, guard, the damage number of the kind). A blockable hit (DamageOptions.Blockable, 33.31) runs where the blow comes from
 // instead, and the program's own entity strikes. Kiln.Combat TypedHits.cs completes the call's task from the hit's damaged event,
-// or from the program's wasBlocked (Blocked here).
+// known by its impact id, or from the program's wasBlocked (Read here).
 namespace Kiln;
 
 internal static class TypedHits
@@ -22,6 +22,7 @@ internal static class TypedHits
 
     private static byte[]? _blob;
     private static string? _refused;
+    private static int _warnedGone;
 
     /// <summary>Kiln.Combat's seam: set at Kiln.Abilities' startup.</summary>
     internal static void Install() => Combat.TypedHitRunner = Run;
@@ -61,14 +62,18 @@ internal static class TypedHits
         [StandInVariable] = r.Blockable == true,
     };
 
-    /// <summary>Runs the program for <paramref name="r"/>: the impact entity, the program's id, and the read of its wasBlocked.
-    /// It runs at the target; a blockable hit where the blow comes from (the entity is the striker then). Tick thread.</summary>
-    /// <exception cref="InvalidOperationException">No position for the target or the attacker, the registry is still loading, or the
-    /// program was refused.</exception>
-    internal static (EntityId Impact, uint Program, Func<bool>? Blocked) Run(TypedHitRequest r)
+    /// <summary>Runs the program for <paramref name="r"/>: the impact entity, the program's id, and the read of its instance. It runs
+    /// at the target; a blockable hit where the blow comes from (the entity is the striker then). Tick thread.</summary>
+    /// <exception cref="InvalidOperationException">No position for the target, the registry is still loading, or the program was
+    /// refused.</exception>
+    internal static (EntityId Impact, uint Program, Func<TypedHitRead>? Read) Run(TypedHitRequest r)
     {
         if (World.Position(r.Target) is not { } target) throw new InvalidOperationException($"Combat.DamageOfKind: {r.Target} has no position");
-        var at = At(r, target, World.Position);
+        var asked = r.Blockable;
+        (r, var at) = Place(r, target, World.Position);
+        if (asked != r.Blockable && Interlocked.Exchange(ref _warnedGone, 1) == 0)
+            Backend.Current.Log(0, LogLevel.Warn, $"Combat.DamageOfKind: the attacker {r.Attacker} of a blockable hit on {r.Target} has no position " +
+                "(it is gone), so no guard counts against the hit: name the place the blow comes from in BlockFrom. Said once.");
         if (EnsureProgram() is { } why) throw new InvalidOperationException($"Combat.DamageOfKind: {why}");
         var task = Abilities.RunProgram(Program, at, new ImpactOptions
         {
@@ -78,26 +83,27 @@ internal static class TypedHits
         });
         if (task.IsFaulted) throw new InvalidOperationException($"Combat.DamageOfKind: the hit was not sent: {task.Exception?.GetBaseException().Message}");
         var (impact, id) = (task.Result, Abilities.Programs.IdOf(Program));
-        return (impact, id, () => Blocked(impact, id));
+        return (impact, id, () => Read(impact, id));
     }
 
-    /// <summary>Where the program's entity is spawned: at the target; for a blockable hit where the blow comes from, since the
-    /// game reads the guard's angle from the striker's place (BlockFrom, else the attacker's).</summary>
-    internal static WorldPosition At(TypedHitRequest r, WorldPosition target, Func<EntityId, WorldPosition?> positionOf) =>
-        r.Blockable != true ? target
-        : r.From ?? positionOf(r.Attacker)
-          ?? throw new InvalidOperationException($"Combat.DamageOfKind: the attacker {r.Attacker} has no position: name the place the blow comes from in BlockFrom");
+    /// <summary>The hit as it runs, and where its entity is spawned: at the target; for a blockable hit where the blow comes from,
+    /// since the game reads the guard's angle from the striker's place (BlockFrom, else the attacker's). An attacker that is gone
+    /// has no direction: no guard counts then, as the game does it for a striker without a place.</summary>
+    internal static (TypedHitRequest Hit, WorldPosition At) Place(TypedHitRequest r, WorldPosition target, Func<EntityId, WorldPosition?> positionOf) =>
+        r.Blockable != true ? (r, target)
+        : (r.From ?? positionOf(r.Attacker)) is { } from ? (r, from)
+        : (r with { Blockable = false }, target);
 
-    /// <summary>The game's wasBlocked of the hit that <paramref name="impact"/> dealt: false until its program ran, and once the
-    /// entity is gone.</summary>
-    private static unsafe bool Blocked(EntityId impact, uint program)
+    /// <summary>The program instance of <paramref name="impact"/>: its impact id and the game's wasBlocked; nothing until it runs,
+    /// and once the entity is gone.</summary>
+    private static unsafe TypedHitRead Read(EntityId impact, uint program)
     {
-        if (Abilities.ImpactOf(impact) is not { } i || i.Program != Program || i.ImpactId == 0) return false;
+        if (Abilities.ImpactOf(impact) is not { } i || i.Program != Program || i.ImpactId == 0) return default;
         var t = AbilitiesNative.T;
-        if (t == null || Abilities.FindVar(Abilities.Programs.Variables(program), BlockedVariable) is not { } v) return false;
+        if (t == null || Abilities.FindVar(Abilities.Programs.Variables(program), BlockedVariable) is not { } v) return new(i.ImpactId, false);
         byte blocked = 0;
         uint len;
-        return t->InstanceRead(i.ImpactId, (uint)v.Index, &blocked, 1, &len) == AbilitiesNative.Ok && blocked != 0;
+        return new(i.ImpactId, t->InstanceRead(i.ImpactId, (uint)v.Index, &blocked, 1, &len) == AbilitiesNative.Ok && blocked != 0);
     }
 
     /// <summary>Kiln's typed hit program, from TypedHits/programs/typed_hit.kimp (assembled with tools/impact).</summary>

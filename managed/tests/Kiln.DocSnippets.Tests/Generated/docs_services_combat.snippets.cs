@@ -15,7 +15,7 @@ namespace DocSnippets.docs_services_combat_2
     {
         public async Task Run()
         {
-#line 135 "docs/kiln/services/combat.md"
+#line 138 "docs/kiln/services/combat.md"
 if (!Capabilities.Is("kiln.combat")) return;
 var bite = await Combat.DamageOfKind(player, 40, DamageType.Blunt, creature, new DamageOptions { Blockable = true });
 if (bite.Blocked) { /* the shield took it: health unchanged */ }
@@ -37,7 +37,7 @@ namespace DocSnippets.docs_services_combat_10
     }
     public sealed partial class Snippet : Mod
     {
-#line 455 "docs/kiln/services/combat.md"
+#line 463 "docs/kiln/services/combat.md"
 [Subscribe]
 private void OnHurt(EntityHurtEvent e)
 {
@@ -61,7 +61,7 @@ namespace DocSnippets.docs_services_combat_12
     {
         public async Task Run()
         {
-#line 581 "docs/kiln/services/combat.md"
+#line 589 "docs/kiln/services/combat.md"
 Events.On<EntityHurtEvent>(e =>
 {
     if (e.Target != rider) return;

@@ -92,10 +92,10 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
         t->HoldFilter = &FakeHoldFilter;
         Swap(typeof(Combat), "_listening", 0);
         Swap(typeof(Combat), "_gemDamagedInterest", false);  // a gem test's tracking would ask for damaged events too
-        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<bool>?)>)(r =>
+        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<TypedHitRead>?)>)(r =>
         {
             Asked.Add(r);
-            return (new EntityId(Impact), ProgramId, () => _blocked);
+            return (new EntityId(Impact), ProgramId, () => new TypedHitRead(ImpactIdOf(0), _blocked));
         }));
         Serve("kiln.combat", (CombatNative.Table*)t, typeof(CombatNative), "_t");
     }
@@ -133,6 +133,23 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
     {
         Assert.True(task.IsCompletedSuccessfully, task.Status.ToString());
         return task.GetAwaiter().GetResult();
+    }
+
+    private static readonly HashSet<uint> BlockedHits = [];  // RunnerWithImpactIds: the hits (1, 2, ..) whose wasBlocked reads true
+
+    private static uint ImpactIdOf(uint hit) => 0x05000100 + hit;
+
+    /// <summary>A runner whose hits are told apart as in the game: each its own entity and impact id.</summary>
+    private void RunnerWithImpactIds()
+    {
+        BlockedHits.Clear();
+        var n = 0u;
+        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<TypedHitRead>?)>)(r =>
+        {
+            Asked.Add(r);
+            var hit = ++n;
+            return (new EntityId(Impact + hit * 10), ProgramId, () => new TypedHitRead(ImpactIdOf(hit), BlockedHits.Contains(hit)));
+        }));
     }
 
     private static readonly uint DamagedBit = CombatNative.Mask(CombatNative.Damaged);
@@ -176,7 +193,7 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
         // review 33.23: the program id is the same for every typed hit, so it matched the first waiting hit on the target whatever the
         // event's source; the hit's own impact entity goes first
         var n = 0u;
-        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<bool>?)>)(r =>
+        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<TypedHitRead>?)>)(r =>
         {
             Asked.Add(r);
             n++;
@@ -246,7 +263,7 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
     [Fact]
     public void A_program_that_cannot_run_leaves_nothing_waiting()
     {
-        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<bool>?)>)(_ =>
+        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<TypedHitRead>?)>)(_ =>
             throw new InvalidOperationException("the game's ImpactRegistry is not loaded yet")));
         Assert.Throws<InvalidOperationException>(() => { _ = Combat.DamageOfKind(new EntityId(Wolf), 5, DamageType.Poison); });
         Assert.Equal(0u, Batch() & DamagedBit);
@@ -280,13 +297,14 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
         TypedHitRequest Hit(bool? blockable, WorldPosition? from, uint by = Player) =>
             new(new EntityId(Wolf), new EntityId(by), DamageType.Blunt, 12, HitReaction.None, 0, blockable, from);
 
-        Assert.Equal(target, TypedHits.At(Hit(null, null), target, Position));
-        Assert.Equal(target, TypedHits.At(Hit(false, null), target, Position));
-        Assert.Equal(attacker, TypedHits.At(Hit(true, null), target, Position));
-        Assert.Equal(tail, TypedHits.At(Hit(true, tail), target, Position));
-        Assert.Equal(tail, TypedHits.At(Hit(true, tail, by: 0), target, Position));
-        var e = Assert.Throws<InvalidOperationException>(() => TypedHits.At(Hit(true, null, by: Other), target, Position));
-        Assert.Contains("BlockFrom", e.Message);
+        foreach (var (hit, at) in new[]
+        {
+            (Hit(null, null), target), (Hit(false, null), target), (Hit(true, null), attacker), (Hit(true, tail), tail), (Hit(true, tail, by: 0), tail),
+            (Hit(true, tail, by: Other), tail),
+        })
+            Assert.Equal((hit, at), TypedHits.Place(hit, target, Position));
+        // an attacker that is gone (it died with its blow on the way) has no direction: the hit still runs, and no guard counts
+        Assert.Equal((Hit(false, null, by: Other), target), TypedHits.Place(Hit(true, null, by: Other), target, Position));
     }
 
     [Fact]
@@ -303,38 +321,74 @@ public sealed unsafe class CombatTypedHitTests : FakeTableTest
     {
         var task = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player), new DamageOptions { Blockable = true });
         Batch();
-        _blocked = true;  // the program ran: the game's guard took the hit, and no damaged event follows
-        for (var i = 0; i < Combat.BlockedHitSteps; i++) Batch();
         Assert.False(task.IsCompleted);
+        _blocked = true;  // the program ran: the game's guard took the hit, and no damaged event follows
         Assert.Equal(0u, Batch() & DamagedBit);  // answered: nothing waits any more
         var r = Done(task);
         Assert.Equal((HitState.Applied, 20, 400, 400, false), (r.State, r.Amount, r.HealthBefore, r.HealthAfter, r.KillingBlow));
         Assert.True(r.Blocked);
-        Assert.False(r.Parried);
         Assert.Equal(HitFlags.Blocked, r.Flags);
         Assert.Contains("(blocked)", r.ToString());
     }
 
     [Fact]
-    public void A_damaged_event_of_a_blocked_hit_goes_first_and_gives_the_hits_flags()
+    public void A_hit_that_landed_has_its_damaged_events_flags()
     {
-        // a guard that broke: the health changed after all, and the game's event says what happened
-        var task = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player), new DamageOptions { Blockable = true });
-        _blocked = true;
-        Batch();
-        var broken = Damaged(Wolf, Impact, 400, 390);
-        broken.HitFlags = (uint)(HitFlags.Blocked | HitFlags.BlockBroken);
-        Batch(broken);
-        var r = Done(task);
-        Assert.Equal((400, 390), (r.HealthBefore, r.HealthAfter));
-        Assert.Equal(HitFlags.Blocked | HitFlags.BlockBroken, r.Flags);
-        // and a hit that was not blocked has the event's flags too
-        _blocked = false;
         var crit = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player));
         var hit = Damaged(Wolf, Impact, 390, 360);
         hit.HitFlags = (uint)HitFlags.Crit;
         Batch(hit);
         Assert.Equal((HitFlags.Crit, false), (Done(crit).Flags, Done(crit).Blocked));
+    }
+
+    [Fact]
+    public void A_blocked_and_a_landed_hit_on_one_target_keep_their_own_answers()
+    {
+        // one attacker, one target, one program: the event's Source is the attacker (the game's hierarchy parent), so only the impact
+        // id tells the two hits apart. The first is blocked, the second lands: its event is not the first one's answer.
+        RunnerWithImpactIds();
+        var blockable = new DamageOptions { Blockable = true };
+        var first = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player), blockable);
+        var second = Combat.DamageOfKind(new EntityId(Wolf), 60, DamageType.Blunt, new EntityId(Player), blockable);
+        BlockedHits.Add(1);
+        var landed = Damaged(Wolf, Player, 400, 340, program: ProgramId);
+        landed.ImpactId = ImpactIdOf(2);
+        Batch(landed);
+        var (a, b) = (Done(first), Done(second));
+        Assert.Equal((HitState.Applied, 20, 400, 400, true), (a.State, a.Amount, a.HealthBefore, a.HealthAfter, a.Blocked));
+        Assert.Equal((HitState.Applied, 60, 400, 340, false), (b.State, b.Amount, b.HealthBefore, b.HealthAfter, b.Blocked));
+    }
+
+    [Fact]
+    public void A_later_hit_that_got_the_entity_id_of_an_ended_one_does_not_answer_for_it()
+    {
+        // the first hit's entity is gone after its second, and a new hit's entity can have its id before the first one is Dropped
+        var read = new TypedHitRead(ImpactIdOf(1), false);
+        Swap(typeof(Combat), nameof(Combat.TypedHitRunner), (Func<TypedHitRequest, (EntityId, uint, Func<TypedHitRead>?)>)(_ =>
+            (new EntityId(Impact), ProgramId, () => read)));
+        var task = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player), new DamageOptions { Blockable = true });
+        Batch();
+        read = default;  // gone
+        Batch();
+        read = new TypedHitRead(ImpactIdOf(2), true);
+        Batch();
+        Assert.False(task.IsCompleted);
+        var other = Damaged(Wolf, Player, 400, 380, program: ProgramId);
+        other.ImpactId = ImpactIdOf(2);
+        Batch(other);
+        Assert.False(task.IsCompleted);
+    }
+
+    [Fact]
+    public void A_blocked_hit_that_did_not_ask_for_a_guard_stays_Dropped_and_says_blocked()
+    {
+        // a hit without Blockable could be blocked before 33.31 too and was Dropped: a mod that heals by what was Applied keeps its meaning
+        var task = Combat.DamageOfKind(new EntityId(Wolf), 20, DamageType.Blunt, new EntityId(Player));
+        _blocked = true;
+        Batch();
+        var r = Done(task);
+        Assert.Equal((HitState.Dropped, 400, 400, true), (r.State, r.HealthBefore, r.HealthAfter, r.Blocked));
+        Assert.Contains("guard", r.Reason);
     }
 
     [Fact]

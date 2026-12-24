@@ -53,15 +53,15 @@ public sealed record DamageOptions
     /// The guard is the game's own: a player or creature that holds its guard towards where the blow comes from loses stamina
     /// instead of health, as against an enemy's blow, and the answer says so (<see cref="HitResult.Blocked"/>).
     /// <c>true</c>: the hit is a melee blow that a guard can block, from the attacker, or from <see cref="BlockFrom"/>.
-    /// <c>false</c>: no guard stops it. <c>null</c>, the default, leaves the hit as it was: the game still checks a guard against
-    /// the attacker, for a hit of no melee, ranged or magic attack. A hit without a damage kind passes no guard check:
-    /// <c>true</c> is refused there.</summary>
+    /// <c>false</c>: no guard stops it. <c>null</c>, the default, leaves the hit as it was before: the game checks a guard against
+    /// the attacker for it too, and a hit the guard took is <see cref="HitState.Dropped"/>. A hit without a damage kind passes no
+    /// guard check: <c>true</c> is refused there.</summary>
     public bool? Blockable { get; init; }
 
     /// <summary>The place a blockable hit comes from, when that is not where the attacker stands (a tail coming over the head),
     /// or when there is no attacker: the game takes the guard's direction and the push-back from it. The guard check looks only at
     /// its direction from the target seen from above, so name a place to the side the blow comes from: one straight above has no
-    /// direction. Only with <see cref="Blockable"/> true. Since 0.2.0-dev.33.31.</summary>
+    /// direction, and no guard counts. Only with <see cref="Blockable"/> true. Since 0.2.0-dev.33.31.</summary>
     public WorldPosition? BlockFrom { get; init; }
 }
 
@@ -96,13 +96,11 @@ public sealed record HitResult(HitState State, EntityId Target, int Amount, int 
     /// Since 0.2.0-dev.33.31.</summary>
     public HitFlags Flags { get; init; }
 
-    /// <summary>The target's guard took the hit (<see cref="HitFlags.Blocked"/>): it cost stamina. Since 0.2.0-dev.33.31.</summary>
+    /// <summary>The target's guard took the hit (<see cref="HitFlags.Blocked"/>): it cost stamina and no health. Such a hit is
+    /// <see cref="HitState.Applied"/> when it asked for the guard (<see cref="DamageOptions.Blockable"/> true), else
+    /// <see cref="HitState.Dropped"/>, as before 33.31. A parry is no answer to a hit: in the game it is something a player does to
+    /// an attacker. Since 0.2.0-dev.33.31.</summary>
     public bool Blocked => (Flags & HitFlags.Blocked) != 0;
-
-    /// <summary>The game flagged the hit as parried (<see cref="HitFlags.Parried"/>). In the game a parry is something a player does
-    /// to an attacker and no check on a hit, so as it is today no hit of <see cref="Combat.DamageOfKind"/> is answered with it.
-    /// Since 0.2.0-dev.33.31.</summary>
-    public bool Parried => (Flags & HitFlags.Parried) != 0;
 
     /// <summary>True when the engine applied the hit to the target (<see cref="HitState.Applied"/>).</summary>
     public bool Applied => State == HitState.Applied;
@@ -115,12 +113,13 @@ public sealed record HitResult(HitState State, EntityId Target, int Amount, int 
     {
         HitState.Applied => null,
         HitState.Pending => "pending: the engine has not concluded the hit yet",
+        _ when Blocked => "dropped: the target's guard took the hit",
         _ => "dropped: canceled by a handler, the target is invulnerable or gone, or the engine skipped it",
     };
     /// <summary>A short description for logs: the target, the health before and after, and how many steps it took; or the hit's state when it was not applied.</summary>
     public override string ToString() => Applied
         ? $"hit {Target}: {HealthBefore} -> {HealthAfter}{(Blocked ? " (blocked)" : "")}{(KillingBlow ? " (killing blow)" : "")} after {Steps} step(s)"
-        : $"hit {Target} {State}";
+        : $"hit {Target} {State}{(Blocked ? " (blocked)" : "")}";
 }
 
 /// <summary>Counters of kiln.combat (diagnostics).</summary>
@@ -693,7 +692,7 @@ public static unsafe partial class Combat
                 }
                 if (candidates is not null) gemPre(candidates);
             }
-            if (Volatile.Read(ref _typedCount) > 0) { MatchTyped(events, count); PollBlocked(); }
+            if (Volatile.Read(ref _typedCount) > 0) { ReadTyped(); MatchTyped(events, count); AnswerBlocked(); }
             for (uint i = 0; i < count; ++i) Dispatch(ref events[i]);
             PostHeals();
             CompleteHits();
