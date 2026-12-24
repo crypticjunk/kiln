@@ -129,8 +129,8 @@ int main() {
             {R"({"when":{"shroudforgeMod":"flameborn-skills","version":"1.5.0 - 2.5.0"}})", true, true, true},
             {R"({"when":{"shroudforgeMod":"flameborn-skills","version":"1.0.0 - 2.0.9"}})", true, true, false},
             // Interval notation
-            {R"({"when":{"shroudforgeMod":"flameborn-skills","version":"[2.0.0,3.0.0)"}})", true, true, true},
-            {R"({"when":{"shroudforgeMod":"flameborn-skills","version":"[2.1.0]"}})", true, true, true},
+            {R"json({"when":{"shroudforgeMod":"flameborn-skills","version":"[2.0.0,3.0.0)"}})json", true, true, true},
+            {R"json({"when":{"shroudforgeMod":"flameborn-skills","version":"[2.1.0]"}})json", true, true, true},
             // Ruby tilde ~>
             {R"({"when":{"shroudforgeMod":"flameborn-skills","version":"~>2.1"}})", true, true, true},
             // Exclusive upper bound excludes pre-releases of that version (<2.0.0 rejects 2.0.0-alpha.1)

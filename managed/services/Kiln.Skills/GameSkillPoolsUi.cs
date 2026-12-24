@@ -62,16 +62,17 @@ internal static class GameSkillPoolsUi
         var pad = MathF.Round(12f * scale);
         var headerH = MathF.Round(22f * scale);
         var rowH = MathF.Round(24f * scale);
-        var width = MathF.Round(Math.Clamp(260f * scale, 210f, Math.Max(210f, area.Width * 0.34f)));
+        var baseWidth = MathF.Round(Math.Clamp(260f * scale, 210f, Math.Max(210f, area.Width * 0.34f)));
+        var maxPanelW = Math.Max(baseWidth, area.Width * 0.45f);
         var height = pad * 2f + headerH + pools.Count * rowH;
 
         var marginRight = MathF.Round(24f * scale);
         // kiln-game-value: not a game value: Kiln overlay top margin in pixels below the SKILLS tab bar
         var marginTop = MathF.Round(76f * scale);
-        var x = Math.Clamp(area.X + area.Width - width - marginRight, area.X + 8f, Math.Max(area.X + 8f, area.X + area.Width - width - 8f));
         var y = Math.Clamp(area.Y + marginTop, area.Y + 8f, Math.Max(area.Y + 8f, area.Y + area.Height - height - 8f));
 
         var rows = new PoolRowLayout[pools.Count];
+        var width = baseWidth;
         var y0 = y + pad + headerH;
         for (var i = 0; i < pools.Count; ++i)
         {
@@ -79,8 +80,11 @@ internal static class GameSkillPoolsUi
             var name = string.IsNullOrWhiteSpace(p.DisplayName) ? p.PoolId : p.DisplayName;
             var count = $"{p.Spent} / {p.Total}";
             var detail = p.OverBudget ? KilnText.T("talents.pools.over") : KilnText.T("talents.pools.left", p.Available);
+            var estRowW = 26f + name.Length * fontSize * 0.56f + 16f + (count.Length + 4 + detail.Length) * fontSize * 0.52f + 12f;
+            if (estRowW > width) width = MathF.Ceiling(Math.Min(estRowW, maxPanelW));
             rows[i] = new PoolRowLayout(name, count, detail, p.Color ?? DefaultAccent, p.OverBudget, y0 + i * rowH);
         }
+        var x = Math.Clamp(area.X + area.Width - width - marginRight, area.X + 8f, Math.Max(area.X + 8f, area.X + area.Width - width - 8f));
         return new PanelLayout(new UiRect(x, y, width, height), fontSize, y + pad, rows);
     }
 
