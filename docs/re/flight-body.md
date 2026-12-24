@@ -65,6 +65,22 @@ The program `movement_collider_velocity_actor` (0x100a50) runs after the step an
 
 Kiln orders a new velocity in the next step, so a creature that is still sent into a wall runs into it again.
 
+## The step an order acts in
+
+Read in Kiln's own code for `FlightReading.PositionAhead` and `FlightVelocity.Place` (0.2.0-dev.33.31). One server step
+runs Kiln's tick tasks, then the `Pre` subscribers in the order they subscribed, then the game's own step, which moves the
+bodies. `creature_control` subscribes when its service starts, before the .NET host that runs mods' ticks. So:
+
+- an order a mod gives in step N is turned into the engine's velocity by `flight_pre` of step N + 1, and moves the body in
+  that step;
+- what a mod reads of the body's place in step N + 1 is from before that movement, so a velocity worked out from it takes
+  no account of the order of step N: the same distance is made up twice;
+- `flight_pre` has both the body's place before the movement and the step's length (at most 0.05 s of it move the body),
+  so a velocity it works out there from a place ends there, with nothing in the way.
+
+The tests model the movement as `position += velocity * dt`. That nothing else moves a flying body between Kiln's `Pre` and
+the game's movement, and by how much the game's rounding and collision differ from that, is not measured in a running game.
+
 ## Kiln's body for a flight
 
 `FlightBody` is one capsule in the creature's own space. Nothing is hooked before the first flight that has one or is read.

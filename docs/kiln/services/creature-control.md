@@ -299,6 +299,29 @@ gives it back). A body that hits something keeps its order and slides along it o
 part that is cut at the side of the world. The game deletes a creature that leaves the world sideways, so Kiln stops a flying body
 1 m before the side of the world, in every flight mode; at the top it stops nothing.
 
+**Don't steer to a place from where the creature is now.** An order given as (place − position) / step acts in the next
+step, when the order before it has already moved the creature: the same distance is made up twice, and the creature swings
+around the place for good. Name the place instead (since 0.2.0-dev.33.31):
+`new FlightVelocity(default, look) { Place = spot, MaxMetresPerSecond = 6 }`. Kiln works the velocity out in the step that
+moves the body, from where the body is then; order the same place step after step and the creature stands on it, however
+long the steps are.
+
+- The place is for the creature's feet, or for `Pivot` when the order has one, so a creature can roll over a spot.
+  `MetresPerSecond` must be zero with a place.
+- `MaxMetresPerSecond` is the greatest speed on the way. Without it the creature is at the place after the one step,
+  however far that is: leave it out only for a place a step of yours away.
+- Kiln flies straight at the place and stops there. Smoothing, braking and a curved way are yours: move the place.
+  What stands in the way stops the creature as with any velocity.
+- An order with a place holds for one step, as every flight order does. `CommandedVelocity` is the velocity Kiln worked out.
+
+**Where it will be.** For a flight model of your own, `FlightReading.PositionAhead` says where the creature's feet will be
+once this step has moved them (since 0.2.0-dev.33.31), `AttitudeAhead` which rotation it gets and `SecondsAhead` how many
+seconds were counted. Start from those, not from the position now: an order you give in this step starts there. They are
+what Kiln knows, the last order and this step's length (the next step's may differ). The ground, a wall and a clip that
+moves the body by its root aren't counted, nor the game's own turning towards `look`. `SecondsAhead` is 0 where the server
+doesn't move the body, or has moved it already in this step: the creature will be where it is. They are null where Kiln
+isn't steering the creature in the air: on the ground, in the engine's take-off and in a fall.
+
 `ReadFlight(authority)` answers with everything about the flight and costs no query, because Kiln refreshes the readings
 itself: the phase, the measured and the commanded velocity, the height over the ground and what is below (`Unknown`,
 `Ground`, or `None` within 250 m), the mode and limits in force, whether it could land right below and why not, and
@@ -311,8 +334,8 @@ the step you read it in. `Below` is `Unknown` and `Height` null in a step whose 
 [ray budget](queries.md#the-budget) is used up.
 
 **Pulling out of a dive.** An order acts in the step after yours, so the body first goes one more step at
-`CommandedVelocity`. Plan with that: at 45 m/s straight down it is 0.75 m at 60 steps a second, and up to 2.25 m in a slow
-step, because the game moves a body by at most 0.05 seconds in one. `Height` doesn't see a slope ahead of the body: cast a ray
+`CommandedVelocity`, to `PositionAhead`. Plan with that: at 45 m/s straight down it is 0.75 m at 60 steps a second, and up to
+2.25 m in a slow step, because the game moves a body by at most 0.05 seconds in one. `Height` doesn't see a slope ahead of the body: cast a ray
 along the way for that ([`Queries`](queries.md)).
 
 **A hit doesn't stop the flight.** While a mod flies a creature its AI is off, and the AI plays the hit, stun and parry
