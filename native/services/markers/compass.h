@@ -35,14 +35,21 @@ struct Strip {
     float cx = 0, y = 0, width = 0, scale = 1;
 };
 
-inline Strip strip_of(float frame_width, float scale) {
+inline Strip strip_of(float frame_width, float base_scale, float scale_mul) {
     Strip s;
-    s.scale = scale > 0 && std::isfinite(scale) ? scale : 1.0f;
+    const float base = base_scale > 0 && std::isfinite(base_scale) ? base_scale : 1.0f;
+    const float mul = scale_mul > 0 && std::isfinite(scale_mul) ? scale_mul : 1.0f;
+    const float eff = base * mul;
+    s.scale = eff > 0 && std::isfinite(eff) ? eff : base;
     s.cx = frame_width / 2;
-    s.y = 54 * s.scale;
+    // Keep the strip anchored under the game's compass bar (54 * base) across mod scale changes,
+    // nudging down only if a very large scale would clip the diamond off the top edge.
+    s.y = std::max(54 * base, 8 * s.scale + 4 * base);
     s.width = std::min(640 * s.scale, 0.9f * frame_width);
     return s;
 }
+
+inline Strip strip_of(float frame_width, float scale) { return strip_of(frame_width, scale, 1.0f); }
 
 // a in [-pi, pi)
 inline double wrap_pi(double a) {
@@ -71,6 +78,7 @@ struct CompassItem {
     uint32_t rgba = 0xffffffffu;
     std::string_view text;
     double distance = 0;
+    float marker_scale = 1.0f;
 };
 
 inline void draw_compass_diamond(const KilnRenderApi& render, float x, float y, float r, uint32_t rgba) {
@@ -89,17 +97,20 @@ inline void draw_compass_strip_line(const KilnRenderApi& render, const Strip& st
 }
 
 inline void draw_compass_entry(const KilnRenderApi& render, const Strip& st, float x, uint32_t rgba,
-                               std::string_view text, double distance) {
+                               std::string_view text, double distance, float marker_scale = 1.0f) {
     const uint8_t alpha = static_cast<uint8_t>(rgba & 0xffu);
     if (alpha == 0) return;
-    draw_compass_diamond(render, x, st.y, 8 * st.scale, rgba);
+    const float ms = marker_scale > 0 && std::isfinite(marker_scale) ? marker_scale : 1.0f;
+    const float es = st.scale * ms;
+    const float s = es > 0 && std::isfinite(es) ? es : st.scale;
+    draw_compass_diamond(render, x, st.y, 8 * s, rgba);
     if (!render.text) return;
     char line[192];
     const char* ptr = text.empty() ? "" : text.data();
     const int len = static_cast<int>(text.size() > 128 ? 128 : text.size());
     const int n = std::snprintf(line, sizeof line, "%.*s %.0fm", len, ptr, distance);
     if (n > 0)
-        render.text(x, st.y + 12 * st.scale, rgba, 12 * st.scale,
+        render.text(x, st.y + 12 * s, rgba, 12 * s,
                     KILN_RENDER_TEXT_CENTER_X | KILN_RENDER_TEXT_OUTLINE,
                     KilnStr{line, static_cast<size_t>(n < static_cast<int>(sizeof line) ? n : sizeof line - 1)});
 }
@@ -111,7 +122,7 @@ inline void draw_compass_strip(const KilnRenderApi& render, const Strip& st, con
     if (max_alpha == 0) return;
     draw_compass_strip_line(render, st, max_alpha);
     for (size_t i = 0; i < count; ++i)
-        draw_compass_entry(render, st, items[i].x, items[i].rgba, items[i].text, items[i].distance);
+        draw_compass_entry(render, st, items[i].x, items[i].rgba, items[i].text, items[i].distance, items[i].marker_scale);
 }
 
 }  // namespace kmk

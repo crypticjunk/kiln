@@ -92,9 +92,17 @@ const char* validate(const KilnMarkerSpec& s, Record* out, std::string_view* key
     if (s.size >= offsetof(KilnMarkerSpec, show_icon) + sizeof(s.show_icon)) r.show_icon = s.show_icon;
     if (s.size >= sizeof(KilnMarkerSpecEx)) {
         const auto& ex = reinterpret_cast<const KilnMarkerSpecEx&>(s);
-        if ((ex.appearance & ~15u) || ex.reserved) return "unknown appearance flags or reserved";
+        if (ex.appearance & ~31u) return "unknown appearance flags";
         if (ex.shape > 3) return "shape must be diamond, circle, square or none";
         if ((ex.appearance & KILN_MARKER_APPEAR_BAR) && !finite_in(ex.bar, 0, 1)) return "bar must be finite in [0,1]";
+        uint32_t scale_bits = 0;
+        std::memcpy(&scale_bits, &ex.scale, sizeof scale_bits);
+        if (ex.appearance & KILN_MARKER_APPEAR_SCALE) {
+            if (!std::isfinite(ex.scale) || !(ex.scale > 0.0f)) return "scale must be finite and greater than 0";
+            r.scale = ex.scale + 0.0f;
+        } else if (scale_bits != 0) {
+            return "scale must be 0 without APPEAR_SCALE";
+        }
         r.appearance = ex.appearance;
         r.bar = (ex.appearance & KILN_MARKER_APPEAR_BAR) ? ex.bar : 0;
         r.image = ex.image;

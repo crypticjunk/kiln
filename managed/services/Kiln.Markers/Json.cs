@@ -9,7 +9,7 @@ namespace Kiln;
 
 public sealed partial record MarkerSpec
 {
-    private static readonly string[] Fields = ["id", "position", "text", "icon", "surfaces", "follow", "height", "maxDistance", "priority", "rgba", "mapLabel", "textStyle", "showIcon"];
+    private static readonly string[] Fields = ["id", "position", "text", "icon", "surfaces", "follow", "height", "maxDistance", "priority", "rgba", "mapLabel", "textStyle", "showIcon", "scale"];
 
     /// <summary>Reads a marker from JSON, for example
     /// <c>{"id":"boss_gate","position":{"x":3670,"y":820,"z":1500},"text":"Raid entrance","icon":"well_plant",
@@ -93,8 +93,11 @@ public sealed partial record MarkerSpec
         var showIcon = true;
         if (json.TryGetProperty("showIcon", out var si))
             showIcon = si.ValueKind is JsonValueKind.True or JsonValueKind.False ? si.GetBoolean() : throw Bad("showIcon", "must be a boolean");
+        float? scale = null;
+        if (json.TryGetProperty("scale", out var sc) && sc.ValueKind != JsonValueKind.Null)
+            scale = Single(sc, "scale");
         return new MarkerSpec(id, position, text, icon, surfaces, follow, height, maxDistance, priority, rgba, label)
-        { TextStyle = style, ShowIcon = showIcon };
+        { TextStyle = style, ShowIcon = showIcon, Scale = scale };
     }
 
     /// <summary>This marker as one JSON object in the form <see cref="FromJson(string)"/> reads: every field written, the
@@ -137,6 +140,7 @@ public sealed partial record MarkerSpec
             if ((uint)TextStyle > (uint)MarkerTextStyle.Hint) throw Bad("textStyle", "must be a named MarkerTextStyle");
             w.WriteString("textStyle", StyleNames[(int)TextStyle]);
             w.WriteBoolean("showIcon", ShowIcon);
+            if (Scale is { } ms) w.WriteNumber("scale", ms);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(buffer.ToArray());

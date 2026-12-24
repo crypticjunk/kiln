@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdarg>
 #include <cstdio>
@@ -39,6 +40,7 @@
 #include "../../core/src/services/client_gate.h"
 #include "arena.h"
 #include "catalog.h"
+#include "compass_control.h"
 #include "events.h"
 #include "gate_spec.h"
 #include "glue.h"
@@ -296,6 +298,7 @@ KilnResult KILN_CALL t_bind_owner(KilnOwner owner, KilnStr ns) { return g_store.
 KilnResult KILN_CALL t_release_owner(KilnOwner owner) {
     if (!owner) return KILN_ERR_INVALID_ARGUMENT;
     g_subs.remove_owner(owner);  // its callbacks first: what follows is for the others
+    kmk::compass_control().drop_owner(owner, false);
     const KilnResult rc = kmk::link_release_owner(owner, false);
     kmk::anchors_release_owner(owner);  // after the store dropped the records' references
     return rc;
@@ -309,6 +312,7 @@ KilnResult KILN_CALL t_release_owner(KilnOwner owner) {
 void KILN_CALL owner_retiring(KilnOwner owner, void*) {
     kiln::retire::mark(owner);
     g_subs.close_owner(owner);  // its callbacks first: what follows is for the others
+    kmk::compass_control().drop_owner(owner, true);
     kmk::link_release_owner(owner, true);
     kmk::anchors_release_owner(owner);  // after the store dropped the records' references
 }
@@ -679,6 +683,7 @@ void fill_record(const kmk::ReadRow& row, uint32_t size, void* to) {
     r.bar = row.rec.bar;
     r.image = row.rec.image;
     r.shape = row.rec.shape;
+    r.scale = row.rec.scale;
     copy_text(r.ns, row.ns);
     copy_text(r.key, row.key);
     copy_text(r.text, row.text);
@@ -722,12 +727,42 @@ KilnResult KILN_CALL t_list_sent(KilnOwner owner, KilnEntity recipient, KilnMark
     return copy_rows(rows, out, capacity, count);
 }
 
+// ---- since 1.0 (kiln#427): compass strip scale and limit ----
+
+KilnResult KILN_CALL t_set_compass_scale(KilnOwner owner, double scale) {
+    if (!owner || !std::isfinite(scale) || scale < 0.0) return KILN_ERR_INVALID_ARGUMENT;
+    if (g.side != KILN_SIDE_CLIENT) return KILN_ERR_UNAVAILABLE;
+    if (scale > 0.0 && !g_switches.compass.load(std::memory_order_relaxed)) return KILN_ERR_UNAVAILABLE;
+    if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;
+    return kmk::compass_control().set_scale(owner, scale);
+}
+
+KilnResult KILN_CALL t_get_compass_scale(double* scale, KilnOwner* holder) {
+    if (!scale) return KILN_ERR_INVALID_ARGUMENT;
+    *scale = kmk::compass_control().scale();
+    if (holder) *holder = kmk::compass_control().scale_holder();
+    return KILN_OK;
+}
+
+KilnResult KILN_CALL t_set_compass_limit(KilnOwner owner, const KilnMarkerCompassLimit* limit) {
+    if (!owner) return KILN_ERR_INVALID_ARGUMENT;
+    if (g.side != KILN_SIDE_CLIENT) return KILN_ERR_UNAVAILABLE;
+    if (limit && !g_switches.compass.load(std::memory_order_relaxed)) return KILN_ERR_UNAVAILABLE;
+    if (kiln::retire::gone(owner)) return KILN_ERR_REVOKED;
+    return kmk::compass_control().set_limit(owner, limit);
+}
+
+KilnResult KILN_CALL t_get_compass_limit(KilnMarkerCompassLimit* out, KilnOwner* holder, uint32_t* hidden_count) {
+    return kmk::compass_control().get_limit(out, holder, hidden_count);
+}
+
 const KilnMarkersApi kTable = {{sizeof(KilnMarkersApi), KILN_MARKERS_VERSION},
                                &t_bind_owner, &t_release_owner, &t_catalog_count, &t_catalog_at, &t_catalog_resolve,
                                &t_world_epoch, &t_capture_anchor, &t_release_anchor, &t_set_local, &t_remove_local,
                                &t_clear_local, &t_send, &t_unsend, &t_clear_sent, &t_suppress_sent, &t_subscribe,
                                &t_unsubscribe, &t_set_local_ex, &t_send_ex,
-                               &t_get_local, &t_list_client, &t_list_sent};  // since 1.0: the reads, appended
+                               &t_get_local, &t_list_client, &t_list_sent,
+                               &t_set_compass_scale, &t_get_compass_scale, &t_set_compass_limit, &t_get_compass_limit};
 
 
 void KILN_CALL on_ready(void*) {
