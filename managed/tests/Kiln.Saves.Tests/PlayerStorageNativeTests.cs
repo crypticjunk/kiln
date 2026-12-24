@@ -150,6 +150,33 @@ public sealed unsafe class PlayerStorageNativeTests : IDisposable
         Assert.Equal(2, carried.Data["current"]!["storages"]!["mod:bag"]!["records"]!.AsArray().Count);
     }
 
+    private static void Dispatch(uint kind, ulong seq, ulong saveSeq = 0, uint unix = 0, uint result = 0) =>
+        typeof(SavesRuntime).GetMethod("Dispatch", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null,
+            [new SavesNative.Event { Kind = kind, Seq = seq, Revision = 1, SaveSeq = saveSeq, WorldUnix = unix, Result = result, Reason = (uint)SaveReason.Autosave }]);
+
+    /// <summary>The game retries a failed world write without a new SAVING event: the second batch of one revision
+    /// replaces the first, in the pending manifest and in what the written world file confirms, with no fault.</summary>
+    [Fact]
+    public void A_retried_save_stages_its_second_batch_over_the_first_without_a_fault()
+    {
+        Register();
+        Join(PlayerStorageDocumentTests.Doc("xxh3:0000000000000123", 1).Write(8));
+        _fake.Put(1, "mod:bag", new StorageFakeRecord(1, 1, 3));
+        Dispatch(SavesNative.EvSaving, 10);
+        Capture(1, 0x456);
+        Dispatch(SavesNative.EvFailed, 11, saveSeq: 10, result: 11);
+        _fake.Put(1, "mod:bag", new StorageFakeRecord(2, 1, 3));   // moved in between
+        Capture(1, 0x789);
+        Assert.True(Capabilities.Is("saves.player_storage"));
+        Assert.Null(Store.Carried(Character));
+        Dispatch(SavesNative.EvWritten, 12, saveSeq: 10, unix: 1001);
+        InstanceHarness.Written();
+        var carried = PlayerStorageDocument.Read(Store.Carried(Character)!, Character.Id);
+        Assert.Equal("xxh3:0000000000000789", carried.Data["current"]!["witness"]!.GetValue<string>());
+        Assert.Equal(3, carried.Data["current"]!["storages"]!["mod:bag"]!["records"]!.AsArray().Count);
+        Assert.True(Capabilities.Is("saves.player_storage"));
+    }
+
     [Fact]
     public void TestKit_unregistered_bytes_ride_unchanged_and_registration_unparks_without_second_restore()
     {
