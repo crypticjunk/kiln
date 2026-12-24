@@ -23,7 +23,7 @@ internal static class HitTargetFilter
 
     private static readonly object OwnerGate = new();
     private static ulong _reader;
-    private static int _readerBinding = -1;
+    private static long _readerBinding = -1;
 
     /// <summary>Tests: whether <paramref name="entity"/> has the game's <c>Movement</c> component.</summary>
     internal static Func<EntityId, bool> HasMovementOf { get; set; } = ReadHasMovement;

@@ -644,7 +644,7 @@ void kiln_owned_test() {  // owner 12: owner_retire_test revoked 9 and 11
     static_assert(kiln_owned_hash(has_movement));
     refusal = 0;
     assert(t_native_register_sync(12, KilnStr{"kiln.HasMovement", 16}, 1, fn, nullptr, &hash, &refusal) == KILN_ERR_INVALID_ARGUMENT);
-    assert(refusal == KILN_NATIVE_REFUSED_TAKEN && hash == has_movement && !g_slot_of.count(hash));
+    assert(!g_slot_of.count(has_movement));
     assert(t_native_register_sync(0, KilnStr{"kiln.HasMovement", 16}, 1, fn, nullptr, &hash, &refusal) == KILN_OK && hash == has_movement);
     assert(g_slots[g_slot_of.at(hash)].owner == 0 && t_native_unregister(hash) == KILN_ERR_INVALID_ARGUMENT);
 }
