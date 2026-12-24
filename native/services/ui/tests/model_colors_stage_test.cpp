@@ -248,6 +248,14 @@ void KILN_CALL swapper(KilnGameSlice* slice, void*) {
     }
 }
 
+// creature models' two stages, at priority 0: in before the colour stages, or (they come with another DLL) after them
+void swapper_in() {
+    std::erase_if(g_wraps, [](const Wrap& w) { return w.fn == &swapper; });
+    KilnHandle h = 0;
+    g_world.game_program_wrap(1, KILN_WORLD_CLIENT, kMove, KILN_WRAP_AFTER, 0, &swapper, nullptr, &h);
+    g_world.game_program_wrap(1, KILN_WORLD_CLIENT, kPose, KILN_WRAP_BEFORE, 0, &swapper, nullptr, &h);
+}
+
 void start() {
     fake_world();
     fake_services();
@@ -275,10 +283,7 @@ void start() {
     const uintptr_t renderer = reinterpret_cast<uintptr_t>(g_renderer_object);
     std::memcpy(g_scene + kRendererAt, &renderer, sizeof renderer);
     assert(kui::mcolor::init() && g_pre);
-    // creature models put their stages in first, at priority 0
-    KilnHandle h = 0;
-    g_world.game_program_wrap(1, KILN_WORLD_CLIENT, kMove, KILN_WRAP_AFTER, 0, &swapper, nullptr, &h);
-    g_world.game_program_wrap(1, KILN_WORLD_CLIENT, kPose, KILN_WRAP_BEFORE, 0, &swapper, nullptr, &h);
+    swapper_in();
 }
 
 void run_program(int32_t program) {
@@ -414,10 +419,13 @@ int main(int argc, char** argv) {
         assert(kui::mcolor::clear(kMod, kCreature, 0) == KILN_OK);
         step(2);
         assert(tint_shown(handle_of(kCreature)) == kWhiteTint);
-    } else if (what == "swap" || what == "swap_still") {
-        if (what == "swap_still") creature.moves = false;
+    } else if (what == "swap" || what == "swap_still" || what == "swap_unposed" || what == "swap_late") {
+        if (what == "swap_still" || what == "swap_late") creature.moves = false;
+        if (what == "swap_unposed") creature.posed = false;  // only move_model's order can save the step
         red(kCreature);
-        step(3);
+        step();
+        if (what == "swap_late") swapper_in();  // only pose_model_2's priority can save the step
+        step(2);
         assert(tint_shown(handle_of(kCreature)) == kRedTint);
         g_swap.armed = true;
         step();  // the new body is drawn coloured in the step it is made in
