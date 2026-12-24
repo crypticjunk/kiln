@@ -503,10 +503,12 @@ typedef struct KilnCombatApi {
     /* ---- since 0.2.0-dev.32.37 (kiln#244; appended: check header.size >= offsetof(KilnCombatApi, drop_claim) + sizeof(void*)) ----
      * A player is about to open `container` (Kiln.Combat calls it from kiln.gameplay's interaction event, in Pre, before
      * the game handles the open). Most enemy loot containers fill on that first open, so a drop of a watched corpse
-     * (DROPS interest) that no scan has reported yet is claimed here: `out` (any size field; written whole) is its DROPS
-     * event as a scan would report it (target the corpse, part the container, attacker the killer), and no scan reports
-     * it again. The caller delivers it; destroying a canceled one is the caller's. NOT_FOUND: not a drop of a watched
-     * corpse, or reported already. UNAVAILABLE: no world. WRONG_THREAD: not the tick thread. */
+     * (DROPS interest) that no scan has reported yet is claimed here: set `out->size = sizeof(*out)` before calling; at
+     * most `out->size` bytes are written (`out->size == 0` writes the 0.2.0-dev.32.37 144-byte prefix for pre-1.0
+     * callers; smaller non-zero sizes return INVALID_ARGUMENT), and `out->size` is updated to the byte count written.
+     * It is the DROPS event as a scan would report it (target the corpse, part the container, attacker the killer), and
+     * no scan reports it again. The caller delivers it; destroying a canceled one is the caller's. NOT_FOUND: not a drop
+     * of a watched corpse, or reported already. UNAVAILABLE: no world. WRONG_THREAD: not the tick thread. */
     KilnResult(KILN_CALL* drop_claim)(KilnEntity container, KilnCombatEvent* out);
 
     /* Optional tail. Check the table size through restore_shroud_time_by. Server Post only, synchronous.

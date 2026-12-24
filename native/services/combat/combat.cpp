@@ -1649,8 +1649,10 @@ void on_pre_impl(const KilnTickInfo* tick) {
             Group& g = groups[it->second];
             g.members.push_back(i);
             g.was_hurt |= held[i].was_hurt;
-            const int32_t a = std::abs(get<int32_t>(held[g.leader].rec.b, H.health_change));
-            if (std::abs(get<int32_t>(r, H.health_change)) > a) g.leader = i;
+            const int32_t cur_hc = get<int32_t>(held[g.leader].rec.b, H.health_change);
+            const int32_t cand_hc = get<int32_t>(r, H.health_change);
+            if (kc::hitshape::beats_group_leader(cur_hc, held[g.leader].was_hurt, cand_hc, held[i].was_hurt))
+                g.leader = i;
         }
         for (auto& g : groups) {
             const uint8_t* r = held[g.leader].rec.b;
@@ -3005,6 +3007,8 @@ KilnResult t_max_health_get(KilnOwner owner, KilnEntity e, KilnMaxHealth* out) {
 // NOT_FOUND: not a drop, or reported already. Tick thread.
 KilnResult t_drop_claim(KilnEntity container, KilnCombatEvent* out) {
     if (!container || !out) return KILN_ERR_INVALID_ARGUMENT;
+    const uint32_t caller_size = out->size;
+    if (!kc::hitshape::valid_event_out_size(caller_size)) return KILN_ERR_INVALID_ARGUMENT;
     if (!on_tick()) return KILN_ERR_WRONG_THREAD;
     const uintptr_t w = world();
     if (!w || !g_world_api) return KILN_ERR_UNAVAILABLE;
@@ -3024,7 +3028,7 @@ KilnResult t_drop_claim(KilnEntity container, KilnCombatEvent* out) {
     ev.attacker = g_corpses[corpse].killer;
     ev.origin = KILN_ORIGIN_GAME;
     ev.position = at;
-    *out = ev;
+    kc::hitshape::copy_event_out(out, caller_size, ev);
     return KILN_OK;
 }
 

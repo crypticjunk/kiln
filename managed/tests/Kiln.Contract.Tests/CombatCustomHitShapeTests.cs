@@ -120,4 +120,109 @@ public sealed unsafe class CombatCustomHitShapeTests : FakeTableTest
         var dmg = Assert.Single(damaged);
         Assert.Equal(("head", 2.0f), (dmg.HitShapeName, dmg.HitShapeDamageFactor));
     }
+
+    [Fact]
+    public void Listener_steps_over_older_152_byte_native_events_and_writes_back_without_overflow()
+    {
+        const int oldStride = 152;
+        Assert.Equal(oldStride, (int)Marshal.OffsetOf<CombatNative.Event>(nameof(CombatNative.Event.HitShapeDamageFactor)));
+
+        var hurts = new List<EntityHurtEvent>();
+        using var sub = Events.On<EntityHurtEvent>(e =>
+        {
+            hurts.Add(e);
+            if (e.Amount == 42)
+            {
+                e.Amount = 77;
+                e.MaterialA = new HitMaterial(555);
+            }
+        });
+
+        // Two packed 152-byte events followed by 0xDD guard bytes that must stay untouched.
+        var raw = new byte[oldStride * 2 + 64];
+        Array.Fill(raw, (byte)0xDD);
+
+        var e0 = MakeEvent(CombatNative.Hurt, 42, true, "ignored_past_152", 9.0f, 10);
+        e0.Size = oldStride;
+        e0.MaterialA = 111;
+        e0.MaterialB = 222;
+        var e1 = MakeEvent(CombatNative.Hurt, 99, true, "also_past_152", 3.0f, 20);
+        e1.Size = oldStride;
+        e1.MaterialA = 333;
+        e1.MaterialB = 444;
+
+        fixed (byte* pRaw = raw)
+        {
+            Buffer.MemoryCopy(&e0, pRaw, oldStride, oldStride);
+            Buffer.MemoryCopy(&e1, pRaw + oldStride, oldStride, oldStride);
+
+            Assert.True(Combat.EnsureListener());
+            var interest = ((delegate* unmanaged[Cdecl]<CombatNative.Event*, uint, void*, uint>)_listener)(
+                (CombatNative.Event*)pRaw, 2, null);
+            Assert.NotEqual(0u, interest);
+
+            // Verify write-back landed inside event 0 and event 1 was untouched.
+            CombatNative.Event back0 = default, back1 = default;
+            Buffer.MemoryCopy(pRaw, &back0, sizeof(CombatNative.Event), oldStride);
+            Buffer.MemoryCopy(pRaw + oldStride, &back1, sizeof(CombatNative.Event), oldStride);
+            Assert.Equal((uint)oldStride, back0.Size);
+            Assert.Equal(77, back0.Amount);
+            Assert.Equal(555u, back0.MaterialA);
+            Assert.Equal(222u, back0.MaterialB);
+            Assert.Equal(99, back1.Amount);
+            Assert.Equal(333u, back1.MaterialA);
+        }
+
+        for (var i = oldStride * 2; i < raw.Length; i++)
+            Assert.Equal((byte)0xDD, raw[i]);
+
+        Assert.Equal(2, hurts.Count);
+        Assert.Equal((42, 77, (string?)null, 1.0f), (hurts[0].OriginalAmount, hurts[0].Amount, hurts[0].HitShapeName, hurts[0].HitShapeDamageFactor));
+        Assert.Equal((99, 99, (string?)null, 1.0f), (hurts[1].OriginalAmount, hurts[1].Amount, hurts[1].HitShapeName, hurts[1].HitShapeDamageFactor));
+    }
+
+    [Fact]
+    public void Listener_steps_over_future_larger_native_events_and_preserves_trailing_bytes()
+    {
+        const int futureStride = 256;
+        var hurts = new List<EntityHurtEvent>();
+        using var sub = Events.On<EntityHurtEvent>(e =>
+        {
+            hurts.Add(e);
+            e.Amount = 123;
+        });
+
+        var raw = new byte[futureStride * 2];
+        Array.Fill(raw, (byte)0xAB);
+
+        var e0 = MakeEvent(CombatNative.Hurt, 50, true, "head", 2.0f, 30);
+        e0.Size = futureStride;
+        var e1 = MakeEvent(CombatNative.Hurt, 60, true, "tail", 0.5f, 31);
+        e1.Size = futureStride;
+
+        fixed (byte* pRaw = raw)
+        {
+            Buffer.MemoryCopy(&e0, pRaw, sizeof(CombatNative.Event), sizeof(CombatNative.Event));
+            Buffer.MemoryCopy(&e1, pRaw + futureStride, sizeof(CombatNative.Event), sizeof(CombatNative.Event));
+
+            Assert.True(Combat.EnsureListener());
+            var interest = ((delegate* unmanaged[Cdecl]<CombatNative.Event*, uint, void*, uint>)_listener)(
+                (CombatNative.Event*)pRaw, 2, null);
+            Assert.NotEqual(0u, interest);
+
+            Assert.Equal(123, ((CombatNative.Event*)pRaw)->Amount);
+            Assert.Equal(123, ((CombatNative.Event*)(pRaw + futureStride))->Amount);
+        }
+
+        // Trailing bytes 224..256 of both events must survive intact.
+        for (var i = sizeof(CombatNative.Event); i < futureStride; i++)
+        {
+            Assert.Equal((byte)0xAB, raw[i]);
+            Assert.Equal((byte)0xAB, raw[futureStride + i]);
+        }
+
+        Assert.Equal(2, hurts.Count);
+        Assert.Equal(("head", 2.0f), (hurts[0].HitShapeName, hurts[0].HitShapeDamageFactor));
+        Assert.Equal(("tail", 0.5f), (hurts[1].HitShapeName, hurts[1].HitShapeDamageFactor));
+    }
 }

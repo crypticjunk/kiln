@@ -2,6 +2,7 @@
 // Pure host-testable damage-factor scaling and hit-shape metadata helpers for kiln.combat.
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -11,6 +12,38 @@
 #include "services/kiln_hit_shapes_internal.h"
 
 namespace kc::hitshape {
+
+// Minimum valid KilnCombatEvent prefix size (original v1 struct before `direction`).
+inline constexpr uint32_t kMinCombatEventSize = static_cast<uint32_t>(offsetof(KilnCombatEvent, direction));
+// Legacy 0.2.0-dev.32.37..33.27 KilnCombatEvent size (used when a pre-1.0 drop_claim caller passes size == 0).
+inline constexpr uint32_t kLegacyDropClaimEventSize = static_cast<uint32_t>(offsetof(KilnCombatEvent, material_a));
+
+// Validates a caller-supplied KilnCombatEvent output buffer size (0 = legacy 32.37 drop_claim caller).
+inline bool valid_event_out_size(uint32_t caller_size) {
+    return caller_size == 0 || caller_size >= kMinCombatEventSize;
+}
+
+// Copies `src` into a caller-supplied buffer of size `caller_size` without overflowing smaller pre-1.0 structs.
+// Writes the actual copied byte count to `dst->size`. Returns false if `dst` is null or `caller_size` is invalid.
+inline bool copy_event_out(KilnCombatEvent* dst, uint32_t caller_size, const KilnCombatEvent& src) {
+    if (!dst || !valid_event_out_size(caller_size)) return false;
+    const uint32_t cap = caller_size == 0 ? kLegacyDropClaimEventSize : caller_size;
+    const uint32_t n = cap < sizeof(KilnCombatEvent) ? cap : static_cast<uint32_t>(sizeof(KilnCombatEvent));
+    std::memcpy(dst, &src, n);
+    dst->size = n;
+    return true;
+}
+
+// Decides whether candidate `cand_hc`/`cand_was_hurt` replaces current group leader `cur_hc`/`cur_was_hurt`.
+// Higher |health_change| always wins (strict > keeps the first record on ties, matching impact_hit_conclusion).
+// When both are 0, a hit that originated from real damage scaled to 0 (`was_hurt`) beats a non-hurt 0 hit
+// (e.g. blocked or zero-damage collider hit) so EntityHurtEvent reports the zeroed hit shape's metadata.
+inline bool beats_group_leader(int32_t cur_hc, bool cur_was_hurt, int32_t cand_hc, bool cand_was_hurt) {
+    const int64_t cur_mag = cur_hc < 0 ? -static_cast<int64_t>(cur_hc) : static_cast<int64_t>(cur_hc);
+    const int64_t cand_mag = cand_hc < 0 ? -static_cast<int64_t>(cand_hc) : static_cast<int64_t>(cand_hc);
+    if (cand_mag != cur_mag) return cand_mag > cur_mag;
+    return cand_mag == 0 && cand_was_hurt && !cur_was_hurt;
+}
 
 struct ActiveShape {
     int64_t abs_hc = -1;

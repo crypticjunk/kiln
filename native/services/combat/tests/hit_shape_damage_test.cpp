@@ -134,6 +134,99 @@ void test_active_propagated_lookup() {
           "equal-magnitude tie keeps first staged shape (head), matching game conclusion");
 }
 
+void test_group_leader_zero_tie() {
+    // Normal higher magnitude wins
+    check(kc::hitshape::beats_group_leader(-25, false, -100, false), "larger magnitude wins");
+    check(!kc::hitshape::beats_group_leader(-100, false, -100, false), "equal non-zero magnitude keeps first");
+    // 0-damage non-hurt hit (e.g. blocked/0-damage collider) vs 0x-scaled hurt hit:
+    // the was_hurt hit MUST become leader so EntityHurtEvent gets its hit-shape metadata.
+    check(kc::hitshape::beats_group_leader(0, false, 0, true), "0x was_hurt beats non-hurt 0 hit");
+    // Two 0x was_hurt hits: keep the first.
+    check(!kc::hitshape::beats_group_leader(0, true, 0, true), "equal 0x was_hurt keeps first");
+    // Non-hurt 0 hit never beats an existing 0x was_hurt leader.
+    check(!kc::hitshape::beats_group_leader(0, true, 0, false), "non-hurt 0 loses to 0x was_hurt");
+    // Real damage always beats a 0x was_hurt hit.
+    check(kc::hitshape::beats_group_leader(0, true, -1, false), "non-zero damage beats 0x was_hurt");
+    check(!kc::hitshape::beats_group_leader(-1, false, 0, true), "0x was_hurt loses to non-zero damage");
+}
+
+void test_abi_compat_both_ways() {
+    // 1. Old 33.28..33.30 listener (152-byte struct) stepping over a 1.0 (224-byte) batch by events[0].size.
+    KilnCombatEvent batch[2]{};
+    batch[0].size = sizeof(KilnCombatEvent);
+    batch[0].kind = KILN_COMBAT_HURT;
+    batch[0].id = 11;
+    batch[0].amount = 80;
+    batch[0].material_a = 101;
+    batch[0].material_b = 202;
+    batch[0].hit_shape_present = 1;
+    batch[0].hit_shape_damage_factor = 2.0f;
+    std::strcpy(batch[0].hit_shape_name, "head");
+
+    batch[1].size = sizeof(KilnCombatEvent);
+    batch[1].kind = KILN_COMBAT_HURT;
+    batch[1].id = 22;
+    batch[1].amount = 40;
+    batch[1].material_a = 303;
+    batch[1].material_b = 404;
+
+    const uint32_t stride = batch[0].size;
+    check(stride == 224, "1.0 batch stride is 224");
+    const auto* base = reinterpret_cast<uint8_t*>(batch);
+    // An older listener reads/writes only its 152-byte prefix via stride.
+    auto* e0 = reinterpret_cast<KilnCombatEvent*>(base + 0 * stride);
+    auto* e1 = reinterpret_cast<KilnCombatEvent*>(base + 1 * stride);
+    check(e0->id == 11 && e0->material_b == 202 && e1->id == 22 && e1->material_b == 404,
+          "old 152B listener sees both 224B events when stepping by events[0].size");
+    e1->amount = 55;
+    check(batch[1].amount == 55, "old 152B listener mutation lands in event 1");
+
+    // 2. Old 33.28..33.30 drop_claim caller passing a 152-byte buffer (size = 152) with 0xCC guard canary after byte 152.
+    KilnCombatEvent src{};
+    src.size = sizeof(KilnCombatEvent);
+    src.kind = KILN_COMBAT_DROPS;
+    src.id = 77;
+    src.target = 500;
+    src.part = 501;
+    src.material_a = 9;
+    src.hit_shape_present = 1;
+    std::strcpy(src.hit_shape_name, "never_copied");
+
+    alignas(KilnCombatEvent) uint8_t buf152[224];
+    std::memset(buf152, 0xCC, sizeof buf152);
+    auto* out152 = reinterpret_cast<KilnCombatEvent*>(buf152);
+    out152->size = 152;
+    check(kc::hitshape::copy_event_out(out152, out152->size, src), "152B drop_claim succeeds");
+    check(out152->size == 152 && out152->id == 77 && out152->target == 500 && out152->part == 501 && out152->material_a == 9,
+          "152B drop_claim writes exact 152B prefix");
+    for (size_t i = 152; i < sizeof buf152; ++i) check(buf152[i] == 0xCC, "152B drop_claim never overflows past byte 152");
+
+    // 3. Old 32.37..33.27 drop_claim caller passing size == 0 (per pre-1.0 "any size field" doc) into 144-byte buffer.
+    alignas(KilnCombatEvent) uint8_t buf144[224];
+    std::memset(buf144, 0xCC, sizeof buf144);
+    auto* out144 = reinterpret_cast<KilnCombatEvent*>(buf144);
+    out144->size = 0;
+    check(kc::hitshape::copy_event_out(out144, out144->size, src), "size=0 legacy drop_claim succeeds");
+    check(out144->size == 144 && out144->id == 77 && out144->target == 500 && out144->part == 501,
+          "size=0 legacy drop_claim writes 144B prefix");
+    for (size_t i = 144; i < sizeof buf144; ++i) check(buf144[i] == 0xCC, "size=0 drop_claim never overflows past byte 144");
+
+    // 4. Too-small non-zero buffer rejected without writing.
+    alignas(KilnCombatEvent) uint8_t bufSmall[224];
+    std::memset(bufSmall, 0xCC, sizeof bufSmall);
+    auto* outSmall = reinterpret_cast<KilnCombatEvent*>(bufSmall);
+    outSmall->size = 64;
+    check(!kc::hitshape::copy_event_out(outSmall, outSmall->size, src), "64B drop_claim rejected");
+    check(outSmall->size == 64 && bufSmall[8] == 0xCC, "rejected drop_claim writes nothing");
+
+    // 5. Full 1.0 (224B) and larger future (300B) buffers get full 224B event and size == 224.
+    KilnCombatEvent out224{};
+    out224.size = 300;
+    check(kc::hitshape::copy_event_out(&out224, out224.size, src), "300B future drop_claim succeeds");
+    check(out224.size == 224 && out224.hit_shape_present == 1 && std::strcmp(out224.hit_shape_name, "never_copied") == 0,
+          "future drop_claim writes 224B and sets size=224");
+}
+
 }  // namespace
 
 int main() {
@@ -141,6 +234,8 @@ int main() {
     test_apply_factor();
     test_populate_event();
     test_active_propagated_lookup();
+    test_group_leader_zero_tie();
+    test_abi_compat_both_ways();
     std::printf("hit-shape-damage-test: %d checks passed, 0 failed\n", g_checks);
     return 0;
 }

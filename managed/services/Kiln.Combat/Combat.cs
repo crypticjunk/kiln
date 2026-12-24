@@ -643,34 +643,39 @@ public static unsafe partial class Combat
     {
         try
         {
-            if (count > 0 && events[0].Size != (uint)sizeof(CombatNative.Event))
+            uint stride = count > 0 ? events[0].Size : (uint)sizeof(CombatNative.Event);
+            if (count > 0 && (stride < CombatNative.MinEventSize || stride > 65536))
             {
-                // A kiln-combat.dll of another release (its event array has a different stride): read nothing.
                 if (!_sizeWarned)
                 {
                     _sizeWarned = true;
                     Backend.Current.Log(0, LogLevel.Error,
-                        $"Kiln.Combat: native events are {events[0].Size} bytes, this assembly expects {sizeof(CombatNative.Event)}; combat events are off");
+                        $"Kiln.Combat: native events have unsupported size {stride} bytes (minimum {CombatNative.MinEventSize}); combat events are off");
                 }
                 return 0;
             }
             HitBatch++;  // the native listener runs once each Pre, even for an empty batch
             CanceledHits.Clear();
-            if (count > 0 && GemBatchPreDispatch is { } gemPre && GemHasPendingKilnHits?.Invoke() == true)
+            if (count == 0 || stride == (uint)sizeof(CombatNative.Event))
             {
-                List<GemDamagedCandidate>? candidates = null;
-                for (uint i = 0; i < count; ++i)
-                {
-                    if (events[i].Kind != CombatNative.Damaged) continue;
-                    ref readonly var ev = ref events[i];
-                    (candidates ??= new()).Add(new GemDamagedCandidate(
-                        (int)i, ev.ImpactId, new EntityId(ev.Target), new EntityId(ev.Attacker), new EntityId(ev.Source),
-                        ev.HealthBefore, ev.HealthAfter, ev.Step, (CombatOrigin)ev.Origin));
-                }
-                if (candidates is not null) gemPre(candidates);
+                DispatchBatch(events, count);
             }
-            if (Volatile.Read(ref _typedCount) > 0) MatchTyped(events, count);
-            for (uint i = 0; i < count; ++i) Dispatch(ref events[i]);
+            else
+            {
+                // A kiln-combat.dll of an older or newer v1 release: step by events[0].size per kiln_combat.h
+                // and write mutations back within the caller's stride so trailing bytes are never read or overwritten.
+                var copyLen = Math.Min(stride, (uint)sizeof(CombatNative.Event));
+                var adapted = new CombatNative.Event[count];
+                var rawBase = (byte*)events;
+                fixed (CombatNative.Event* p = adapted)
+                {
+                    for (uint i = 0; i < count; ++i)
+                        Buffer.MemoryCopy(rawBase + (nuint)i * stride, &p[i], sizeof(CombatNative.Event), copyLen);
+                    DispatchBatch(p, count);
+                    for (uint i = 0; i < count; ++i)
+                        Buffer.MemoryCopy(&p[i], rawBase + (nuint)i * stride, copyLen, copyLen);
+                }
+            }
             PostHeals();
             CompleteHits();
             if (Volatile.Read(ref _typedCount) > 0) ExpireTyped();
@@ -686,6 +691,25 @@ public static unsafe partial class Combat
             try { Backend.Current.Log(0, LogLevel.Error, $"Kiln.Combat: event dispatch failed: {e}"); } catch { }
             return 0;
         }
+    }
+
+    private static void DispatchBatch(CombatNative.Event* events, uint count)
+    {
+        if (count > 0 && GemBatchPreDispatch is { } gemPre && GemHasPendingKilnHits?.Invoke() == true)
+        {
+            List<GemDamagedCandidate>? candidates = null;
+            for (uint i = 0; i < count; ++i)
+            {
+                if (events[i].Kind != CombatNative.Damaged) continue;
+                ref readonly var ev = ref events[i];
+                (candidates ??= new()).Add(new GemDamagedCandidate(
+                    (int)i, ev.ImpactId, new EntityId(ev.Target), new EntityId(ev.Attacker), new EntityId(ev.Source),
+                    ev.HealthBefore, ev.HealthAfter, ev.Step, (CombatOrigin)ev.Origin));
+            }
+            if (candidates is not null) gemPre(candidates);
+        }
+        if (Volatile.Read(ref _typedCount) > 0) MatchTyped(events, count);
+        for (uint i = 0; i < count; ++i) Dispatch(ref events[i]);
     }
 
     private static void Dispatch(ref CombatNative.Event e)

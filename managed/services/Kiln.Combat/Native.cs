@@ -83,8 +83,11 @@ internal static unsafe class CombatNative
         public fixed byte HitShapeName[64];
     }
 
+    public static readonly uint MinEventSize = (uint)Marshal.OffsetOf<Event>(nameof(Event.Direction));
+
     internal static string? ReadHitShapeName(in Event e)
     {
+        if (e.Size != 0 && e.Size < (uint)sizeof(Event)) return null;
         if (e.HitShapePresent == 0) return null;
         ref var r = ref Unsafe.AsRef(in e);
         var span = MemoryMarshal.CreateReadOnlySpan(ref r.HitShapeName[0], 64);
@@ -94,7 +97,8 @@ internal static unsafe class CombatNative
     }
 
     internal static float ReadHitShapeDamageFactor(in Event e) =>
-        e.HitShapePresent != 0 && float.IsFinite(e.HitShapeDamageFactor) && e.HitShapeDamageFactor >= 0f
+        (e.Size == 0 || e.Size >= (uint)sizeof(Event)) && e.HitShapePresent != 0 &&
+        float.IsFinite(e.HitShapeDamageFactor) && e.HitShapeDamageFactor >= 0f
             ? e.HitShapeDamageFactor
             : 1f;
 
