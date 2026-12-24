@@ -382,7 +382,7 @@ fn verify_set_dir(dir: &Path) -> Result<SaveSetManifest> {
         let p = restore_path(dir, &format!("{}/{}", e.dir, e.rel))?;
         refuse_symlink_path(dir, &p)?;
         let md = std::fs::symlink_metadata(&p)?;
-        if !md.file_type().is_file() || crate::quick::import_is_link(&md) {
+        if !md.file_type().is_file() {
             return Err(Error::new(ErrorCode::Refused, format!("stashed entry is not a regular file: {}", e.rel)));
         }
         let (got_sha, got_size) = hash::sha256_file(&p)?;
@@ -533,7 +533,7 @@ fn keep_replaced_set(dirs: &DataDirs, install: &GameInstall, prof: &Profile, set
     let mut files = 0;
     for e in folders {
         let e = e?;
-        if std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir() && !crate::quick::import_is_link(&m)) {
+        if std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir()) {
             let label = e.file_name().to_string_lossy().into_owned();
             let source = SaveDir { label, path: e.path(), steam_id: None, recursive: true };
             files += files_of(&source)?.len();
@@ -594,9 +594,6 @@ fn cleanup_swap_temps(install: &GameInstall, saves: &[SaveDir], staged_only: boo
         for e in rd.flatten() {
             let p = e.path();
             let Ok(md) = std::fs::symlink_metadata(&p) else { continue };
-            if crate::quick::import_is_link(&md) {
-                continue;
-            }
             let name = e.file_name().to_string_lossy().into_owned();
             let old = name.ends_with(".orig.kiln-tmp") || name.contains("-rm-");
             if md.is_file() && name.starts_with(".kiln-swap-") && name.ends_with(".kiln-tmp") && !(staged_only && old) {
@@ -759,7 +756,7 @@ fn apply_set_to_live(
             let parent = target.parent().ok_or_else(|| Error::invalid("live file has no parent"))?;
             let backup = parent.join(format!(".kiln-swap-{tag}-rm-{i}.kiln-tmp"));
             removed_files.push(RemovedLiveFile { target: target.clone(), backup: backup.clone(), moved: false });
-            if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
+            if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
                 crate::util::rename_no_replace_new(target, &backup)?;
                 removed_files.last_mut().unwrap().moved = true;
                 touched_parents.insert(parent.to_path_buf());
@@ -782,7 +779,7 @@ fn apply_set_to_live(
                 touched_parents.insert(p.to_path_buf());
             }
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                Ok(m) if m.is_file() => {
                     preserve_original(&f.target, &f.original)?;
                     f.preserved = true;
                     // Windows replaces no read-only file

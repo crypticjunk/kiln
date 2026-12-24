@@ -615,7 +615,7 @@ fn remove_stale_partials(root: &Path) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.len() > ".partial".len() + 1 && name.starts_with('.') && name.ends_with(".partial") {
             let p = e.path();
-            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir() && !crate::quick::import_is_link(&m)) {
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
                 let _ = crate::util::make_tree_writable(&p);
                 let _ = std::fs::remove_dir_all(&p);
             }
@@ -834,14 +834,16 @@ pub(super) fn backup_relative(rel: &str) -> Result<()> {
     Ok(())
 }
 
-/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated.
+/// Follow no link below an authorized root, including when a missing Kiln folder has to be recreated. (`is_symlink` is
+/// true for Windows' junctions too. Other reparse points are the file itself: a save folder OneDrive or a deduplicated
+/// drive holds is restored as any other.)
 pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     backup_relative(rel)?;
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
         p.push(c);
         match std::fs::symlink_metadata(&p) {
-            Ok(m) if crate::quick::import_is_link(&m) => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
+            Ok(m) if m.file_type().is_symlink() => return Err(Error::new(ErrorCode::Refused, format!("restore path is a link: {}", p.display()))),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -880,7 +882,7 @@ pub fn snapshot_transient_files(server: &Path) -> Result<Vec<(String, u64, Strin
             }
             Err(e) => return Err(e.into()),
         };
-        if !md.is_file() || crate::quick::import_is_link(&md) {
+        if !md.is_file() {
             continue;
         }
         let (sha, size) = match hash::sha256_file(&path) {
@@ -1026,7 +1028,7 @@ fn cleanup_restore_temps(dir: &Path) {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with(".kiln-restore-") && name.ends_with(".kiln-tmp") && !name.ends_with(".original.kiln-tmp") {
             let p = e.path();
-            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && !crate::quick::import_is_link(&m)) {
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
                 let _ = crate::util::make_writable(&p);
                 let _ = std::fs::remove_file(&p);
             }
@@ -1054,7 +1056,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             for d in missing.into_iter().rev() { std::fs::create_dir(&d)?; created_dirs.push(d); }
             // refused before any file is replaced
             match std::fs::symlink_metadata(target) {
-                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {}
+                Ok(m) if m.is_file() => {}
                 Ok(_) => return Err(Error::new(ErrorCode::Refused, "restore target is not a regular file")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
@@ -1082,7 +1084,7 @@ pub(super) fn restore_files(plan: &[(PathBuf, PathBuf, String, u64)]) -> Result<
             }
             let _ = i;
             match std::fs::symlink_metadata(&f.target) {
-                Ok(m) if m.is_file() && !crate::quick::import_is_link(&m) => {
+                Ok(m) if m.is_file() => {
                     preserve_original(&f.target, &f.original)?;
                     f.preserved = true;
                     // Windows replaces no read-only file
