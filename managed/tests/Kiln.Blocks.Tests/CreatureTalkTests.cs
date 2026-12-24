@@ -33,6 +33,8 @@ public sealed unsafe class CreatureTalkTests : IDisposable
     private static readonly List<CreatureTalkSession> OpenedSessions = [];
     private static readonly List<(EntityId Target, EntityScreenKind Kind)> OpenedScreens = [];
     private static readonly List<(uint Entity, UiText Text, uint Ms)> ShownBubbles = [];
+    private static readonly List<(uint Npc, uint Kind, uint Lines)> MenuLines = [];
+    private static readonly List<(uint Npc, uint Topics)> MenuTopics = [];
     private static bool _inRange = true;
 
     public CreatureTalkTests()
@@ -66,6 +68,8 @@ public sealed unsafe class CreatureTalkTests : IDisposable
         OpenedSessions.Clear();
         OpenedScreens.Clear();
         ShownBubbles.Clear();
+        MenuLines.Clear();
+        MenuTopics.Clear();
 
         Caps[FriendlyNpc.Value] = EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
         Caps[CalmMerchant.Value] = EntitySpeechCapabilities.CreatureBubble | EntitySpeechCapabilities.CreatureTalkMenu;
@@ -123,12 +127,12 @@ public sealed unsafe class CreatureTalkTests : IDisposable
     [UnmanagedCallersOnly] private static int FakeText(uint tag, byte* json, nuint len) => 0;
     [UnmanagedCallersOnly] private static int FakeClear() => 0;
     [UnmanagedCallersOnly] private static int FakeStatus(SpeechNative.Status* s) => 0;
-    [UnmanagedCallersOnly] private static int FakeSetLines(uint npc, uint kind, uint mode, uint* tags, uint n, uint pick, uint seed) => 0;
+    [UnmanagedCallersOnly] private static int FakeSetLines(uint npc, uint kind, uint mode, uint* tags, uint n, uint pick, uint seed) { MenuLines.Add((npc, kind, n)); return 0; }
     [UnmanagedCallersOnly] private static int FakeNext(uint npc, uint kind, int line) => 0;
     [UnmanagedCallersOnly] private static int FakeEvents(SpeechNative.Event* o, uint max, uint* n) { if (n != null) *n = 0; return 0; }
     [UnmanagedCallersOnly] private static int FakeDialogStatus(SpeechNative.DialogStatus* s) => 0;
     [UnmanagedCallersOnly] private static int FakeMenuSay(uint npc, uint tag) => 0;
-    [UnmanagedCallersOnly] private static int FakeTopics(uint npc, SpeechNative.Topic* t, uint n) => 0;
+    [UnmanagedCallersOnly] private static int FakeTopics(uint npc, SpeechNative.Topic* t, uint n) { MenuTopics.Add((npc, n)); return 0; }
 
     [Fact]
     public void Speech_capabilities_distinguish_friendly_npcs_from_creatures_and_none()
@@ -190,6 +194,56 @@ public sealed unsafe class CreatureTalkTests : IDisposable
         Npcs.Topics(CalmMerchant).Clear();
         NpcSpeechEngine.Tick();
         Assert.False(ActiveOffers.ContainsKey(CalmMerchant.Value));
+    }
+
+    [Fact]
+    public void An_npc_that_is_not_in_the_world_yet_gets_its_lines_and_topics_as_every_npc_does()
+    {
+        var late = new EntityId(4001);  // nobody Kiln knows: its area isn't loaded
+
+        Assert.True(Npcs.Farewells(late).Replace("Safe travels").Ok);
+        Assert.True(Npcs.Topics(late).Set(new NpcTopic("rumor", "Heard any rumors?")).Ok);
+        Assert.True(Npcs.Say(late, "Hm.", TimeSpan.FromSeconds(5)).Ok);
+        Assert.False(NpcSpeechEngine.IsKnownCreature(late.Value));
+        Assert.Contains((late.Value, (uint)NpcLineKind.Farewell, 1u), MenuLines);
+        Assert.Contains((late.Value, 1u), MenuTopics);
+        // told to every player at once, 33.x players too
+        Assert.Contains(Wire, m => m is LinesMsg lm && lm.Npc == late.Value);
+        Assert.Contains(Wire, m => m is TopicsMsg tm && tm.Npc == late.Value);
+        Assert.Contains(Wire, m => m is SayMsg sm && sm.Npc == late.Value);
+
+        // it loads, and it is a villager; its area unloads again, and its page still changes
+        Caps[late.Value] = EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
+        NpcSpeechEngine.Tick();
+        Caps.Remove(late.Value);
+        NpcSpeechEngine.Tick();
+        Assert.False(NpcSpeechEngine.IsKnownCreature(late.Value));
+        MenuTopics.Clear();
+        Npcs.Topics(late).Set(new NpcTopic("rumor", "Heard any rumors?"), new NpcTopic("work", "Any work?"));
+        Assert.Contains((late.Value, 2u), MenuTopics);
+        Assert.False(ActiveOffers.ContainsKey(late.Value));
+    }
+
+    [Fact]
+    public void Who_it_is_shows_once_it_is_in_the_world_and_a_villager_taken_for_a_creature_gets_its_menu_back()
+    {
+        var late = new EntityId(4002);
+        Npcs.Farewells(late).Replace("Safe travels");  // no topics: looked for once a second
+        NpcSpeechEngine.Tick();
+        Caps[late.Value] = EntitySpeechCapabilities.CreatureBubble;
+        _now += 500;
+        NpcSpeechEngine.Tick();
+        Assert.False(NpcSpeechEngine.IsKnownCreature(late.Value));
+        _now += 500;
+        NpcSpeechEngine.Tick();
+        Assert.True(NpcSpeechEngine.IsKnownCreature(late.Value));
+
+        Npcs.Topics(late).Set(new NpcTopic("wares", "Show your wares"));
+        Assert.DoesNotContain(MenuTopics, t => t.Npc == late.Value);
+        Caps[late.Value] = EntitySpeechCapabilities.NativeNpcBubble | EntitySpeechCapabilities.NativeNpcMenu;
+        NpcSpeechEngine.Tick();
+        Assert.False(NpcSpeechEngine.IsKnownCreature(late.Value));
+        Assert.Contains((late.Value, 1u), MenuTopics);
     }
 
     [Fact]
