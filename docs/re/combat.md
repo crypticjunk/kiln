@@ -262,11 +262,11 @@ into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whate
 
 - A record that leaves the pending list before the conclusion (kiln.combat's canceled hit), or that is dropped before the
   apply body runs (god mode, shelter, villager guard, pet rule), is never inserted. The program's next `applyDamage` on that
-  target is not filtered, so the blow is made again, in each step it lasts (lab: docs/kiln/services/combat.md, god mode).
+  target is not filtered, so the blow is made again, in each step it lasts (lab: docs/kiln/services/combat.md, god mode;
+  a hit dropped at apply by the shelter, villager guard or pet rule: every other step while a handler listens, see below).
 - **A hit whose health change was set to 0 does not come again.** The conclusion has no test of the amount, and the insert is
-  before the apply looks at it. Kiln's hold puts the hit back one step late, so the program can have made one more record in
-  between, which is offered too where the call has no `ignoreConsecutive` (Kiln drops the others: `PendingImpacts`). The HitEvent
-  goes out as for any hit, so reaction and push-back still come. Not tested in a running game.
+  before the apply looks at it. Kiln's hold puts the hit back one step late; it lets the program make no other in between
+  (below). The HitEvent goes out as for any hit, so reaction and push-back still come. Not tested in a running game.
 - **Strikes without a filter.** 56 of the 161 programs that call `applyDamage` can call it again from the same instance with neither
   `filterConsecutiveHits` nor `ignoreConsecutive`: damage over time that waits between strikes (`433ed73d` 90 ms, `462c2dad` 144 ms,
   most 0.5 or 1 s) and perks that strike at each HitEvent. Each is a new blow with the same impact id, so
@@ -275,6 +275,54 @@ into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whate
   sequence spawns an impact for each). 14 impact programs call `clearConsecutiveHits`, on a timer: zone spells and a few
   creature attacks, which strike again from the same instance. A canceled strike of those is offered every step anyway
   (it never enters the hit set), so nothing in the record separates its next strike from a repeat of the last.
+
+### A held hit and the programs' own filter (0.2.0-dev.33.31; static, not tried in a running game)
+
+`alreadyHit(impactSystem, impactId, entity)` (`0x9a6a50`: the impact instance, then a lookup of exactly that entity in its
+set at `+0x40`) is asked by the conclusion (`0x1995e3`, `0x199600`, records with `ignoreConsecutive` only), by
+`filterConsecutiveHits` (`0x185ca4` in `0x185ba0`: removes each entry of the program's stream whose entity it says yes
+for), by `isConsecutiveHit` (`0x18bd1b`) and by one path of `applyDamage` that queues no record (`0x18116b`). The set is
+written by the per-hit apply (`0x194428`) and by that path (`0x18123b`).
+
+A program that filters only for itself (no `ignoreConsecutive` on its call), on a target it keeps touching:
+
+| step | no hit handler | handler, without Kiln's answer | handler, with it |
+|---|---|---|---|
+| N, programs | filter passes: record 1 | record 1 | record 1 |
+| N, conclusion | applied and **recorded** | held: nothing recorded | held |
+| N+1, Pre | | the handler gets record 1 | record 1 |
+| N+1, programs | filtered: no more | filter passes: **record 2** | filtered |
+| N+1, conclusion | | record 1 applied, record 2 held | record 1 applied and recorded |
+| N+2, N+2 conclusion | | the handler gets record 2; **applied too** | filtered |
+
+No timing luck is needed: it happens whenever the contact lasts into the next step (a lab saw one swing offer an
+invulnerable Vukah four times in four steps). The conclusion does not check record 2 (no flag), and `PendingImpacts`
+covers only flagged records.
+
+kiln.combat answers `alreadyHit` after the game (`on_already_hit_after`): yes when a hit of that impact with that entity
+as its target or root target is held or about to be put back. Not inside the conclusion (which asks about those very
+records), and not for damage on a god-mode target (the game records none). A canceled hit leaves both lists in Pre, so
+its program offers it in the next step as before. A repeat with the flag is still dropped by `PendingImpacts`. Test:
+`native/services/combat/tests/repeat_hold_test.cpp` (red without the answer).
+
+Limits: a hit dropped at apply for another reason than god mode (shelter, villager guard, pet rule) is offered every
+other step, not every step. A program that filters and also clears its hit set at every step would hit every other step
+while a handler listens; the game has none (its shortest reset is 50 ms, on a program without a filter; those with one
+wait 200 ms or more).
+
+**Which of the game's attacks this was** (the ten programs a reviewer listed as filtering only for themselves, and the
+one found beside them):
+
+| program | the attack | before the answer |
+|---|---|---|
+| `c27c41b9` (not among the ten; zone, reset 500 ms) | Ball Lightning I and II, Eternal Ball Lightning I | **each tick could land twice** |
+| `0c3a7176`, `3143d48b`, `64635f37` | the ordinary melee swing; the Vorgoth boss's second form; the pickaxe swing in building flight | the strike passes `ignoreConsecutive` true: covered. Only the second call after a blocked overpower has no flag (health change 0: stamina and push-back could count twice) |
+| `0b0b4e2a`, `b8326171`, `e28f0d79` | Chain Heal, Arc Lightning, Chain Lightning | wait 100 ms or more before asking again: once |
+| `19b143a8`, `c10bbc0d`, `266018a4` | the Shockwave skill's blast; the bear trap and the Vukah ground spikes; `266018a4` (no resource names it) | run once: once |
+| `8f952141` | a projectile (no resource names it) | destroys itself after its hit: once (from the program; the destroy's timing not traced) |
+
+No other vanilla program filters for itself, asks again in the next step and can still be there: `3c683241` passes no
+flag but destroys itself right after its hit.
 
 ## Death
 

@@ -579,7 +579,10 @@ the target (which the engine skips) are not reported (`CombatStatus.RepeatHits`)
 exception: the game records that an impact touched a target only when it applies the hit, so a canceled hit (or one on a
 target in god mode, `SetInvulnerable`) is offered again in each step the swing stays on it (lab: one sword swing, impact
 `0x01000002`, four hurt events in steps 462 to 465 on an invulnerable Vukah, one event on the same Vukah out of god mode).
-Since 0.2.0-dev.33.31 `EntityHurtEvent.IsRepeat` marks those offers.
+Since 0.2.0-dev.33.31 `EntityHurtEvent.IsRepeat` marks those offers. A hit you let through, changed or not, is not made
+again: while it waits its step, kiln.combat answers the game's "already hit?" question for it (since 0.2.0-dev.33.31;
+before, an attack that hits each target once but leaves that to its own filter, such as each tick of Ball Lightning, made
+it a second time and both landed).
 
 **One blow, offered again (`IsRepeat`, since 0.2.0-dev.33.31).** False the first time a blow (one `ImpactId` on one
 `Target`) is offered; true when it comes again because it did not land: a handler canceled it, or the target is in god mode. A
@@ -596,8 +599,8 @@ Events.On<EntityHurtEvent>(e =>
 ```
 
 - **Ending a blow: `e.Amount = 0` without `Cancel()`.** The game applies a hit of 0 and counts the target as hit, so it does not
-  make the blow again; at most one more offer, already on its way, comes and is marked. The hit's reaction and push-back still
-  come: cancel `EntityKnockbackEvent` for those. (Read from the game's code, not yet seen in a running game.)
+  make the blow again. The hit's reaction and push-back still come: cancel `EntityKnockbackEvent` for those. (Read from the
+  game's code, not yet seen in a running game.)
 - Kiln remembers a blow for two steps after its last offer: the game offers a lasting one in every step. Damage over time that
   strikes from the same impact after a pause (90 ms and more in the game's programs) is a new blow each time.
 - A zone spell, or one of the few creature attacks that strike again on a timer, is offered in every step while you cancel it,
