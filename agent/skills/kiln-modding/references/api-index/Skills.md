@@ -209,11 +209,11 @@ enum: Integer, Percent
 
 ## GamePoolClientEntry `1.0.0` — One pool entry sent from server to Kiln 1.0 clients on `kiln:skills` v1.
 - `GamePoolClientEntry(string PoolId, string DisplayName, int Total, int Spent, string? ColorHex)`
-- `ColorHex { get; init; } -> string?`
+- `ColorHex { get; init; } -> string?` — The pool's colour as text (`#RRGGBB` or `#RRGGBBAA`), or null: the pool has none.
 - `DisplayName { get; init; } -> string` — The player-facing pool name (never null; falls back to `GamePoolClientEntry.PoolId`).
 - `PoolId { get; init; } -> string` — The pool's identifier (never null).
-- `Spent { get; init; } -> int`
-- `Total { get; init; } -> int`
+- `Spent { get; init; } -> int` — The points of this pool the player has spent.
+- `Total { get; init; } -> int` — The points the player has in this pool, spent ones included.
 
 ## GamePoolPoints `1.0.0` — A player's budget and spent points in one named game-tree point pool.
 - `GamePoolPoints()`
@@ -228,9 +228,9 @@ enum: Integer, Percent
 
 ## GamePoolsStateMessage `1.0.0` — Server to client on `kiln:skills` v1: active named point pools, their per-player budgets/spent counts, node-to-pool assignments, and the total game-point discount of...
 - `GamePoolsStateMessage(List<GamePoolClientEntry> Pools, Dictionary<string, string> NodePools, int TotalDiscount)`
-- `NodePools { get; init; } -> Dictionary<string, string>`
-- `Pools { get; init; } -> List<GamePoolClientEntry>`
-- `TotalDiscount { get; init; } -> int`
+- `NodePools { get; init; } -> Dictionary<string, string>` — Which pool pays for a skill node: the node's key to the pool's identifier.
+- `Pools { get; init; } -> List<GamePoolClientEntry>` — Every active pool with this player's points.
+- `TotalDiscount { get; init; } -> int` — How many of the game's points this player saves because pools paid for levels.
 
 ## GameShadowMessage — Server to client: the local player's shadow levels.
 - `GameShadowMessage(Dictionary<string, int> Levels, long Revision)`

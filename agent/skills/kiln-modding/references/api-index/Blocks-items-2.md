@@ -79,6 +79,7 @@ enum: Primary, Heavy, Block, Parried
 
 ## OnHitBlock — What an item does to what its wearer hits.
 - `Effects { get; init; } -> IReadOnlyList<EffectRef>` — What each hit does.
+- `Targets { get; init; } -> TriggerTargets` `1.0.0` — Which targets count: everything (`TriggerTargets.All`, the default), creatures and players only...
 - `Vfx { get; init; } -> VfxRef?` — A VFX where a hit lands, as an effect with only a `EffectBlock.Vfx` would show it.
 
 ## `PartRef<T>` — A part of a block: inline, from `Blocks.Define`, a premade's key, or a block's name.
