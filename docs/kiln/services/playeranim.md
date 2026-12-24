@@ -356,6 +356,52 @@ In `assets/player-states.json`: `"fall": { "clip": "thrown-off", "kind": "pose",
 - Where Kiln finds at boot that it cannot count this time on a machine, kiln.log says so and the clip plays by itself there, from
   the moment the pose comes. Where `anim.pose_numbers` turns unavailable later, such a pose stands at its first frame.
 
+## A pose that keeps the step
+
+A pose begins at the first picture of its clip. With `Sync = true` (`"sync": true`), since 0.2.0-dev.33.31, it begins as
+far through its clip as the pose before it was through its own: a walk that changes into a trot four tenths of the way
+through keeps the legs going.
+
+```csharp
+public sealed class Riding : Mod
+{
+    public override void OnBoot(BootContext boot)
+    {
+        var walk = PlayerAnimStates.DefinePlayerPose(boot, new PlayerAnimPose("walk") { Clip = "ride-walk", Sync = true });
+        var trot = PlayerAnimStates.DefinePlayerPose(boot, new PlayerAnimPose("trot") { Clip = "ride-trot", Sync = true });
+        if (walk.Status == PlayerAnimStateStatus.Refused || trot.Status == PlayerAnimStateStatus.Refused)
+            throw new InvalidOperationException(walk.Reason ?? trot.Reason);
+    }
+}
+```
+
+The mod has `"boot": true` in its `kiln.mod.json`. The same in `assets/player-states.json`:
+
+```json
+{ "format": 1, "states": {
+  "walk": { "kind": "pose", "like": "SM_Main/Parry_FullBody", "clip": "ride-walk", "sync": true },
+  "trot": { "kind": "pose", "like": "SM_Main/Parry_FullBody", "clip": "ride-trot", "sync": true } } }
+```
+
+- Only the pose that begins says whether it keeps the step. The one before it needs nothing, and can be any state: your own
+  pose, another mod's, or a state of the game's. So a pose with `sync` that follows a hit, a roll or a pose that played once
+  begins wherever that one was: anywhere in its clip.
+- A gait that should sometimes start at its first picture and sometimes keep the step goes in twice, under two names with
+  the same clip: one with `sync` and one without. Request the one you mean.
+- It goes by shares of the length, not seconds, so the clips may differ in length. Cut them so that the same foot lands at
+  the same share. A blend has one share for all its clips: with its number on one of them, that clip's share; between two,
+  the share of their mixed length. The pose that begins goes on at it by its own length.
+- **While it blends in, the legs stand still.** The game moves neither pose on until the blend is done: a `BlendIn` of 0.1
+  is six pictures of standing. Keep it short, or 0 for a switch at once.
+- Where mods have more than a handful of states in the player's graph, Kiln puts the poses with `sync` and those without
+  into different sub-machines. A switch from one kind to the other then blends over the time of the pose's neighbour
+  (0.12 s for `Parry_FullBody`), not over `BlendIn`.
+- Only for a clip that repeats at each screen's own time: with `timed` or `"loop": false` the pose is refused, because the
+  server's clock already says where in its clip it is. A blend keeps the step too.
+- `PlayerAnimStates.Find(mod, name)` says `Sync` for a pose that has it.
+- A mod that uses it asks for `"dependencies": { "kiln": ">=0.2.0-dev.33.31" }` in its `kiln.mod.json`: an older Kiln
+  refuses a pose with a key it does not know.
+
 ## Two bodies from one moment
 
 Since 0.2.0-dev.33.28 a creature's sequence can begin at a moment of the server's clock, as a pose can. Give both the same

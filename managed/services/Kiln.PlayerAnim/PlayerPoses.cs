@@ -35,6 +35,14 @@ public sealed record PlayerAnimPose(string Name)
     /// <c>anim.pose_numbers</c>; without it the clip stands at its first frame, or plays by itself where Kiln knew it at boot.</summary>
     public bool Timed { get; init; }
 
+    /// <summary>Begins as far through its clip as the pose before it was through its own, so a walk gives way to a run without
+    /// a jump in the step; the code form of <c>"sync": true</c>. False, as without it: the clip begins at its start. The pose
+    /// before it needs nothing: it is this one, the one that begins, that says so. Out of a game state or a pose that plays
+    /// once it therefore begins wherever that one was, anywhere in its clip. While it blends in, neither pose moves on: keep
+    /// <see cref="BlendIn"/> short. Only for a clip that repeats at each screen's own time: with <see cref="Timed"/>, or with
+    /// <see cref="Loop"/> false, the pose is refused. Since 0.2.0-dev.33.31.</summary>
+    public bool Sync { get; init; }
+
     internal bool Clocked => Timed || !Loop;
 }
 
@@ -195,6 +203,7 @@ public static unsafe partial class PlayerAnimStates
             w.WriteNumber("blendIn", pose.BlendIn);
             if (!pose.Loop) w.WriteBoolean("loop", false);
             if (pose.Timed) w.WriteBoolean("timed", true);
+            if (pose.Sync) w.WriteBoolean("sync", true);
             w.WriteEndObject();
             w.WriteEndObject();
         }
