@@ -446,6 +446,7 @@ internal static class AreaPropRuntime
         _stepBases = null;
         var perCaster = new Dictionary<EntityId, (WorldPosition At, List<PropHit> Hits)>();
         var dispatchedCount = 0;
+        var leftOut = false;  // the deferred queue is full and a hit was left out
 
         void AddHit(EntityId caster, WorldPosition at, PropHit hit)
         {
@@ -459,6 +460,7 @@ internal static class AreaPropRuntime
         {
             if (Deferred.Count >= MaxDeferred)
             {
+                leftOut = true;
                 WarnOnce($"kiln.blocks: area HitProps deferred queue reached {MaxDeferred} waiting hits: excess prop hits were left out");
                 return;
             }
@@ -479,14 +481,14 @@ internal static class AreaPropRuntime
                     Deferred.Add(d);
                     continue;
                 }
-                if (!ExistsOf(d.Caster) || !Stands(d.Hit.Target, d.RecordedAt)) continue;
-                if (HasExcludedRuntimeComponent(d.Hit.Target) || IsBreakProtectedOf(d.Caster, d.Hit.Target, d.RecordedAt)) continue;
                 if (dispatchedCount >= MaxHitsPerStep)
                 {
                     WarnOnce($"kiln.blocks: area HitProps reached {MaxHitsPerStep} prop hits in one step: remaining hits are deferred to the next step (up to {MaxDeferred} queued)");
                     if (step < d.ExpiresStep) DeferOrDrop(d with { DueStep = step + 1 });
                     continue;
                 }
+                if (!ExistsOf(d.Caster) || !Stands(d.Hit.Target, d.RecordedAt)) continue;
+                if (HasExcludedRuntimeComponent(d.Hit.Target) || IsBreakProtectedOf(d.Caster, d.Hit.Target, d.RecordedAt)) continue;
                 if (StruckThisStep.Add(d.Hit.Target))
                     AddHit(d.Caster, d.RecordedAt, d.Hit);
                 else if (step < d.ExpiresStep)
@@ -510,7 +512,9 @@ internal static class AreaPropRuntime
             if (merged.Count > MaxQueriesPerStep)
                 WarnOnce($"kiln.blocks: area HitProps reached {MaxQueriesPerStep} area queries in one step: excess area bursts were left out");
             var queryLimit = Math.Min(merged.Count, MaxQueriesPerStep);
-            for (var i = 0; i < queryLimit; i++)
+            // Full: no hit can be dealt in this step or kept for the next, so looking further would only cost time.
+            bool Full() => leftOut && dispatchedCount >= MaxHitsPerStep;
+            for (var i = 0; i < queryLimit && !Full(); i++)
             {
                 var (burst, spec) = merged[i];
                 if (!ExistsOf(burst.Caster)) continue;
@@ -523,16 +527,17 @@ internal static class AreaPropRuntime
                     : null;
 
                 var seenInBurst = new HashSet<EntityId>();
-                for (var j = 0; j < query.Entities.Count; j++)
+                for (var j = 0; j < query.Entities.Count && !Full(); j++)
                 {
                     var candidate = query.Entities[j];
                     if (candidate.IsNone || candidate.IsPlayer || candidate == burst.Caster) continue;
                     var (root, info) = ResolveRoot(candidate, burst.Caster);
                     if (root.IsNone || !seenInBurst.Add(root)) continue;
-                    if (HasExcludedRuntimeComponent(root)) continue;
+                    // Cheapest first: the template's answer is cached, the component reads are for props that would be hit.
                     if (info?.Template is not { } tplGuid || !IsBreakableTemplateOf(tplGuid, spec.Targets)) continue;
                     if (PositionOf(root) is not { } propPos) continue;
                     if (!PropAreaGeometry.Contains(spec, burst.Origin, burst.Rotation, propPos, grounded)) continue;
+                    if (HasExcludedRuntimeComponent(root)) continue;
                     if (IsBreakProtectedOf(burst.Caster, root, propPos)) continue;
 
                     var hit = new PropHit(root, burst.Damage, burst.AttackMod, spec.Category, spec.Physical, spec.Push, spec.Reaction);

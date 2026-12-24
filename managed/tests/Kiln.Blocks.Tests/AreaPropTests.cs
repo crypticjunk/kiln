@@ -547,11 +547,19 @@ public sealed class AreaPropTests : IDisposable
         spec = AreaPropRuntime.AddSpec(new PropAreaSpec(
             PropAreaKind.Circle, PropTargets.Props, 5, 0, 0, 0, 0, false, false, 0, 0x04, false, Knockback.None, Flinch.Light));
 
+        var found = manyProps;
+        manyProps = [];  // an empty place: every query up to the cap runs
         for (uint id = 1; id <= AreaPropRuntime.MaxQueriesPerStep + 5; id++)
             AreaPropRuntime.EnqueueForTest(new(id, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
         AreaPropRuntime.ProcessTick(20);
-
         Assert.Equal(AreaPropRuntime.MaxQueriesPerStep, queryCalls);
+        Assert.Equal(0, totalHits);
+
+        manyProps = found;
+        for (uint id = 1; id <= AreaPropRuntime.MaxQueriesPerStep + 5; id++)
+            AreaPropRuntime.EnqueueForTest(new(id, new EntityId(50), caster, new WorldPosition(0, 1, 0), Quaternion.Identity, dmg, 1f, spec));
+        AreaPropRuntime.ProcessTick(21);
+
         Assert.Equal(AreaPropRuntime.MaxHitsPerStep, totalHits);
         Assert.Equal(1, warnings.Count(w => w.Contains("area queries")));
         Assert.Equal(1, warnings.Count(w => w.Contains("prop hits in one step")));
