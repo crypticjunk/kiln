@@ -562,7 +562,12 @@ pub fn backup(inst: &Instance) -> Result<PathBuf> {
         println!("note: {} is running (pid {p}); a save the game is writing right now is retried", inst.name);
     }
     std::fs::create_dir_all(&inst.backup_dir)?;
-    let _server_lock = kiln_manage::saves::server_lock(&inst.backup_dir, &inst.name)?;
+    // no restore moves the world while it is read; never for a running server, which the lock would keep from starting again
+    // after a crash
+    let _server_lock = match running {
+        Some(_) => None,
+        None => Some(kiln_manage::saves::server_lock(&inst.backup_dir, &inst.name)?),
+    };
     let stamp = util::stamp(SystemTime::now());
     let mut file = inst.backup_dir.join(format!("{}-savegame-{stamp}.tar.gz", inst.name));
     let mut n = 1;

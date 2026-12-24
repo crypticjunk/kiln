@@ -199,6 +199,15 @@ impl Server {
         }
         let mut out = BTreeMap::new();
         walk(&self.dir, &self.dir, &mut out);
+        // the lock file of the core's own backups, which a restore holds (saves.rs `new_build_lock`), is none of the world
+        let lock = Path::new(crate::paths::game::NEW_BUILD_BACKUPS).join(".lock");
+        if out.remove(&lock).is_some() {
+            for dir in lock.ancestors().skip(1).filter(|d| !d.as_os_str().is_empty()) {
+                if !out.keys().any(|p| p != dir && p.starts_with(dir)) {
+                    out.remove(dir);
+                }
+            }
+        }
         out
     }
 
@@ -976,12 +985,12 @@ fn a_take_back_cut_short_goes_on_at_the_next_start() {
     }
 }
 
-/// The server's exe started by hand after the power cut finds no world and makes one: even immediately after the cut,
-/// the newer world stays live and what the restore put aside stays on the Backups list so restoring it brings the old
-/// world back without losing the new one.
+/// The server's exe started by hand after the power cut finds no world and makes one. The old one comes back, the new one is
+/// on the Backups list. In a linked save folder, which is exchanged file by file, Kiln cannot tell a new world from the old
+/// one played on: there what is live stays, and the old one is on the list.
 #[test]
 fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
-    for linked in [false, true] {
+    for linked in [false, cfg!(unix)] {
         let s = Server::new();
         #[cfg(unix)]
         if linked {
@@ -1005,20 +1014,48 @@ fn a_world_made_after_a_cut_restore_is_kept_beside_the_old_one() {
         s.put(SAVE, b"a new world");
         s.put("savegame/3ad85aea-2", b"a slot of the new world");
         let said = s.start().unwrap().expect("nothing was said");
-        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "linked: {linked}: {said}");
-        // Newer world stays live; never swap the older world over it unasked.
-        assert_eq!(s.get(SAVE), b"a new world", "linked: {linked}");
-        assert_eq!(s.get("savegame/3ad85aea-2"), b"a slot of the new world", "linked: {linked}");
-        let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
-        assert!(said.contains(&old), "linked: {linked}: {said}");
-        // Restoring the before-restore backup brings the pre-restore world back and keeps the new world aside.
-        s.restore(&old).0.unwrap();
-        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save, "linked: {linked}");
-        if !linked {
-            assert_eq!(s.everything(), today);
+        assert!(said.contains("cut short"), "linked: {linked}: {said}");
+        if linked {
+            assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{said}");
+            assert_eq!(s.get(SAVE), b"a new world");
+            let old = s.replaced().into_iter().find(|n| s.backups().join(n).join(SAVE).exists()).unwrap();
+            assert!(said.contains(&old), "{said}");
+            s.restore(&old).0.unwrap();
+            assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save);
+            continue;
         }
+        assert_eq!(std::fs::read(s.dir.join(SAVE)).unwrap(), save, "{said}");
+        assert!(!s.dir.join("savegame/3ad85aea-2").exists());
+        assert_eq!(s.everything(), today);
         let aside = s.put_aside();
-        assert!(aside.contains(&b"a new world".to_vec()) && aside.contains(&b"a slot of the new world".to_vec()), "linked: {linked}");
+        assert!(aside.contains(&b"a new world".to_vec()) && aside.contains(&b"a slot of the new world".to_vec()));
+        // and the list offers it
+        let new = s.replaced().into_iter().find(|n| s.backups().join(n).join("savegame/3ad85aea-2").exists()).unwrap();
+        s.restore(&new).0.unwrap();
+        assert_eq!(s.get(SAVE), b"a new world");
+    }
+}
+
+/// The save folder is new after the cut, but not all of it is a world the game made in its first minutes: somebody put a
+/// copy of their own there, or the new world was played for an hour. It stays, and the old one is on the Backups list.
+#[test]
+fn a_new_save_folder_with_an_older_or_a_played_world_stays() {
+    let now = std::time::SystemTime::now();
+    for (case, at) in [("copied in by hand", now - Duration::from_secs(72 * 3600)), ("played for an hour", now + Duration::from_secs(3600))] {
+        let s = Server::new();
+        let name = s.backup();
+        s.play_on();
+        assert!((1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+            s.start().unwrap();
+            false
+        })), "{case}");
+        s.put(SAVE, b"their world");
+        s.put("savegame/3ad85aea-index", b"their index");
+        std::fs::File::options().write(true).open(s.dir.join(SAVE)).unwrap().set_modified(at).unwrap();
+        let said = s.start().unwrap().expect("nothing was said");
+        assert!(said.contains("stays as it is now") && said.contains("Backups page"), "{case}: {said}");
+        assert_eq!(s.get(SAVE), b"their world", "{case}");
+        assert!(s.put_aside().contains(&b"world of today".to_vec()), "{case}");
     }
 }
 
@@ -1205,8 +1242,9 @@ fn a_copy_to_another_disk_is_as_old_as_the_file() {
     assert_eq!(crate::util::unix(moved), crate::util::unix(old));
 }
 
-/// Played for less than 10 minutes, after a backward clock jump, with a future file mtime in the backup, or with an
-/// old-mtime file copied from an archive: none of them may let `settle_restore` put an older world over the newer one.
+/// The backup's world was in place at the cut and then played on: for less than 10 minutes, with a clock that went back,
+/// with a file from the future in the backup, or with a file from an old archive copied over it. None of them may let
+/// `settle_restore` put the older world over it.
 #[test]
 fn a_world_changed_after_cut_stays_despite_clocks_short_play_or_old_archive_mtimes() {
     let now = std::time::SystemTime::now();
@@ -1218,11 +1256,11 @@ fn a_world_changed_after_cut_stays_despite_clocks_short_play_or_old_archive_mtim
         }
         let name = s.backup();
         s.play_on();
-        let gone = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (!s.dir.join(SAVE).exists() || {
+        let placed = (1..30).any(|at| cut(at, || s.restore(&name).0.unwrap()) && (std::fs::read(s.dir.join(SAVE)).is_ok_and(|b| b == noise(1)) || {
             s.start().unwrap();
             false
         }));
-        assert!(gone, "{case}");
+        assert!(placed, "{case}");
         if case == "backward_clock" {
             let mut m: serde_json::Value = crate::util::read_json(&s.dir.join(MARKER)).unwrap().unwrap();
             m["began"] = serde_json::json!(crate::util::now_unix() + 7200);
