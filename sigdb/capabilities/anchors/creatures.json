@@ -35,6 +35,8 @@
     "native/services/creatures/creatures.cpp:115-119": "if (feat(\"creatures.arsenals",
     "native/services/creatures/creatures.cpp:118-128": {"text": "if (feat(\"creatures.reflection", "offset": 1},
     "native/services/creatures/creatures.cpp:166": "F.slots ? \"on\" : \"off\", ai_hooks_on",
+    "native/services/creatures/hit_shapes.cpp:231": "auto sub = gf::creatures",
+    "native/services/creatures/hit_shapes.cpp:292-336": "if (auto* cur_dst = static_cast",
     "native/services/creatures/motion.cpp:147-195": "KilnResult KILN_CALL npc_go_to_api",
     "native/services/creatures/rules.cpp:923-934": {"text": "void rules_resolve()", "offset": 1},
     "native/services/creatures/rules.cpp:927-931": "if (g_api->constant(",
@@ -46,6 +48,7 @@
     "native/services/creatures/rules.cpp:1034": "s.start = gf::creatures",
     "native/services/creatures/stats.cpp:23-45": "void stats_init() {",
     "native/services/creatures/stats_values.h:20-53": "// sym(const char* name",
-    "sigdb/symbols/server.d/creature-stats.json:5-28": "\"symbols\": {"
+    "sigdb/symbols/server.d/creature-stats.json:5-28": "\"symbols\": {",
+    "sigdb/symbols/server.d/hit-shapes.json:67-76": "\"creatures.hit_shapes"
   }
 }
