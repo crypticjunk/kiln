@@ -225,13 +225,19 @@ public sealed class MapCustomPinsTests : MapTestBase, IDisposable
 
         // Late call registers nothing
         var lateMod = Mod("late.pin", 506);
-        LateCalls.LateCall(lateMod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("late", "Late", Chest)).Dispose(),
-            () => $"kinds={MapCustomPins.Kinds.Count}",
-            LateCallShapes.OnTick | LateCallShapes.DeadOnWorker,
-            e => e is InvalidOperationException && e.Message.Contains("is unloading", StringComparison.Ordinal));
-        LateCalls.LateCall(lateMod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("late", "Late", Chest)).Dispose(),
-            () => $"kinds={MapCustomPins.Kinds.Count}",
-            LateCallShapes.NullUnderFlow, static _ => false);
+        var prevCaller = MapMenuModel.TestCaller;
+        MapMenuModel.TestCaller = null;
+        try
+        {
+            LateCalls.LateCall(lateMod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("late", "Late", Chest)).Dispose(),
+                () => $"kinds={MapCustomPins.Kinds.Count}",
+                LateCallShapes.OnTick | LateCallShapes.DeadOnWorker,
+                e => e is InvalidOperationException && e.Message.Contains("is unloading", StringComparison.Ordinal));
+            LateCalls.LateCall(lateMod, () => MapCustomPins.RegisterKind(new MapCustomPinKindSpec("late", "Late", Chest)).Dispose(),
+                () => $"kinds={MapCustomPins.Kinds.Count}",
+                LateCallShapes.NullUnderFlow, static _ => false);
+        }
+        finally { MapMenuModel.TestCaller = prevCaller; }
         Assert.Null(MapCustomPins.FindKind("late.pin", "late"));
     }
 }

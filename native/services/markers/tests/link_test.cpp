@@ -2365,8 +2365,8 @@ void negotiated_scale_reaches_schema_4_only() {
     CHECK(r.committed);
     w.net.settle();
     const auto* r4 = v4.row("big_boss");
-    const auto* r3 = v3.row("big_boss");
     CHECK(r4 && r4->rec.appearance == (KILN_MARKER_APPEAR_DISTANCE | KILN_MARKER_APPEAR_SCALE) && r4->rec.scale == 1.75f);
+    const auto* r3 = v3.row("big_boss");
     CHECK(r3 && r3->rec.appearance == KILN_MARKER_APPEAR_DISTANCE && r3->rec.scale == 0.0f);
     kmk_test::end("link.scale_schema_4_and_schema_3_downgrade");
 }
