@@ -6962,7 +6962,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, path) == 40);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, enabled) == 56);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileMod, reserved) == 60);
-    assert!(core::mem::size_of::<crate::services::kiln_profile::KilnProfileApi>() == 88);
+    assert!(core::mem::size_of::<crate::services::kiln_profile::KilnProfileApi>() == 96);
     assert!(core::mem::align_of::<crate::services::kiln_profile::KilnProfileApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, header) == 0);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, mode) == 8);
@@ -6975,6 +6975,7 @@ const _: () = {
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, config_dir) == 64);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, data_dir) == 72);
     assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, json) == 80);
+    assert!(core::mem::offset_of!(crate::services::kiln_profile::KilnProfileApi, known_mods) == 88);
     assert!(core::mem::size_of::<crate::services::kiln_progress::KilnProgressApi>() == 48);
     assert!(core::mem::align_of::<crate::services::kiln_progress::KilnProgressApi>() == 8);
     assert!(core::mem::offset_of!(crate::services::kiln_progress::KilnProgressApi, header) == 0);
