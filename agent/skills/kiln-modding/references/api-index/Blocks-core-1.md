@@ -12,6 +12,7 @@ enum: Enemies, Friends
 ## AreaBlock — An area: who is in it is found when it happens.
 - `Affects { get; init; } -> AreaAffects` — Whom the area reaches: enemies of the caster (the default) or its friends, as the game's own enemy and friend checks...
 - `Effects { get; init; } -> IReadOnlyList<EffectRef>` — What each one in the area gets.
+- `HitProps { get; init; } -> PropTargets` `1.0.0` — Whether breakable props in the area also take its damage: `PropTargets.None` (default, creatures only)...
 - `Radius { get; init; } -> float` — Metres.
 - `Vfx { get; init; } -> VfxRef?` — A VFX where the area is, once.
 
@@ -71,6 +72,7 @@ enum: PendingContent, Applied, Refused, Removed
 - `GameName { get; } -> string` — The debug name it has in the game: what `Content.Items.Get`, `Items.Give` and data packs take.
 - `Guid { get; } -> Guid` — The GUID of what it became in the game (an item, a buff).
 - `Id { get; } -> uint` — The game's id of it (FNV-1a of the GUID).
+- `LeftOut { get; } -> string?` `1.0.0` — Why Kiln left this block out: it needs a block that is broken, or cooked files that aren't there.
 - `Mod { get; } -> string` — The mod that defined it.
 - `Name { get; } -> string` — The block's name in that mod.
 
@@ -427,6 +429,7 @@ enum: None, VeryLight, Light, Medium, Heavy, Boss `0.2.56`, LongStun `0.2.56`, T
 - `CountKilnHits { get; init; } -> bool` — True: Kiln's own hits count too (`Combat.Damage` hits, and the hits of building-block triggered effects, statuses...
 - `Effects { get; init; } -> IReadOnlyList<EffectRef>` — What happens to what was hit.
 - `Hits { get; init; } -> int?` — How many hits each application gives (at least 1).
+- `Targets { get; init; } -> TriggerTargets` `1.0.0` — Which targets count: everything (`TriggerTargets.All`, the default), creatures and players only...
 
 ## IBlock — Something `Blocks.Define` takes: a spell, a weapon, a status, an effect.
 
@@ -439,3 +442,6 @@ enum: None, VeryLight, Light, Medium, Heavy, Boss `0.2.56`, LongStun `0.2.56`, T
 - `Name { get; } -> string?` — The block's name, when the reference has one.
 
 ## IDeliveryBlock — How a spell, an attack or an ability reaches what it affects: `ProjectileBlock`, `SelfBlock`, `AroundBlock`, `ConeBlock`, `BeamBlock`, `ZoneBlock`, `ChainBlock`...
+
+## IPremade — Premade instances that JSON names by `IPremade.Key`.
+- `Key { get; } -> string` — The name JSON uses for this premade.

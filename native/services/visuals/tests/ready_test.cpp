@@ -558,9 +558,8 @@ void start() {
         const std::string n = text_of(name);
         return (n == "qualified/visuals.creature_model" && g_qualified) || n == "qualified/visuals.attachment_draw" ||
                (n == "qualified/visuals.creature_model_loading" && g_model_calls) ||
+               (n == "qualified/visuals.creature_model_static" && g_once_calls) ||
                (n == "visuals.body_masks" && g_body_masks);
-               (n == "qualified/visuals.creature_model_loading" && g_model_calls) ||
-               (n == "qualified/visuals.creature_model_static" && g_once_calls);
     };
     g_api.constant = [](KilnStr name, int64_t* out) -> KilnResult {
         static const std::map<std::string, int64_t> values = {

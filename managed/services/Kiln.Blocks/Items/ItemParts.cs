@@ -15,29 +15,19 @@ internal static class ItemParts
     public static BlockHandle? Find(this BlockContext ctx, string name, string path)
     {
         var colon = name.IndexOf(':');
-        if (colon > 0)
-        {
-            var modId = name[..colon];
-            var local = name[(colon + 1)..];
-            if (string.Equals(modId, ctx.Mod.Id, StringComparison.Ordinal) && FindLocal(ctx, local, path) is { } own)
-                return own;
-            return Blocks.Find(local, modId)
-                   ?? throw new BlockError(ctx.Block, path, $"no block \"{local}\" in mod {modId} (is it loaded before this one?)");
-        }
-        return FindLocal(ctx, name, path);
+        if (colon <= 0) return FindLocal(ctx, name, path);
+        var (mod, local) = (name[..colon], name[(colon + 1)..]);
+        if (mod == ctx.Mod.Id && FindLocal(ctx, local, path) is { } own) return own;
+        if (Blocks.Find(local, mod) is { } other) return other;
+        ctx.ThrowIfLeftOut(name, path);
+        throw new BlockError(ctx.Block, path, $"no block \"{local}\" in mod {mod} (is it loaded before this one?)");
     }
 
     private static BlockHandle? FindLocal(BlockContext ctx, string name, string path)
     {
         if (ctx.Mod.TryHandle(name, out var h)) return h;
-        var authored = ctx.Mod.Authored;
-        if (authored.Pending.TryGetValue(name, out var pending))
-        {
-            if (!authored.Compiling.Add(name)) throw new BlockError(ctx.Block, path, $"\"{name}\" refers back to itself");
-            try { return pending(); }
-            finally { authored.Compiling.Remove(name); }
-        }
-        return null;
+        ctx.ThrowIfLeftOut(name, path);
+        return ctx.Mod.Authored.Pending.TryGetValue(name, out var pending) ? ctx.Compile(pending, name, path) : null;
     }
 
     /// <summary>What a part-typed field means.</summary>
@@ -66,15 +56,28 @@ internal static class ItemParts
         return h.GameName;
     }
 
-    /// <summary>The effects a hit field means. A name is an on-hit block or a single effect.</summary>
-    public static IReadOnlyList<EffectRef> Hits(this BlockContext ctx, HitsRef? r, string path)
+    /// <summary>A resolved hit/kill trigger: its effects and which targets count.</summary>
+    internal readonly record struct HitSpec(IReadOnlyList<EffectRef> Effects, TriggerTargets Targets = TriggerTargets.All)
     {
-        if (r == null) return [];
-        if (r.Part is not { } part) return r.ToList();
-        if (part.Name is { } name && ctx.Find(name, path) is BlockHandle<EffectBlock>) return [(EffectRef)name];
+        public static readonly HitSpec Empty = new([], TriggerTargets.All);
+        public int Count => Effects.Count;
+    }
+
+    /// <summary>The effects a hit field means. A name is an on-hit block or a single effect.</summary>
+    public static IReadOnlyList<EffectRef> Hits(this BlockContext ctx, HitsRef? r, string path) => ctx.HitsSpec(r, path).Effects;
+
+    /// <summary>The effects and target filter a hit field means.</summary>
+    internal static HitSpec HitsSpec(this BlockContext ctx, HitsRef? r, string path)
+    {
+        if (r == null) return HitSpec.Empty;
+        if (r.Part is not { } part) return new(r.ToList(), TriggerTargets.All);
+        if (part.Name is { } name && ctx.Find(name, path) is BlockHandle<EffectBlock>) return new([(EffectRef)name], TriggerTargets.All);
         var block = ctx.Part(part, path);
+        if (!Enum.IsDefined(block.Targets))
+            throw new BlockError(ctx.Block, $"{path}.targets", $"{block.Targets} is not a target filter (all, creatures, objects)");
         // shown where a hit lands: the same as an effect that only shows it
-        return block.Vfx == null ? block.Effects : [.. block.Effects, new EffectBlock { Vfx = block.Vfx }];
+        IReadOnlyList<EffectRef> effects = block.Vfx == null ? block.Effects : [.. block.Effects, new EffectBlock { Vfx = block.Vfx }];
+        return new(effects, block.Targets);
     }
 
     /// <summary>Where a recipe is crafted: what kiln.content takes for it, the menu that lists it when that isn't the workshop's own,

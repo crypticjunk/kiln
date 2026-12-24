@@ -502,7 +502,7 @@ public static class RideSeats
     }
 
     // Runs it under Kiln's own name, whichever mod's call led here.
-    private static T AsKiln<T>(Func<T> run)
+    internal static T AsKiln<T>(Func<T> run)
     {
         var previous = ModContext.CurrentMod;
         ModContext.CurrentMod = null;
