@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// native/services/play_clock.h on the host: ten seconds are ten seconds at 25 and at 60 steps a second, a server that
-// stood still adds two at most, and asking twice in a step counts nothing twice. Every native limit meant in seconds reads
-// this clock.
+// native/services/play_clock.h on the host: ten seconds are ten seconds at 25 and at 60 steps a second, a slower server
+// keeps the 250 steps it always had, one that stood still uses up one step, and asking twice in a step counts nothing
+// twice. Every native limit meant in seconds reads this clock.
 #include <cstdio>
 
 #include "../../play_clock.h"
@@ -33,9 +33,10 @@ int main() {
     check(run(c, 25, 10) == 10000, "10 s at 25 steps a second are 10 s");
     check(run(c, 60, 10) == 10000, "10 s at 60 steps a second are 10 s");
     check(run(c, 60, 10, 4) == 10000, "several modules asking in a step count nothing twice");
+    check(run(c, 10, 25) == 10000, "a server at 10 steps a second has its 250 steps for 10 s, as before");
     const uint64_t before = c.ms();
     t += 60000;
     c.tick();
-    check(c.ms() - before == kiln::PlayClock::kStallMs, "a server that stood still for a minute adds 2 s");
+    check(c.ms() - before == 40, "a server that stood still for a minute has used up one step");
     return failures ? 1 : 0;
 }

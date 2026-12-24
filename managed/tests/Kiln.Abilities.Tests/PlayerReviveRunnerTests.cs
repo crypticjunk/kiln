@@ -61,13 +61,15 @@ public sealed class PlayerReviveRunnerTests
     public void A_revive_is_judged_from_its_programs_answer(bool running, bool exists, bool? done, bool revived, double age, int expected) =>
         Assert.Equal((Abilities.ReviveState)expected, Abilities.JudgeRevive(running, exists, done, revived, age));
 
-    // Limits Kiln means in seconds: a step counts its own wall time, and a server that stood still counts 2 s.
-    [Fact]
-    public void A_step_counts_at_most_two_seconds_toward_a_limit()
-    {
-        Assert.Equal(1.0 / 60, new TickInfo(1, 0, 0, 0, 1000.0 / 60).LimitSeconds, 9);
-        Assert.Equal(2, new TickInfo(2, 0, 0, 0, 60_000).LimitSeconds);
-    }
+    // Limits Kiln means in seconds: a step counts its own wall time, at most a dedicated server's 40 ms, so a slow server or
+    // one that stood still keeps the steps it always had
+    [Theory]
+    [InlineData(1000.0 / 60, 1.0 / 60)]
+    [InlineData(100, 0.04)]
+    [InlineData(60_000, 0.04)]
+    [InlineData(0, 0)]   // a world's first step
+    public void A_step_counts_at_most_a_dedicated_servers_step_toward_a_limit(double wallMs, double seconds) =>
+        Assert.Equal(seconds, new TickInfo(1, 0, 0, 0, wallMs).LimitSeconds, 9);
 
     [Fact]
     public void Every_end_but_a_revive_says_why()

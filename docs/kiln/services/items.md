@@ -1325,7 +1325,7 @@ The rules (chapter 10 §4.2-4.5):
   set waits for every single request asked before it. 256 sets queued at most (`Refused`, try again).
 - **Ownership.** Kiln.Items submits under Kiln's own owner and names the asking mod as the snapshot's owner, so a
   committed set is reported (`EquipmentSetChangedEvent`) even when the mod unloads first; a mod's sets that did not start
-  end `Dropped` at its unload; its tasks are left alone. A result kiln.items never sends within 400 steps ends the task
+  end `Dropped` at its unload; its tasks are left alone. A result kiln.items never sends within 20 s ends the task
   `Dropped` and switches sets off (a lost result must not hang a mod).
 - **What runs for a server whose mods use no set:** `kiln_items_equip` is equip's program (registered when equip is on);
   sets add an atomic check to it and to equip's Pre, and nothing else: no hook, no snapshot, no decision.
