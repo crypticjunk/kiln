@@ -222,7 +222,7 @@ internal static class CharacterSync
         if (!_started || ServerCharacters.Status is { Requested: true, Enabled: false }) return false;
         if (!Sessions.TryGetValue(player.Value, out var s)) return true;  // not looked at yet: within a second of joining
         if (s.ServerOwned || s.Local || s.Offered || _channel is null || !(s.ProgressAllowed || s.StorageTrusted)) return false;
-        return !s.StorageWindow.TimedOut && !(Network.PeerOf(s.Entity) is { State: NetPeerState.Ready } peer && !peer.HasChannel(ChannelName));
+        return !s.StorageWindow.Missed && !(Network.PeerOf(s.Entity) is { State: NetPeerState.Ready } peer && !peer.HasChannel(ChannelName));
     }
 
     /// <summary>Client side: the character the server said this player joined with (empty before its hello).</summary>
@@ -582,7 +582,7 @@ internal static class CharacterSync
         if (!s.ServerOwned && CharacterStore.SentOf(s.Key) is var last && last > 0 && last != revision)
             SavesRuntime.Log(LogLevel.Info, $"characters: {s}: offers revision {revision}, this server last sent revision {last} " +
                                             (revision < last ? "(its copy is older: it did not get that one, or was restored)" : "(its copy is newer: changed elsewhere since)"));
-        var late = !s.ServerOwned && s.StorageWindow.TimedOut;
+        var late = !s.ServerOwned && s.StorageWindow.Missed;
         // ItemCosts.Give's numbers say what is in the bag that came, so the character's own copy of them counts, older or
         // newer than ours (ItemGives.cs, 0.2.0-dev.33.28). A late one is added to ours: gives were made in between.
         if (s.ServerOwned) offered.Remove(ItemGives.Mod);
@@ -596,7 +596,7 @@ internal static class CharacterSync
             s.StorageOffer = offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key);
             RestoreStorage(s);
         }
-        else if (s.StorageWindow.TimedOut && s.StorageTrusted
+        else if (s.StorageWindow.Missed && s.StorageTrusted
                  && offered.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } copy)
         {
             if (s.StorageRestored) KeepLate(s, copy);
