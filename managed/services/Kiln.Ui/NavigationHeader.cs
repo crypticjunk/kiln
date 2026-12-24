@@ -44,6 +44,7 @@ internal static class NavigationHeader
     {
         // The game RoundedBox mask turns a wide chord into a pill. The stock
         // keycaps have a short corner radius independent of the label length.
+        // kiln-game-value: not a game value: the corner radius of Kiln's own keycaps, a share of their height.
         ui.DrawRect(layer, x, y, x + w, y + h, Keycap, h * .16f);
     }
 
