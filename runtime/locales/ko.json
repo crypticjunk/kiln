@@ -1954,6 +1954,13 @@
       "program": "프로그램 {0}",
       "ability": "능력 {0}",
       "code": "코드"
+    },
+    "pools": {
+      "header": "포인트 풀",
+      "left": "{0} 남음",
+      "over": "초과",
+      "node_cost": "{pool} 포인트: {cost}  ({available} 남음)",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {

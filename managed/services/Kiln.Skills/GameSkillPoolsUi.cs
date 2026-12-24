@@ -10,12 +10,19 @@ internal static class GameSkillPoolsUi
 {
     internal const long HoverMaxAgeMs = 180;
 
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color DefaultAccent = new(0xd8, 0xb2, 0x5c, 0xff);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color PanelBackground = new(0x12, 0x15, 0x1d, 0xd8);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color PanelBorder = new(0xb8, 0x96, 0x56, 0xc8);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color HeaderColor = new(0xe0, 0xc4, 0x80, 0xff);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color TextColor = new(0xf0, 0xed, 0xe4, 0xff);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color MutedColor = new(0xb2, 0xb7, 0xc2, 0xff);
+    // kiln-game-value: not a game value: Kiln overlay RGBA palette
     internal static readonly Color WarningColor = new(0xf0, 0x70, 0x62, 0xff);
 
     internal readonly record struct PoolRowLayout(
@@ -59,7 +66,8 @@ internal static class GameSkillPoolsUi
         var height = pad * 2f + headerH + pools.Count * rowH;
 
         var marginRight = MathF.Round(24f * scale);
-        var marginTop = MathF.Round(76f * scale);  // below the game's top tab bar
+        // kiln-game-value: not a game value: Kiln overlay top margin in pixels below the SKILLS tab bar
+        var marginTop = MathF.Round(76f * scale);
         var x = Math.Clamp(area.X + area.Width - width - marginRight, area.X + 8f, Math.Max(area.X + 8f, area.X + area.Width - width - 8f));
         var y = Math.Clamp(area.Y + marginTop, area.Y + 8f, Math.Max(area.Y + 8f, area.Y + area.Height - height - 8f));
 
@@ -70,7 +78,7 @@ internal static class GameSkillPoolsUi
             var p = pools[i];
             var name = string.IsNullOrWhiteSpace(p.DisplayName) ? p.PoolId : p.DisplayName;
             var count = $"{p.Spent} / {p.Total}";
-            var detail = p.OverBudget ? "OVER" : $"{p.Available} left";
+            var detail = p.OverBudget ? KilnText.T("talents.pools.over") : KilnText.T("talents.pools.left", p.Available);
             rows[i] = new PoolRowLayout(name, count, detail, p.Color ?? DefaultAccent, p.OverBudget, y0 + i * rowH);
         }
         return new PanelLayout(new UiRect(x, y, width, height), fontSize, y + pad, rows);
@@ -88,8 +96,8 @@ internal static class GameSkillPoolsUi
         var fontSize = MathF.Round(15f * scale);
         var name = string.IsNullOrWhiteSpace(pool.DisplayName) ? pool.PoolId : pool.DisplayName;
         var text = nodeCost is int c && c > 0
-            ? $"{name} Points: {c}  ({pool.Available} left)"
-            : $"Pool: {name}  ({pool.Spent} / {pool.Total})";
+            ? KilnText.T("talents.pools.node_cost", ("pool", name), ("cost", c), ("available", pool.Available))
+            : KilnText.T("talents.pools.node_pool", ("pool", name), ("spent", pool.Spent), ("total", pool.Total));
         var shortOfPoints = pool.OverBudget || (nodeCost is int req && req > 0 && pool.Available < req);
         var padX = MathF.Round(14f * scale);
         var height = MathF.Round(30f * scale);
@@ -122,7 +130,7 @@ internal static class GameSkillPoolsUi
         var b = panel.Bounds;
         f.Draw.FillRect(b.X, b.Y, b.X + b.Width, b.Y + b.Height, PanelBackground, rounding: 4f);
         f.Draw.Rect(b.X, b.Y, b.X + b.Width, b.Y + b.Height, PanelBorder, thickness: 1f, rounding: 4f);
-        f.Draw.Text(b.X + 12f, panel.HeaderY, "POINT POOLS", HeaderColor, panel.FontSize * 0.88f, TextAlign.Left, TextStyle.Shadow);
+        f.Draw.Text(b.X + 12f, panel.HeaderY, KilnText.T("talents.pools.header"), HeaderColor, panel.FontSize * 0.88f, TextAlign.Left, TextStyle.Shadow);
 
         foreach (var row in panel.Rows)
         {

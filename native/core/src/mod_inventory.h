@@ -85,7 +85,9 @@ inline fs::path u8path(std::string_view s) {
 
 inline std::string utf8(const fs::path& p) {
     const auto u = p.u8string();
-    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+    std::string s(u.size(), '\0');
+    for (size_t i = 0; i < u.size(); ++i) s[i] = static_cast<char>(u[i]);
+    return s;
 }
 
 inline std::string norm_path_key(const fs::path& p) {

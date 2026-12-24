@@ -2017,6 +2017,13 @@
       "program": "программа {0}",
       "ability": "способность {0}",
       "code": "код"
+    },
+    "pools": {
+      "header": "Запасы очков",
+      "left": "осталось {0}",
+      "over": "превышено",
+      "node_cost": "Очки «{pool}»: {cost}  (осталось {available})",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {

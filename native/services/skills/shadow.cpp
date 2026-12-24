@@ -2575,6 +2575,7 @@ KilnResult t_pool_spent(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t* 
             const NodesSnap* ns = g_nodes.get();
             s = pe->ledger.counted_pool_spent(id, [&](uint32_t node) -> int64_t {
                 if (ns && ns->m.count(node)) return level_of(key, node);
+                // kiln-game-value: kiln.types PlayerSkillsUi.levels (checked by sz == 136 above)
                 const int l = ui_level(node, ui, ui + 0x20, tree);
                 return l < 0 ? 255 : l;
             });

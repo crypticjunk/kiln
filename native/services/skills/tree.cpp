@@ -1664,8 +1664,10 @@ json base_tree_snapshot(const uint8_t* p, size_t len) {
     std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> link_ends;
     for (uint32_t k = 0; k < P.lc; ++k) {
         const uint8_t* l = p + P.links_off + k * kLink;
-        const uint32_t lid = rd32(l + 0);
+        const uint32_t lid = rd32(l);
+        // kiln-game-value: kiln.types SkillTreeNodeLink.source
         const uint32_t src = rd32(l + 4);
+        // kiln-game-value: kiln.types SkillTreeNodeLink.target
         const uint32_t dst = rd32(l + 8);
         const bool bidir = l[12] != 0;
         link_ends[lid] = {src, dst};

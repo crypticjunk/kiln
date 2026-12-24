@@ -2092,6 +2092,13 @@
       "program": "program {0}",
       "ability": "zdolność {0}",
       "code": "kod"
+    },
+    "pools": {
+      "header": "Pule punktów",
+      "left": "dostępne {0}",
+      "over": "przekroczono",
+      "node_cost": "Punkty {pool}: {cost}  (dostępne {available})",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {

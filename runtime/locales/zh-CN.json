@@ -1954,6 +1954,13 @@
       "program": "程序 {0}",
       "ability": "能力 {0}",
       "code": "代码"
+    },
+    "pools": {
+      "header": "点数池",
+      "left": "剩余 {0}",
+      "over": "超出",
+      "node_cost": "{pool}点数：{cost}（剩余 {available}）",
+      "node_pool": "{pool}（{spent}/{total}）"
     }
   },
   "blocks": {

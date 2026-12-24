@@ -2204,6 +2204,13 @@
       "program": "program {0}",
       "ability": "ability {0}",
       "code": "code"
+    },
+    "pools": {
+      "header": "Point pools",
+      "left": "{0} left",
+      "over": "over",
+      "node_cost": "{pool} points: {cost}  ({available} left)",
+      "node_pool": "{pool}  ({spent} / {total})"
     }
   },
   "blocks": {

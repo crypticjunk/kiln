@@ -33,7 +33,7 @@ public sealed class GameSkillPoolsUiTests
 
         Assert.Equal("Crafting", layout.Rows[1].Name);
         Assert.Equal("8 / 6", layout.Rows[1].CountText);
-        Assert.Equal("OVER", layout.Rows[1].DetailText);
+        Assert.Equal("over", layout.Rows[1].DetailText);
         Assert.True(layout.Rows[1].HighlightWarning);
         Assert.Equal(GameSkillPoolsUi.DefaultAccent, layout.Rows[1].Accent);
     }
@@ -47,13 +47,13 @@ public sealed class GameSkillPoolsUiTests
         // Affordable (cost 2, 2 available)
         var affordable = GameSkillPoolsUi.ComputeHoverBadgeLayout(visible, new Vector2(1920, 1080),
             new Vector2(900, 500), pool, nodeCost: 2);
-        Assert.Equal("Utility Points: 2  (2 left)", affordable.Text);
+        Assert.Equal("Utility points: 2  (2 left)", affordable.Text);
         Assert.Equal(GameSkillPoolsUi.TextColor, affordable.TextInk);
 
         // Short of points (cost 3, 2 available) near bottom-right corner -> clamped inside bounds + warning ink
         var tooCostly = GameSkillPoolsUi.ComputeHoverBadgeLayout(visible, new Vector2(1920, 1080),
             new Vector2(1910, 1070), pool, nodeCost: 3);
-        Assert.Equal("Utility Points: 3  (2 left)", tooCostly.Text);
+        Assert.Equal("Utility points: 3  (2 left)", tooCostly.Text);
         Assert.Equal(GameSkillPoolsUi.WarningColor, tooCostly.TextInk);
         Assert.True(tooCostly.Bounds.X + tooCostly.Bounds.Width <= visible.Width);
         Assert.True(tooCostly.Bounds.Y + tooCostly.Bounds.Height <= visible.Height);
@@ -61,7 +61,7 @@ public sealed class GameSkillPoolsUiTests
         // Unknown cost fallback shows pool spent / total
         var fallback = GameSkillPoolsUi.ComputeHoverBadgeLayout(visible, new Vector2(1920, 1080),
             new Vector2(float.NaN, float.NaN), pool, nodeCost: null);
-        Assert.Equal("Pool: Utility  (3 / 5)", fallback.Text);
+        Assert.Equal("Utility  (3 / 5)", fallback.Text);
         Assert.True(fallback.Bounds.X >= 0 && fallback.Bounds.Y >= 0);
     }
 }
