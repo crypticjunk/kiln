@@ -152,7 +152,7 @@ internal static unsafe class ShellScenes
         ["equipment-4x3-max"] = new(1024, 768, r => EquipmentScenes.Page(r, 32)) { UiScale = 1.5f, TextScale = 1.4f },
         ["equipment-button"] = new(1920, 1080, r => EquipmentScenes.Button(r)),
         ["equipment-button-controller"] = new(1920, 1080, r => EquipmentScenes.Button(r)) { Input = "xbox" },
-        ["equipment-button-long"] = new(1920, 1080, r => EquipmentScenes.Button(r, "Ausrüstungsverwaltung der Flammengeborenen")) { UiScale = 1.5f, TextScale = 1.4f },
+        ["equipment-button-long"] = new(1920, 1080, r => EquipmentScenes.Button(r, "AUSRÜSTUNGSVERWALTUNG DER FLAMMENGEBORENEN")) { UiScale = 1.5f, TextScale = 1.4f },
         ["equipment-button-wide"] = new(3440, 1440, r => EquipmentScenes.Button(r)),
         // the creative menu (CreativeScenes.cs; Jace's report 12-01: 2560x1440, the default Kiln size, creative mode off, the
         // Items page clipped at its right edge and its list through the frame): off and on at 1440p, at the largest Kiln size and

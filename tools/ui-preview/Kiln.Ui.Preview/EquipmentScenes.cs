@@ -28,9 +28,10 @@ internal static unsafe class EquipmentScenes
         });
     }
 
-    /// <summary>The button of the game's menu header, alone on the screen (<paramref name="label"/>: the player's language).</summary>
-    public static void Button(PlateRun r, string label = "Equipment") => Show(r, ui =>
+    /// <summary>The button of the game's menu header, alone on the screen (<paramref name="text"/>: other words than its own).</summary>
+    public static void Button(PlateRun r, string? text = null) => Show(r, ui =>
     {
+        var label = text ?? KilnText.T("equipment_manager.heading_equipment");
         var pad = UiWidgets.Input.Device == UiInputDevice.Gamepad;
         var prompt = pad ? "LS+X" : "F8";
         EquipmentOverlayVisit.Backing(ui);
