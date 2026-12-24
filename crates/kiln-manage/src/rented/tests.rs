@@ -890,6 +890,12 @@ fn rented_server_with_shroudforge_places_and_moves_eml_mods_into_mods_folder() {
 /// all: every change of the server still goes through (0.2.0-dev.33.30 refused them all with "reading <the entry>").
 #[test]
 fn a_mod_whose_library_copy_is_gone_stops_no_change_of_the_server() {
+    // the EML mod where Kiln's own EML has it, and where a hosted ShroudForge reads it
+    without_library_copies(false, "kiln/eml/mods/stacks");
+    without_library_copies(true, "mods/stacks");
+}
+
+fn without_library_copies(shroudforge: bool, stacks_at: &str) {
     let t = temp("rented-gone");
     let dirs = crate::paths::DataDirs::at(t.path().join("data"));
     let import = |src: &str, version: &str, eml: bool| {
@@ -908,7 +914,9 @@ fn a_mod_whose_library_copy_is_gone_stops_no_change_of_the_server() {
         {"path":"kiln/plugins/kiln-shroudforge.dll","sha256":"00","size":1},
         {"path":"kiln/plugins/shroudforge/shroudforge-runtime.dll","sha256":"00","size":1}
     ]}"#);
-    f.file("shroudforge/state.json", br#"{"assets":{"status":"applied"}}"#);
+    if shroudforge {
+        f.file("shroudforge/state.json", br#"{"assets":{"status":"applied"}}"#);
+    }
     let layout = Layout::new(t.path().join("srv"));
     let go = |req: super::ops::Request| {
         let p = super::ops::plan_at(&dirs, "r1", layout.clone(), &mut session(&f), &req, &mut NoProgress).unwrap_or_else(|e| panic!("{req:?}: {}", e.message));
@@ -917,7 +925,7 @@ fn a_mod_whose_library_copy_is_gone_stops_no_change_of_the_server() {
     let (stacks, _) = import("stacks", "1.11.0", true);
     let (owl, _) = import("owl", "1.0.0", false);
     go(super::ops::Request::Add { entries: vec![stacks.clone(), owl.clone()] });
-    assert!(f.read("mods/stacks/mod.json").is_some() && f.read("kiln/mods/owl/M.dll").is_some());
+    assert!(f.read(&format!("{stacks_at}/mod.json")).is_some() && f.read("kiln/mods/owl/M.dll").is_some());
     for r in [&stacks, &owl] {
         crate::library::remove(&dirs, r, true).unwrap();
         assert!(!crate::library::path_of(&dirs, r).unwrap().exists());
@@ -931,7 +939,7 @@ fn a_mod_whose_library_copy_is_gone_stops_no_change_of_the_server() {
     go(super::ops::Request::Add { entries: vec![other] });
     let s = go(super::ops::Request::Add { entries: vec![newer.clone()] });
     assert!(s.mods.iter().any(|m| m.id == "stacks" && m.source.as_ref() == Some(&newer)), "{:?}", s.mods);
-    assert_eq!(f.read("mods/stacks/src/mod.lua").as_deref(), Some(&b"return {} -- 1.12.0"[..]));
+    assert_eq!(f.read(&format!("{stacks_at}/src/mod.lua")).as_deref(), Some(&b"return {} -- 1.12.0"[..]));
     for enabled in [false, true] {
         go(super::ops::Request::Enable { folder: "owl".into(), enabled, options: Default::default() });
     }
