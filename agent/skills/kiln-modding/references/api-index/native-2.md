@@ -350,8 +350,9 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_grapple.h `KilnGameplayGrappleApi.status` @24 `0.2.61` — A copy of the state and counters.
 
 ## services/kiln_hit_shapes_internal.h — service `kiln.internal.hit_shapes`
-### KilnHitShapesInternalApi — 16 bytes
+### KilnHitShapesInternalApi — 24 bytes
 - kiln_hit_shapes_internal.h `KilnHitShapesInternalApi.lookup_part` @8 `1.0.0` — Any thread.
+- kiln_hit_shapes_internal.h `KilnHitShapesInternalApi.any_active` @16 `1.0.0` — Any thread.
 
 ## services/kiln_hooks.h — service `kiln.hooks`
 ### KilnHooksApi — 352 bytes

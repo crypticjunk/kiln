@@ -271,7 +271,7 @@ enum: Normal, Retaliate, CounterAttack, StunBreak, Special, Initiate, InitiateFo
 
 ## CreatureHitShapes `1.0.0` — Runtime control and readback for custom joint-attached hit shapes defined on `BodyBlock.HitShapes`.
 Extension members (C# 14): call them on the receiver (`CreatureRef.X`), not on `CreatureHitShapes`.
-- `static Get(EntityId creature) -> IReadOnlyList<LiveHitShape>` — Reads the live state of every custom hit-shape part attached to `creature`, or an empty list when the creature has none.
+- `static Get(EntityId creature) -> IReadOnlyList<LiveHitShape>` — Reads the live state of every custom hit-shape part attached to `creature`, or an empty list when the creature has...
 - `CreatureRef.GetHitShapes() -> IReadOnlyList<LiveHitShape>` — Reads the live state of every custom hit-shape part on this creature.
 - `static IsEnabled(EntityId creature, string name) -> bool?` — Reads the current enabled state of custom hit shapes named `name` on `creature`: `true` if any matching part is...
 - `CreatureRef.IsHitShapeEnabled(string name) -> bool?` — Reads the current enabled state of custom hit shapes named `name` on this creature, or `null` when none match.
