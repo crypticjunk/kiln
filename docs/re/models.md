@@ -548,7 +548,8 @@ compared with and created with. `ModelResource` and `ModelDynamic` exist on the 
   instance by handle = sigdb `outline/Instance`, instance `+0x108` = model. The manager is made once per application,
   so a reference held across a world change is released through the same manager.
 - **Model:** `+0x10` reference count, `+0x14` set up, `+0x18` GUID, `+0x68` mesh handle (generation and index).
-  `AcquireModel` and `ReleaseModel` take no lock, nor does the game's create: call them only inside the tap.
+  `AcquireModel` and `ReleaseModel` take no lock, nor does the game's create: call them only inside a client render
+  program that holds RenderScene (the world's thread).
 - **Mesh there:** loader = `[manager+0x16448]`, entry = `[loader+0x198]` + index x `0xd0`; ready when the loads running
   (`+0x13`) and the error byte (`+0x14`) are 0 and the index's bit of the waiting set `[loader+0x200]` is clear.
 - **Order in a client step:** animation graph, slots, pose, `arachnophobia_swap` (631), `static_render_model` (632),
@@ -556,5 +557,27 @@ compared with and created with. `ModelResource` and `ModelDynamic` exist on the 
   attached effects in the same step, because they hang on the animation graph, not on the model.
 - `static_render_model` takes only entities without `Hide`, `ClientToggleState`, `HighlightColor`, `ModelDynamic` and
   `Transparency`. The game's own arachnophobia swap uses `rbx:rdi` too, so it wins over a mod's model while it is on.
-- **Open:** that *every* creature is drawn by `dynamic_render_model` was read for the ones with the `Hide` component
-  (actors), not scanned over all templates. A row the hook never sees while its creature is in view gets one log line.
+
+### Creatures drawn once (33.31) **[dis] [data] [static]**
+
+Most creatures never reach `dynamic_render_model`. A scan of all 12,454 templates of this build: 9,735 have a model, 786
+are creatures, and **757 of the 786** carry none of the five components above, so `static_render_model` (an INIT
+program) draws them once. `Base_Enemy`, `Enemy_Vukah_Melee` and every mod creature cloned from them are among these.
+Until 0.2.0-dev.33.31 a change to such a creature's model did nothing.
+
+- **Where Kiln reaches them:** a stage after `move_model` and one before `pose_model_2` (kiln.world program wraps). Both
+  programs write RenderScene and read `ModelComponent` on the client world's thread, after `dynamic_render_model`. Of the
+  757, 738 have `AnimationGraphComponent2` (posed) and the other 19 have no `StaticTransform` (moved), so each creature is
+  met. A stage gets no slice, and no component pointer, for an entity its program doesn't match, so a stage on
+  `dynamic_render_model` itself could not reach them. Of the other templates with a model and none of the five, 4,976
+  have `StaticTransform` and no animation graph: neither program meets those.
+- **Instance record** (`0x1b0` bytes): previous transform `+0x00` (56 bytes), current transform `+0x38`, model `+0x108`,
+  flag byte `+0x13c`.
+- **The swap** is the game's own create and remove. Create `visuals/CreateInstance` (rva `0xfe9d0`): renderer, model
+  GUID, transform, returns the handle, 0 on failure; it takes its own model reference and marks the instance for upload.
+  Remove `visuals/RemoveInstances` (rva `0x111760`): renderer and a span `{u32* handles; u64 count}`. Kiln copies the old
+  body's transform, creates, writes the new handle into `ModelComponent` (client only) and then removes the old one.
+  Creating may move the instance records, so the old one is read first.
+- **What `static_render_model` sets once:** the flag byte, through `visuals/SetUnanimated` (rva `0x114490`), on a body
+  whose entity has no `ClientAnimationGraphInput`. Kiln copies the byte and marks the new instance for upload (flag 2).
+  The group and transparency values it passes are the create's defaults. `ArachnophobiaModelToggle` is on none of the 757.

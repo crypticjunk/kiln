@@ -5,8 +5,10 @@ coat, a boss that looks different in its second phase. The creature stays the sa
 effects, seat, hit shapes and saved data do not change. `CreatureRef.Model` (Kiln.Creatures) sets it on the server;
 `CreatureModels` and `CreatureModelChangedEvent` (Kiln.Visuals) tell every game what is drawn.
 
-Players need Kiln 0.2.0-dev.33.30 or newer: in 33.28 and 33.29 `visuals.creature_model` never came on in a player's game,
-so every creature kept its own model.
+Players need Kiln 0.2.0-dev.33.31 or newer. In 33.28 and 33.29 `visuals.creature_model` never came on in a player's game,
+so every creature kept its own model. In 33.30 a change showed only on the few creatures the game redraws every step;
+most creatures, and mod creatures cloned from them, are drawn once and kept their own model. 33.31 should show it on every
+creature; this has not been seen in a real game yet.
 
 ## Contract
 
@@ -88,17 +90,21 @@ client a body and the message travel separately, so the own look can show for a 
 - Up to 4,096 creatures can have another model at once; a variant id of up to 64 bytes travels with it.
 - While a player has arachnophobia mode on, the game's replacement wins over your model; turned off again, your model
   is back. A read-back of a spider still names your choice meanwhile.
+- A thing that neither moves nor is animated (a fixed prop) is drawn once and not met again: it keeps its look.
+- A change that has not shown 5 seconds after the creature came into view gets one line in `kiln.log` that says what met
+  the creature and what stopped the change, with counts.
 
 ## Capability rows
 
 | Row | Side | Requirements |
 |---|---|---|
 | `visuals.creature_model` | Client, host, dedicated server | A dedicated server chooses without drawing. A client needs the checked draw point of the game's dynamic model program |
+| `visuals.creature_model_static` | Client | The game's create and remove for a render instance, for creatures that are drawn once. Needs client program wraps (`systems.wraps.client`). Without it those creatures keep their own model and the log line says why |
 | `visuals.creature_model_loading` | Client | The model's loading fields. Without them Kiln swaps at once and `visuals.creature_model`'s detail says so |
 
 Cost: nothing in a session where no creature got another model. From the first one on, one lookup per creature drawn with
-a dynamic model and step, without a lock; a few seconds after the last one goes back Kiln takes its draw link out again. A
-change costs what a creature coming into view costs.
+a dynamic model and step, and one per creature the game moves or animates, without a lock; a few seconds after the last
+one goes back Kiln takes its draw link and its two stages out again. A change costs what a creature coming into view costs.
 
 ## Testing without the game
 
@@ -109,5 +115,5 @@ switches it off.
 
 ## Testing in the game
 
-Still to be seen in a real game: no blink while it changes, no blurred moment, the far shadow and far look, and what a
-second player sees.
+Still to be seen in a real game: the change itself on a creature that is drawn once, no blink while it changes, no blurred
+moment, the far shadow and far look, and what a second player sees.
