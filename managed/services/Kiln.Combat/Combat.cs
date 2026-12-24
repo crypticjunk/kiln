@@ -406,6 +406,36 @@ public static unsafe partial class Combat
         return p.Source.Task;
     }
 
+    /// <summary>The root of a blow no player gets. The game counts a killing blow on a resource node only from an id of its
+    /// player range, 1..1023, but a player's entity is (handle &amp; 0x3f) + 1, so 1..64 at most, and every other entity's
+    /// id starts at 1024: 65..1023 are nobody's, whatever a server's slot count and whoever joins meanwhile. The first of
+    /// them, because the game's own table of players (16 rows, read by that id without a bound in places a node's hit does
+    /// not reach) is nearest to it. Evidence: docs/re/combat.md "A creature's or nobody's blow".</summary>
+    internal static readonly EntityId NoPlayer = new(65);
+
+    /// <summary>(Kiln.Abilities: <c>Harvesting.HitWith</c>) One true-damage hit by a creature, or by nobody (None), handed
+    /// to the game's next hit conclusion as it is, without <see cref="Damage"/>'s health check: a resource node has no
+    /// Health before its first hit (the conclusion adds it from the node's Destructible). Its root is
+    /// <see cref="NoPlayer"/>, which mods never see: their events name the creature, or None. Null when it is queued, else
+    /// why not.</summary>
+    internal static string? RawHit(EntityId target, EntityId by, int amount)
+    {
+        var t = CombatNative.T;
+        if (t == null || Status is not { Hits: true }) return "kiln.combat cannot hit on this build or has no server world";
+        Services.RequireTickThread("Harvesting.HitWith");
+        EnsureListener();
+        CombatNative.DamageRequest req = default;
+        req.Size = (uint)sizeof(CombatNative.DamageRequest);
+        req.Target = target.Value;
+        req.Attacker = NoPlayer.Value;
+        req.Source = (by.IsNone ? NoPlayer : by).Value;
+        req.Amount = amount;
+        req.Flags = CombatNative.DamageAsGameHit;
+        ulong id = 0;
+        var rc = t->Damage(Services.CallerOwner, &req, &id);
+        return rc == CombatNative.Ok ? null : $"the hit was not sent: {CombatNative.Describe(rc)}";
+    }
+
     /// <summary>State of a hit by its native id (diagnostics; <see cref="Damage(EntityId, int, EntityId, DamageOptions)"/> already reports it).</summary>
     internal static HitResult? Status_(ulong id, EntityId target, int amount)
     {
@@ -646,6 +676,7 @@ public static unsafe partial class Combat
                 }
                 return 0;
             }
+            NameWhoStruck(events, count);
             HitBatch++;  // the native listener runs once each Pre, even for an empty batch
             CanceledHits.Clear();
             if (count > 0 && GemBatchPreDispatch is { } gemPre && GemHasPendingKilnHits?.Invoke() == true)
@@ -677,6 +708,19 @@ public static unsafe partial class Combat
         {
             try { Backend.Current.Log(0, LogLevel.Error, $"Kiln.Combat: event dispatch failed: {e}"); } catch { }
             return 0;
+        }
+    }
+
+    // A blow no player gets (RawHit) carries NoPlayer as its root: what reads these events sees the creature that struck,
+    // or None, and no owning player. Before anything else looks at them.
+    private static void NameWhoStruck(CombatNative.Event* events, uint count)
+    {
+        for (uint i = 0; i < count; ++i)
+        {
+            ref var e = ref events[i];
+            if (e.Attacker != NoPlayer.Value) continue;
+            if (e.Source == NoPlayer.Value) e.Source = 0;
+            e.Attacker = e.Source;
         }
     }
 
