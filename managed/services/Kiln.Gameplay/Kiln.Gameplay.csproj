@@ -36,6 +36,8 @@
          loses theirs (Kiln.Players, through Kiln.Content's references) -->
     <ProjectReference Include="../Kiln.Content/Kiln.Content.csproj" Private="false" />
     <ProjectReference Include="../Kiln.World/Kiln.World.csproj" Private="false" />
+    <!-- 0.2.0-dev.33.31: a seat's own stages on the game's programs (SeatStages.cs) -->
+    <ProjectReference Include="../Kiln.Systems/Kiln.Systems.csproj" Private="false" />
     <ProjectReference Include="../Kiln.Players/Kiln.Players.csproj" Private="false" />
     <ProjectReference Include="../Kiln.CreatureControl/Kiln.CreatureControl.csproj" Private="false" />
     <ProjectReference Include="../Kiln.Network/Kiln.Network.csproj" Private="false" />
