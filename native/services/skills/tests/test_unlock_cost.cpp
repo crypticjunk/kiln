@@ -63,13 +63,26 @@ bool game_set(uint32_t id, uint8_t* list, bool unlock, void* tree) {
         during_set = nullptr;  // a downstream hook re-enters once, before the game's setter finishes
         fn();
     }
-    if (!unlock || index_of(id) < 0) return false;
+    if (index_of(id) < 0) return false;
     int slot = -1, free = -1;
     for (int i = 0; i < 256; ++i) {
         uint32_t v;
         std::memcpy(&v, list + 4 + i * 4, 4);
         if (v == id) slot = i;
         if (!v && free < 0) free = i;
+    }
+    if (!unlock) {
+        if (slot < 0) return false;
+        const uint8_t lv = list[0x804 + slot] >> 5;
+        if (lv == 0) return false;
+        if (lv <= 1) {
+            const uint32_t zero = 0;
+            std::memcpy(list + 4 + slot * 4, &zero, 4);
+            list[0x804 + slot] = 0;
+        } else {
+            list[0x804 + slot] = static_cast<uint8_t>((lv - 1) << 5);
+        }
+        return true;
     }
     if (slot < 0) {
         std::memcpy(list + 4 + free * 4, &id, 4);

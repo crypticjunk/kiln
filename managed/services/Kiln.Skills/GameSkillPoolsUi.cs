@@ -180,7 +180,6 @@ internal static class GameSkillPoolsUi
         {
             var exactW = measured.Width + 28f;
             var cx = bb.X + bb.Width * 0.5f;
-            var area = visible.Width > 80 ? visible : new UiRect(0, 0, f.Width, f.Height);
             var nx = Math.Clamp(cx - exactW * 0.5f, area.X + 8f, Math.Max(area.X + 8f, area.X + area.Width - exactW - 8f));
             bb = new UiRect(nx, bb.Y, exactW, bb.Height);
         }

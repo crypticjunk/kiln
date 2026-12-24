@@ -152,7 +152,14 @@ public sealed class GameSkillPoolsTests : IDisposable
         var blankEntry = new GamePoolClientEntry("craft", "", 4, 0, null);
         Assert.Equal("craft", blankEntry.DisplayName);
 
-        var nullKnown = new KnownModInfo("mod.a", null!, "1.0.0", ModLoader.Kiln, true);
+        var nullKnown = new KnownModInfo
+        {
+            Id = "mod.a",
+            DisplayName = null!,
+            Version = "1.0.0",
+            Loader = ModLoader.Kiln,
+            IsEnabled = true,
+        };
         Assert.Equal("mod.a", nullKnown.DisplayName);
     }
 
