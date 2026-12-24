@@ -769,6 +769,8 @@ def realcore_game(name):
     native-test mods (native/samples/native-test)."""
     g = Game(name)
     shutil.copy(os.path.join(BIN, "kiln-core.dll"), os.path.join(g.kiln, "kiln-core.dll"))
+    # the harness exe is no known build: without this the core asks, and with no window to ask in, loads no mod
+    json.dump({"policy": "any"}, open(os.path.join(g.kiln, "kiln.json"), "w"))
     nt = os.path.join(BIN, "samples", "native-test")
     lib = os.path.join(g.dir, "..", name + "-library")
     if os.path.exists(lib):
@@ -1239,7 +1241,7 @@ def s_late_policy_realcore():
     now = plain_mod(lib, profile, "now-pol")
     json.dump(profile, open(os.path.join(g.kiln, "profile.json"), "w"))
     g.write("kiln/chain.ini", f"[profile]\n{late}\n{now}\n[late]\n{late}\n")
-    json.dump({"native": {"policy": "never"}}, open(os.path.join(g.kiln, "kiln.json"), "w"))
+    json.dump({"policy": "any", "native": {"policy": "never"}}, open(os.path.join(g.kiln, "kiln.json"), "w"))
     g.run()
     print(f"[late policy real core] rc {g.rc}")
     n, log = state(g, "native.json"), kiln_log(g)
