@@ -391,9 +391,9 @@ if (World.RelevanceRangeAvailable)
 - **Native.** `kiln.world.relevance` v1 (`native/core/abi/services/kiln_world_relevance.h`) in `kiln-world.dll`:
   `available`, `set_template`, `clear_owner`, `set_registry`, `get_template`, `get_entity`, `status`. Evidence and build
   addresses: [docs/re/world.md](../../re/world.md#per-template-visibility-range-since-10).
-- **Not yet seen in a real game:** client-side rendering and animation of creatures replicated past 200 m (server-side
-  unit tests cover scalar, AVX2, hysteresis, multi-player, send-factor, hot-point, id-reuse, reload and fault paths;
-  server-only lab scenario `far-creatures` is prepared for the end-phase trial).
+- **Not yet seen in a real game:** client-side rendering and animation of creatures replicated past 200 m, and live
+  dedicated-server or hosted-game runs (host unit tests cover scalar, AVX2, hysteresis, multi-player, send-factor,
+  hot-point, id-reuse, reload and fault paths).
 
 ### The admin contract (Kiln.Admin)
 | Admin op | kiln.world |
