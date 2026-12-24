@@ -1415,6 +1415,8 @@ public static unsafe class ContentSync
         {
             // held at the join: its world cannot run before it is let in, nor its registries load. Its apply then decides.
             if (ContentHolds.Remove(ctx.Sender.Id, out var held)) held.End();
+            // and the entities held back from it wait for that answer, for longer than definitionsWaitSeconds
+            NetEngine.PeerDefersDefinitions(ctx.Sender);
             return;
         }
         if (a.Result is not (0 or 2))
@@ -1425,6 +1427,8 @@ public static unsafe class ContentSync
                 if (required) refused.Refuse(a.Detail); else refused.End();
             }
             else if (required) NetAdmission.RefusePeer(ctx.Sender, a.Detail, "kiln.content");
+            // a client that stays has what it can have: nothing more is coming for the entities held back to wait for
+            if (!required) NetEngine.PeerHasDefinitions(ctx.Sender, current.KilnTemplates, failed: true);
             return;
         }
         if (ContentHolds.Remove(ctx.Sender.Id, out var accepted)) accepted.End();
