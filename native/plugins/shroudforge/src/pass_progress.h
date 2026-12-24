@@ -16,29 +16,42 @@ namespace ksf::pass_progress {
 
 constexpr size_t kMaxNameBytes = 160;
 
-// Clean a UTF-8 label for single-line progress reporting: replace control characters with spaces, collapse runs of
-// ASCII whitespace, and cut to kMaxNameBytes on a UTF-8 character boundary.
+// Clean a UTF-8 label for single-line progress reporting: replace control characters (ASCII, C1, line and paragraph
+// separators) with spaces, drop bidi formatting characters (a mod's name must not reorder the text around it), collapse
+// runs of ASCII whitespace, and cut to kMaxNameBytes on a UTF-8 character boundary.
 inline std::string clean_label(std::string_view raw) {
     std::string out;
     out.reserve(raw.size() < kMaxNameBytes ? raw.size() : kMaxNameBytes);
     bool last_space = true;
-    for (unsigned char c : raw) {
-        if (c < 0x20 || c == 0x7f) {
-            if (!last_space) {
-                out.push_back(' ');
-                last_space = true;
-            }
-            continue;
+    const auto space = [&] {
+        if (!last_space) {
+            out.push_back(' ');
+            last_space = true;
         }
-        if (c == ' ') {
-            if (!last_space) {
-                out.push_back(' ');
-                last_space = true;
-            }
-            continue;
+    };
+    const auto at = [&](size_t i) { return i < raw.size() ? static_cast<unsigned char>(raw[i]) : 0u; };
+    for (size_t i = 0; i < raw.size();) {
+        const unsigned c = at(i), b1 = at(i + 1), b2 = at(i + 2);
+        // U+061C (D8 9C), U+200E..U+200F, U+202A..U+202E (E2 80 ..), U+2066..U+2069 (E2 81 ..)
+        if (c == 0xD8 && b1 == 0x9C) {
+            i += 2;
+        } else if (c == 0xE2 && ((b1 == 0x80 && (b2 == 0x8E || b2 == 0x8F || (b2 >= 0xAA && b2 <= 0xAE))) ||
+                                 (b1 == 0x81 && b2 >= 0xA6 && b2 <= 0xA9))) {
+            i += 3;
+        } else if (c == 0xE2 && b1 == 0x80 && (b2 == 0xA8 || b2 == 0xA9)) {  // U+2028, U+2029
+            space();
+            i += 3;
+        } else if (c == 0xC2 && b1 >= 0x80 && b1 <= 0x9F) {  // U+0080..U+009F
+            space();
+            i += 2;
+        } else if (c <= 0x20 || c == 0x7f) {
+            space();
+            ++i;
+        } else {
+            out.push_back(static_cast<char>(c));
+            last_space = false;
+            ++i;
         }
-        out.push_back(static_cast<char>(c));
-        last_space = false;
     }
     while (!out.empty() && out.back() == ' ') out.pop_back();
     if (out.size() > kMaxNameBytes) {
@@ -113,12 +126,29 @@ inline Counter& current() {
     return counter;
 }
 
+// Whether UTF-8 text holds a right-to-left letter: Hebrew and Arabic with their neighbours (U+0590..U+08FF), and their
+// presentation forms (U+FB1D..U+FDFF, U+FE70..U+FEFF).
+inline bool has_rtl(std::string_view s) {
+    for (size_t i = 0; i + 1 < s.size(); ++i) {
+        const unsigned c = static_cast<unsigned char>(s[i]);
+        const unsigned b1 = static_cast<unsigned char>(s[i + 1]);
+        const unsigned b2 = i + 2 < s.size() ? static_cast<unsigned char>(s[i + 2]) : 0u;
+        if (c >= 0xD6 && c <= 0xDF) return true;                   // U+0580..U+07FF
+        if (c == 0xE0 && b1 >= 0xA0 && b1 <= 0xA3) return true;     // U+0800..U+08FF
+        if (c == 0xEF && ((b1 == 0xAC && b2 >= 0x9D) || (b1 >= 0xAD && b1 <= 0xB7))) return true;  // U+FB1D..U+FDFF
+        if (c == 0xEF && (b1 == 0xB9 ? b2 >= 0xB0 : b1 == 0xBA || b1 == 0xBB)) return true;        // U+FE70..U+FEFF
+    }
+    return false;
+}
+
 // Human-readable single-line status for Kiln's startup progress window.
 inline std::string format_line(const Snapshot& s) {
     if (s.stage == "mod" && s.total > 0) {
         const std::string label = s.mod_name.empty() ? s.mod_id : s.mod_name;
         if (!label.empty()) {
-            return "ShroudForge: " + label + " (" + std::to_string(s.current) + " of " + std::to_string(s.total) + ")";
+            // a left-to-right mark after a right-to-left name, so the count stays on its right
+            const char* lrm = has_rtl(label) ? "\xe2\x80\x8e" : "";
+            return "ShroudForge: " + label + lrm + " (" + std::to_string(s.current) + " of " + std::to_string(s.total) + ")";
         }
         return "ShroudForge: mod " + std::to_string(s.current) + " of " + std::to_string(s.total);
     }

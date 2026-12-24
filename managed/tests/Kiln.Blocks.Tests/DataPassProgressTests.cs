@@ -13,6 +13,7 @@ public sealed unsafe class DataPassProgressTests : IDisposable
 {
     private readonly List<string> _dirs = [];
     private readonly IModsBackend? _previous = ModsBackend.Current;
+    private readonly bool _previousModsLoaded = Lifecycle.ModsLoaded;
     private static readonly List<(string Id, string Label, string Detail, ulong Done, ulong Total)> Calls = [];
     private StartProgress.Table* _table;
     private static readonly Func<ModEntry, ulong> Real = BlocksStartup.Counter;
@@ -32,6 +33,7 @@ public sealed unsafe class DataPassProgressTests : IDisposable
         ModFolders.DirectoryExists = RealFolders;
         BlocksStartup.ResetStartForTests();
         ModsBackend.Current = _previous;
+        Lifecycle.ModsLoaded = _previousModsLoaded;
         StartProgress.Use(0);
         if (_table != null) NativeMemory.Free(_table);
         foreach (var d in _dirs)
@@ -259,6 +261,47 @@ public sealed unsafe class DataPassProgressTests : IDisposable
         Assert.Equal("game", _running);
         Assert.True(_ready);
         Assert.Equal(2UL, Calls.Last(x => x.Id == "content").Done);  // a's and c's block, inside the recorded content
+    }
+
+    [Fact]
+    public void A_compile_from_inside_a_mods_OnLoad_ends_no_step_before_the_later_mods_loaded()
+    {
+        FakeCore(marked: true);  // the menu is drawn already: "game" would say ready at once
+        string a = Uid("onload-a"), b = Uid("onload-b"), c = Uid("onload-c");
+        var modA = Mod(a, ("a.json", $$"""{ "format": 1, "affixes": { "keen": {{Keen}} } }"""));
+        var modC = Mod(c, ("c.json", $$"""{ "format": 1, "affixes": { "edge": {{Keen.Replace("Keen", "Edge")}} } }"""));
+        // a is loaded, b is in OnLoad and names a block (Blocks.Find), c has not loaded yet
+        ModsBackend.Current = new ListedMods(modA);
+        Lifecycle.ModsLoaded = false;
+        BlocksStartup.CompileLoaded(except: b);
+        Assert.Equal("mods", _running);
+        Assert.False(_ready);
+        Assert.NotNull(Blocks.Find("keen", a));
+
+        ModsBackend.Current = new ListedMods(modA, modC);
+        StartProgress.Step("content");  // Kiln.Host, after the mods loaded
+        Lifecycle.ModsLoaded = true;
+        Pass();
+        Assert.NotNull(Blocks.Find("edge", c));
+        Assert.Equal("game", _running);
+        Assert.True(_ready);
+    }
+
+    [Fact]
+    public void The_content_step_ends_though_a_compile_from_inside_OnLoad_left_the_pass_nothing_to_do()
+    {
+        FakeCore(marked: true);
+        string a = Uid("early-a"), b = Uid("early-b");
+        ModsBackend.Current = new ListedMods(Mod(a, ("a.json", $$"""{ "format": 1, "affixes": { "keen": {{Keen}} } }""")));
+        Lifecycle.ModsLoaded = false;
+        BlocksStartup.CompileLoaded(except: b);  // b has no blocks of its own: everything is compiled here
+        Assert.Equal("mods", _running);
+
+        StartProgress.Step("content");
+        Lifecycle.ModsLoaded = true;
+        Pass();
+        Assert.Equal("game", _running);
+        Assert.True(_ready);
     }
 
     private sealed class ListedMods(params ModEntry[] entries) : IModsBackend
