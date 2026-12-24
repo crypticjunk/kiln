@@ -2591,6 +2591,17 @@ KilnResult KILN_CALL t_npc(uint32_t index, KilnKnowledgeNpc* out, char* buf, siz
     return copy_name(n->name, buf, cap, len);
 }
 
+KilnResult KILN_CALL t_npc_workshop_label(uint32_t index, uint32_t* out_label) {
+    if (!out_label) return KILN_ERR_INVALID_ARGUMENT;
+    *out_label = 0;
+    if (!tick_thread()) return KILN_ERR_WRONG_THREAD;
+    if (!catalog_ready()) return KILN_ERR_UNAVAILABLE;
+    const CatNpc* n = catalog_npc(index);
+    if (!n) return KILN_ERR_NOT_FOUND;
+    *out_label = n->workshop_label;
+    return KILN_OK;
+}
+
 KilnResult KILN_CALL t_events(uint64_t after, KilnKnowledgeEvent* out, uint32_t cap, uint32_t* count) {
     if (!count || (cap && !out)) return KILN_ERR_INVALID_ARGUMENT;
     g_events_observed.store(true, std::memory_order_release);
@@ -3030,6 +3041,7 @@ const KilnKnowledgeApi kTable = {
     &t_list_states, &t_experience_guard_ex,  // since 0.2.0-dev.32.14
     &t_local_watch, &local_read, &local_unwatch,  // since 0.2.0-dev.33.17
     &t_experience_guard_get,  // since 1.0
+    &t_npc_workshop_label,    // since 1.0
 };
 static_assert(offsetof(KilnKnowledgeApi, flame_result) == 232 && offsetof(KilnKnowledgeApi, roster_world) == 240 &&
                   offsetof(KilnKnowledgeApi, roster_budget) == 248 && offsetof(KilnKnowledgeApi, npc_unlock_at) == 256,
@@ -3048,8 +3060,9 @@ static_assert(sizeof(KilnKnowledgeApi) >= 360 && offsetof(KilnKnowledgeApi, loca
                   sizeof(KilnKnowledgeLocalInfo) == 40 && offsetof(KilnKnowledgeLocalInfo, revision) == 24 &&
                   offsetof(KilnKnowledgeLocalInfo, passes) == 32,
               "kiln.knowledge appends the joined-client journal at 336 (0.2.0-dev.33.17)");
-static_assert(sizeof(KilnKnowledgeApi) == 368 && offsetof(KilnKnowledgeApi, experience_guard_get) == 360,
-              "kiln.knowledge appends experience_guard_get at 360 (1.0)");
+static_assert(sizeof(KilnKnowledgeApi) == 376 && offsetof(KilnKnowledgeApi, experience_guard_get) == 360 &&
+                  offsetof(KilnKnowledgeApi, npc_workshop_label) == 368,
+              "kiln.knowledge appends experience_guard_get at 360 and npc_workshop_label at 368 (1.0)");
 static_assert(sizeof(KilnNpcUnlockReply) == 40 && offsetof(KilnNpcUnlockReply, revision) == 32, "KilnNpcUnlockReply layout");
 
 // ------------------------------------------------------------------------------------------- setup ------------

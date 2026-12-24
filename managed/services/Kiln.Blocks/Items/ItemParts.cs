@@ -16,8 +16,19 @@ internal static class ItemParts
     {
         var colon = name.IndexOf(':');
         if (colon > 0)
-            return Blocks.Find(name[(colon + 1)..], name[..colon])
-                   ?? throw new BlockError(ctx.Block, path, $"no block \"{name[(colon + 1)..]}\" in mod {name[..colon]} (is it loaded before this one?)");
+        {
+            var modId = name[..colon];
+            var local = name[(colon + 1)..];
+            if (string.Equals(modId, ctx.Mod.Id, StringComparison.Ordinal) && FindLocal(ctx, local, path) is { } own)
+                return own;
+            return Blocks.Find(local, modId)
+                   ?? throw new BlockError(ctx.Block, path, $"no block \"{local}\" in mod {modId} (is it loaded before this one?)");
+        }
+        return FindLocal(ctx, name, path);
+    }
+
+    private static BlockHandle? FindLocal(BlockContext ctx, string name, string path)
+    {
         if (ctx.Mod.TryHandle(name, out var h)) return h;
         var authored = ctx.Mod.Authored;
         if (authored.Pending.TryGetValue(name, out var pending))
@@ -66,16 +77,25 @@ internal static class ItemParts
         return block.Vfx == null ? block.Effects : [.. block.Effects, new EffectBlock { Vfx = block.Vfx }];
     }
 
-    /// <summary>Where a recipe is crafted: what kiln.content takes for it, the menu that lists it when that isn't the workshop's own, and with a workshop of a station's own, the item
-    /// that places the station.</summary>
-    public static (string Station, string? Menu, string? Item) StationOf(this BlockContext ctx, StationRef r, string path)
+    /// <summary>Where a recipe is crafted: what kiln.content takes for it, the menu that lists it when that isn't the workshop's own,
+    /// the item that places the station or summons the villager, and whether it is a timed station or NPC workshop.</summary>
+    public static ResolvedStation StationOf(this BlockContext ctx, StationRef r, string path)
     {
         var v = r.Value;
-        if (v == Stations.Hand || v.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return (v, null, null);
+        if (v == Stations.Hand || v.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return new(v, null, null);
         var h = ctx.Find(v, path);
-        if (h is StationHandle s) return (s.Station, s.Menu, s.Item);
-        if (h != null) throw new BlockError(ctx.Block, path, $"\"{v}\" is a {KindOf(h.BlockType)}, not a station");
-        var own = ctx.Mod.Handles.Where(x => x.Value is StationHandle).Select(x => x.Key).Order();
-        throw new BlockError(ctx.Block, path, $"\"{v}\" is not a station: say \"hand\", a workshop's 0x id (GameWorkshops), or a station block; this mod has: {string.Join(", ", own)}");
+        if (h is StationHandle s) return new(s.Station, s.Menu, s.Item, NeedsTime: s.Timed && s.MenuStation?.Own == true);
+        if (h is NpcHandle npc)
+        {
+            if (npc.Station is not { } station)
+                throw new BlockError(ctx.Block, path, $"\"{v}\" is a villager with no workshop: set roster.ownWorkshop (or roster.workshop) on it");
+            return new(station, npc.Menu, npc.SummonItemName, NeedsTime: false, IsNpc: npc.HasOwnWorkshop,
+                WorkshopNameTag: npc.HasOwnWorkshop && npc.WorkshopLabelTag != 0 ? npc.WorkshopLabelTag : null);
+        }
+        if (h != null) throw new BlockError(ctx.Block, path, $"\"{v}\" is a {KindOf(h.BlockType)}, not a station or villager");
+        var own = ctx.Mod.Handles.Where(x => x.Value is StationHandle or NpcHandle { Station: not null }).Select(x => x.Key).Order();
+        throw new BlockError(ctx.Block, path, $"\"{v}\" is not a station: say \"hand\", a workshop's 0x id (GameWorkshops), or a station or villager block; this mod has: {string.Join(", ", own)}");
     }
 }
+
+internal readonly record struct ResolvedStation(string Station, string? Menu, string? Item, bool NeedsTime = false, bool IsNpc = false, uint? WorkshopNameTag = null);

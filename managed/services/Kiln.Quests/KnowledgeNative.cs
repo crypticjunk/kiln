@@ -355,6 +355,19 @@ internal static unsafe class KnowledgeNative
     internal static GuardGetTable* GuardGet(Table* t) =>
         Local(t) != null && t->Header.Size >= (uint)sizeof(GuardGetTable) ? (GuardGetTable*)t : null;
 
+    /// <summary>The table with npc_workshop_label appended in 1.0 (at 368): the LocaTagId of a roster entry's profession
+    /// label (<see cref="KnowledgeNpc.WorkshopLabelTag"/>). Null from <see cref="NpcLabel"/> on an older kiln.knowledge.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NpcLabelTable
+    {
+        public GuardGetTable V10GuardGet;
+        public delegate* unmanaged[Cdecl]<uint, uint*, int> NpcWorkshopLabel;
+    }
+
+    /// <summary>npc_workshop_label, or null when kiln.knowledge is missing or older than 1.0.</summary>
+    internal static NpcLabelTable* NpcLabel(Table* t) =>
+        sizeof(NpcLabelTable) == 376 && GuardGet(t) != null && t->Header.Size >= (uint)sizeof(NpcLabelTable) ? (NpcLabelTable*)t : null;
+
     internal const int Ok = 0, InvalidArgument = 1, NotFound = 2, Unavailable = 3, WrongThread = 4, BufferTooSmall = 5,
         Revoked = 6, Internal = 7;
 

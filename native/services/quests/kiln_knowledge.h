@@ -825,8 +825,13 @@ typedef struct KilnKnowledgeApi {
      * be null with cap 0. INVALID_ARGUMENT: player 0 or above 64, count null, or out null with cap > 0. Any thread. */
     KilnResult(KILN_CALL* experience_guard_get)(KilnOwner owner, KilnEntity player, uint32_t* out, uint32_t cap,
                                                 uint32_t* count);                                               /* +360 */
-} KilnKnowledgeApi; /* 368 bytes since 1.0 (360 since 0.2.0-dev.33.17, 336 since 0.2.0-dev.32.14, 320 since
-                       0.2.0-dev.32.13, 264 since 0.2.0-dev.29, 240 before) */
+
+    /* Appended in 1.0 (check header.size covers it before calling it): npc_workshop_label, the LocaTagId of the roster
+     * entry's profession label (NpcResource.workshopLabel, 0 none) at `index` (the same index as npc()). Tick thread.
+     * INVALID_ARGUMENT: out_label null; WRONG_THREAD; UNAVAILABLE: catalog not ready; NOT_FOUND: index past end. */
+    KilnResult(KILN_CALL* npc_workshop_label)(uint32_t index, uint32_t* out_label);                             /* +368 */
+} KilnKnowledgeApi; /* 376 bytes since 1.0 (368 earlier 1.0, 360 since 0.2.0-dev.33.17, 336 since 0.2.0-dev.32.14,
+                       320 since 0.2.0-dev.32.13, 264 since 0.2.0-dev.29, 240 before) */
 
 #ifdef __cplusplus
 }

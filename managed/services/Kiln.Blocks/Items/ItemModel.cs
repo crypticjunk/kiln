@@ -854,7 +854,7 @@ public sealed record AmmoBlock
 /// at a game station. Alone it needs <see cref="Output"/>.</summary>
 public sealed record RecipeBlock : IBlock
 {
-    /// <summary><see cref="Stations.Hand"/>, a <c>GameWorkshops</c> constant, or a <see cref="StationBlock"/> of this mod.</summary>
+    /// <summary><see cref="Stations.Hand"/>, a <c>GameWorkshops</c> constant, a <see cref="StationBlock"/>, or a villager <see cref="NpcBlock"/> (since 1.0).</summary>
     public StationRef Station { get; init; } = Stations.Hand;
     /// <summary>How many one craft gives.</summary>
     public int Makes { get; init; } = 1;
@@ -899,15 +899,17 @@ public static partial class Stations
     public const string Hand = "hand";
 }
 
-/// <summary>Where a recipe is crafted: <c>"hand"</c>, a workshop's <c>"0x…"</c> id, or a station block by handle or name.</summary>
-/// <param name="Value">The place as written: <c>"hand"</c>, a workshop's <c>"0x…"</c> id, or a station block's name.</param>
+/// <summary>Where a recipe is crafted: <c>"hand"</c>, a workshop's <c>"0x…"</c> id, a station block, or a villager block by handle or name.</summary>
+/// <param name="Value">The place as written: <c>"hand"</c>, a workshop's <c>"0x…"</c> id, or a station or villager block's name.</param>
 [JsonConverter(typeof(StationRefConverter))]
 public readonly record struct StationRef(string Value)
 {
-    /// <summary>A place by name: <c>"hand"</c> (<see cref="Stations.Hand"/>), a workshop's <c>"0x…"</c> id or a <c>GameWorkshops</c> constant, or a station block's name.</summary>
+    /// <summary>A place by name: <c>"hand"</c> (<see cref="Stations.Hand"/>), a workshop's <c>"0x…"</c> id or a <c>GameWorkshops</c> constant, or a station or villager block's name.</summary>
     public static implicit operator StationRef(string value) => new(value);
     /// <summary>The station that <see cref="Blocks.Define{T}"/> returned.</summary>
     public static implicit operator StationRef(BlockHandle<StationBlock> handle) => new(handle.ToString());
+    /// <summary>The villager that <see cref="Blocks.Define{T}"/> returned. Since 1.0.</summary>
+    public static implicit operator StationRef(BlockHandle<NpcBlock> handle) => new(handle.ToString());
     /// <summary>The place as written, the same as <see cref="Value"/>.</summary>
     public override string ToString() => Value;
 }
