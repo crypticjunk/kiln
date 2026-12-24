@@ -382,6 +382,19 @@ Creature bodies are cooked today (docs/kiln/modding/models.md, Skinned models). 
        the poses are worked out on is another one: 131,072 bytes whatever the graph (`0x920670`), its end not checked, 26 poses
        for the player's 102 joints. The player graph itself takes about 13 at its deepest, and a nested machine one more, two when
        one of its changes takes no time.
+     - **A state that begins in the stride** **[dis] [rt]** (`StateMachineState.syncStartTime`, the byte at offset 33 of the
+       node; client build 27410447): read from the definition of the state that *begins* (`0x9350a1`), never of the one it
+       comes from. With it that state starts at the left state's share of its length (0 to 1), by its own length. A blend has
+       one share: with its number on a clip that clip's, between two that of the mixed length. Between machines the flag of
+       the outermost level that differs decides: a change between states of one machine goes by the target state's flag, a
+       change into a nested machine from outside by its wrapper state's. While a state with the flag fades in, **neither pose
+       moves on** for the whole fade (0.1 s: 6 steps of 1/60 s, 0.25 s: 15), whatever the transition's event mode, root motion
+       mode or curve; a state without the flag runs from its start at once. With a fade of 0 the picture of the change itself shows
+       the new clip at the left one's share, also through one or two wrappers whose way in takes 0, and for a state that is not
+       its machine's first: so the merge gives the way into a nested machine of such states the shortest fade of theirs. Local transitions are tried before global ones
+       (`0x945390`, `0x945100`, from `0x934710` and `0x937510`). No state of the game's graphs sets the flag. Measured by
+       running the game's animation code on graphs Kiln's merge makes from a small stand-in of the player's graph, and on a
+       creature's graph; not seen in the game.
      - **What an instance takes of the heap** **[dis]**, sizes worked out, not measured: every instance lives in one TLSF heap of
        a fixed size, `AnimationGraph_Client` 26,214,400 bytes (`0x84adb5`; `AnimationGraph_Prediction` 16,777,216 for 8 instances)
        and `AnimationGraph_Server` 46,137,344 (`0x4a21b0`). It doesn't grow and has no fallback (flags 6, `0x8c2f70`); the pose
