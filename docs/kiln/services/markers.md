@@ -488,11 +488,15 @@ newest-wins precedence across mods (when the newest hold ends, the previous mod'
   `KilnMarkerRecord` use offset 124 for `float scale` when `KILN_MARKER_APPEAR_SCALE` (16) is set (zero bits when unset).
 
 ```csharp
+if (!Markers.Compass.Available) return;
 using var scale = Markers.Compass.SetScale(1.4);
 using var limit = Markers.Compass.SetLimit(
     new CompassStripLimit(MaxCount: 8, MaxDistance: 400f, KeepPriorityAtLeast: 1));
-Markers.Set(new MarkerSpec("boss", pos, "Boss", MarkerIcon.None,
-    MarkerSurface.Compass, Priority: 5) { Scale = 1.35f });
-int hidden = Markers.Compass.HiddenCount;
-string? who = Markers.Compass.ScaleHolder;
+if (Capabilities.Is("markers.local"))
+{
+    var r = Markers.Set(new MarkerSpec("boss", new WorldPosition(3670, 820, 1500), "Boss",
+        MarkerIcon.None, MarkerSurface.Compass, Priority: 5) { Scale = 1.35f });
+    if (!r.Ok) Log.Warn($"marker refused: {r.Reason}");
+}
+Log.Info($"compass hidden={Markers.Compass.HiddenCount}, holder={Markers.Compass.ScaleHolder}");
 ```

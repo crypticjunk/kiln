@@ -259,8 +259,8 @@ internal static class MapCustomPinUi
 
     private static void DrawFallbackDot(RenderFrameEvent frame, Vector2 at, float r, uint rgba)
     {
-        frame.Draw.CircleFilled(at.X, at.Y, r + 1.5f, new Color(0, 0, 0, 190));
-        frame.Draw.CircleFilled(at.X, at.Y, r, Color.FromRgba(rgba));
+        frame.Draw.FillCircle(at.X, at.Y, r + 1.5f, new Color(0, 0, 0, 190));
+        frame.Draw.FillCircle(at.X, at.Y, r, Color.FromRgba(rgba));
     }
 
     // ---- Small Kiln edit/remove window (render thread) ----

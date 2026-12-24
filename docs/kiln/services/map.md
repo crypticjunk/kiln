@@ -972,10 +972,15 @@ the character save ([docs/re/map.md](../../re/map.md)).
 
 ```csharp
 #pragma warning disable KILNX002
-var icon = Markers.Icons.Resolve("icon_chest").Icon!.Icon;
+if (!MapCustomPins.Available || !Capabilities.Is("markers.catalog") || !Markers.Icons.IsReady) return;
+var resolved = Markers.Icons.Resolve("icon_chest");
+if (!resolved.Ok || resolved.Icon is not { } chest) return;
 using var reg = MapCustomPins.RegisterKind(new MapCustomPinKindSpec(
-    "herb", "Herb Spot", icon) { IconPath = "icons/herb.png", DefaultRgba = 0x99d999ffu });
-var kind = MapCustomPins.FindKind(Info.Id, "herb")!;
-var pin = MapCustomPins.Place(kind, new WorldPosition(3670, 820, 1500), "Saffron patch");
-MapCustomPins.Update(pin.Id, note: "Saffron + Chamomile", showOnCompass: true);
+    "herb", "Herb Spot", chest.Icon) { IconPath = "icons/herb.png", DefaultRgba = 0x99d999ffu });
+if (MapCustomPins.FindKind(Info.Id, "herb") is { } kind && MapCustomPins.ActiveCharacter is not null)
+{
+    var pin = MapCustomPins.Place(kind, new WorldPosition(3670, 820, 1500), "Saffron patch");
+    _ = MapCustomPins.Update(pin.Id, note: "Saffron + Chamomile", showOnCompass: true);
+}
+#pragma warning restore KILNX002
 ```
