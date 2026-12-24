@@ -1754,19 +1754,21 @@ kiln.ZoneLine was not registered: ...`.
   stretch at the line's height.
 
 ### kiln.HasMovement (since 1.0)
-`kiln.HasMovement(entity)` (`0x8151eb66`, argc 1) is Kiln's synchronous native used by `OnHit`/`OnKill` blocks with
+`kiln.HasMovement(entity)` (argc 1) is Kiln's synchronous native used by `OnHit`/`OnKill`/`OnHitTaken` blocks with
 `TriggerTargets.Creatures` or `TriggerTargets.Objects` ([Choosing what hit and kill triggers count](../modding/blocks.md#choosing-what-hit-and-kill-triggers-count-since-10)).
-It pushes `1` when the entity carries the game's `Movement` component (creatures, NPCs and players) and `0` otherwise
-(chests, props, furniture, traps, training dummies), using the ECS bridge inside the step with no tick-thread hop.
+It pushes `1` when the entity is a player or carries the game's `Movement` component (checked concurrently via
+`WorldConcurrent` with no tick-thread hop) and `0` otherwise (chests, props, furniture, traps, training dummies).
 
 ### kiln.AreaProps and kiln.AreaPropNext (since 1.0)
-`kiln.AreaProps(shape, flags, origin, params, outCount)` (`0x76b8c426`, argc 5) and `kiln.AreaPropNext(index, outTarget,
-outPosition)` (`0x5b6a08b7`, argc 3) are Kiln's synchronous natives used by `Kiln.Blocks` area effects and deliveries
-with `HitProps` ([Area effects hitting props](../modding/blocks.md#area-effects-hitting-props-since-10)).
-`kiln.AreaProps` gathers breakable props overlapping the shape via `Queries.CollidersInBox` (`queries.collider_volume`),
-applies exact shape filtering and per-step single-hit deduplication, and returns the count; `kiln.AreaPropNext` yields
-each target entity and world position so the generated program runs its effects through vanilla `applyDamage` with the
-caster as root.
+`kiln.AreaProps(caster, place, damage, attackMod, specId)` (argc 5) and `kiln.AreaPropNext(batchId, outTarget,
+outDamage, outAttackMod, outScaleAttr, outAttackCategory, outPushBack, outHitReaction)` (argc 8) are Kiln's
+synchronous natives used by `Kiln.Blocks` area effects and deliveries with `HitProps` ([Area effects hitting props](../modding/blocks.md#area-effects-hitting-props-since-10)).
+`kiln.AreaProps` runs on the Impact job thread and enqueues the area burst (caster, transform, live 52-byte `DamageSetup`,
+`attackMod` and shape spec) without touching tick-thread state. On the next server `Pre`, `Kiln.Blocks` queries
+overlapping colliders through `Queries.CollidersInBox` (`queries.collider_volume`), filters to breakable props inside
+the exact shape with at most one hit per prop per step, and starts Kiln's prop-hit program with `Root = caster`. That
+program loops over `kiln.AreaPropNext` and calls vanilla `applyDamage`, preserving Flame Altar base permissions and
+destructible material rules.
 
 ## Impact program and native contract (runtime side)
 
