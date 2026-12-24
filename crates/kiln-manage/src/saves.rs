@@ -926,6 +926,11 @@ pub fn restore_to(dirs: &DataDirs, install: &GameInstall, saves: &[SaveDir], bac
         return Err(Error::new(ErrorCode::GameRunning, "quit the game before restoring saves").with_detail(serde_json::json!({"pid": p.pid})));
     }
     let _core = new_build_lock(&install.path)?;
+    // A profile switch that was cut short is settled first: the next start would put its saves over the restored ones.
+    // One that cannot be settled does not keep the player from restoring a backup.
+    if install.kind == GameKind::Client {
+        let _ = profile_saves::recover_pending_locked(dirs, install, saves, &|| Ok(false));
+    }
     restore_in(&client_store(dirs, install, active_profile(dirs, install)), saves, backup_id).map(|_| ())
 }
 

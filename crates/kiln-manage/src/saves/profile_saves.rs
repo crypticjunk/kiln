@@ -898,6 +898,11 @@ fn path_key(p: &Path) -> String {
 
 // ---- crash recovery ----
 
+/// What recoveries said since this program started, by data folder and game: the launcher's start and a launch settle a
+/// switch before any page asks ([`status_in`]).
+static SAID: std::sync::Mutex<std::collections::BTreeMap<(PathBuf, String), String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 /// The note of the backup of what was played between the interruption and the recovery.
 const PLAYED_NOTE: &str = "before finishing an interrupted save switch";
 
@@ -1055,6 +1060,9 @@ pub(super) fn recover_pending_locked(
     );
     if let Some(id) = played {
         note.push_str(&format!(" Saves changed since the interruption are in backup {id}."));
+    }
+    if let Ok(mut said) = SAID.lock() {
+        said.insert((dirs.root.clone(), install.id.clone()), note.clone());
     }
     Ok(Some(note))
 }
@@ -1533,7 +1541,8 @@ pub fn status_in(
         isolated: active_prof.as_ref().is_some_and(|p| p.isolated_saves),
         live_owner,
         steam_cloud: saves.iter().any(|d| d.steam_id.is_some()),
-        recovery_note,
+        recovery_note: recovery_note
+            .or_else(|| SAID.lock().ok()?.get(&(dirs.root.clone(), install.id.clone())).cloned()),
         pending_recovery,
         stashed_profiles: list_stashed_profiles(dirs, &install.id),
     })
@@ -2511,6 +2520,48 @@ mod tests {
         assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
         recover(&env).unwrap().unwrap();
         assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+    }
+
+    #[test]
+    fn a_restore_after_an_interrupted_switch_is_not_undone_by_its_recovery() {
+        let (env, own) = two_worlds("restore-pending");
+        let wanted = crate::saves::backup_from(&env.dirs, &env.install, &env.saves, BackupReason::Manual, None, None).unwrap();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-shared-later").unwrap();
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        // the player restores a backup before anything settled the switch
+        crate::saves::restore_to(&env.dirs, &env.install, &env.saves, &wanted.id).unwrap();
+        assert_eq!(recover(&env).unwrap(), None, "settled before the restore");
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), SHARED_WORLD);
+        assert_eq!(read_owner_state(&env.dirs, &env.install.id).unwrap().active, SaveOwner::Shared);
+    }
+
+    #[test]
+    fn archiving_after_an_interrupted_switch_takes_the_live_owners_world() {
+        let (env, own) = two_worlds("archive-pending");
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        assert_eq!(std::fs::read(env.remote.join("world0.ksd")).unwrap(), OWN_WORLD);
+        let world = env.remote.join("world0.ksd").display().to_string();
+        crate::saves::archive::archive_slot_in(&env.dirs, &env.install, &env.saves, &world, "Mine", None, false,
+            &|| Ok(false)).unwrap();
+        assert!(found_in(&crate::saves::archive::archives_root(&env.dirs, &env.install), SHARED_WORLD));
+        assert_eq!(recover(&env).unwrap(), None);
+    }
+
+    #[test]
+    fn the_saves_page_says_what_the_start_recovered() {
+        let (env, own) = two_worlds("said");
+        let status = || status_in(&env.dirs, &env.install, &env.saves, &|| Ok(false)).unwrap();
+        assert_eq!(status().recovery_note, None);
+        cut_after(Step::Installed(1));
+        switch(&env, &own).unwrap_err();
+        std::fs::write(env.remote.join("world0.ksd"), b"SV2C-hours-of-play").unwrap();
+        // the launcher's start, before the page is opened
+        let said = recover(&env).unwrap();
+        assert!(said.as_deref().is_some_and(|s| s.contains("in backup")), "{said:?}");
+        assert_eq!(status().recovery_note, said);
+        assert_eq!(status().recovery_note, said, "also when the page asks again");
     }
 
     #[test]
