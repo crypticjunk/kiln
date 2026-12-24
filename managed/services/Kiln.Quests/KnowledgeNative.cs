@@ -355,6 +355,47 @@ internal static unsafe class KnowledgeNative
     internal static GuardGetTable* GuardGet(Table* t) =>
         Local(t) != null && t->Header.Size >= (uint)sizeof(GuardGetTable) ? (GuardGetTable*)t : null;
 
+    // kiln_knowledge.h read-only per-NPC dialogue snapshot on the client (1.0, kiln#435).
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NpcDialogueOption
+    {
+        public uint OptionId;
+        public byte Hint, StaticHint, Heard, Flags;
+        public uint QuestOffset, QuestCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NpcDialogueInfo
+    {
+        public uint Size, Status, Why, Npc;
+        public byte OverheadHint, StrongestOptionHint, EligibleHintMask, IsFlame;
+        public byte HasQuestConversation, DataIndexed, Reserved0, Reserved1;
+        public uint KnowledgeVersion, OptionCount, QuestIdCount, Reserved2;
+        public ulong Revision;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NpcDialogueSummary
+    {
+        public uint Size, Status, Why, LoadedNpcs, KnowledgeVersion, Reserved;
+        public ulong Revision;
+    }
+
+    /// <summary>The table with local_npc_dialogue_summary (368) and local_npc_dialogue_read (376) appended in 1.0
+    /// (kiln#435). Null from <see cref="NpcDialogue"/> on an older kiln.knowledge.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NpcDialogueTable
+    {
+        public GuardGetTable V1Guard;
+        public delegate* unmanaged[Cdecl]<NpcDialogueSummary*, uint*, uint, uint*, int> LocalNpcDialogueSummary;
+        public delegate* unmanaged[Cdecl]<uint, NpcDialogueOption*, uint, uint*, uint, NpcDialogueInfo*, int> LocalNpcDialogueRead;
+    }
+
+    /// <summary>local_npc_dialogue_summary / read, or null when kiln.knowledge is missing or older than 1.0.</summary>
+    internal static NpcDialogueTable* NpcDialogue(Table* t) =>
+        sizeof(NpcDialogueOption) == 16 && sizeof(NpcDialogueInfo) == 48 && sizeof(NpcDialogueSummary) == 32 &&
+        GuardGet(t) != null && t->Header.Size >= (uint)sizeof(NpcDialogueTable) ? (NpcDialogueTable*)t : null;
+
     internal const int Ok = 0, InvalidArgument = 1, NotFound = 2, Unavailable = 3, WrongThread = 4, BufferTooSmall = 5,
         Revoked = 6, Internal = 7;
 
