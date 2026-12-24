@@ -880,7 +880,7 @@ if (t.Ok && t.Planted) Log.Info($"{t.DisplayName} is ready to hit ({t.Resource})
 | `HarvestStatus` | Meaning |
 |---|---|
 | `Ok` | The hit is on its way (the game applies it in its next step); `Impact` is the short-lived impact entity (none for a creature's or nobody's blow) |
-| `NotHarvestable` | Nothing to hit: not a resource node, a creature, a crop whose current stage is not a node yet, or one gathered by hand with E (use `Gameplay.Inject.Loot` for those). From `HitWith` also: the two refusals under "By a creature or nobody, and without drops" |
+| `NotHarvestable` | Nothing to hit: not a resource node, a creature, a crop whose current stage is not a node yet, one gathered by hand with E (use `Gameplay.Inject.Loot` for those), or one that keeps what it gives in an inventory of its own (since 0.2.0-dev.33.31; before, `Hit` answered `Ok` for such a node and nothing fell). From `HitWith` also: the two refusals under "By a creature or nobody, and without drops" |
 | `NotLoaded` | The entity, or the crop's current growth stage, is not in the server world (from `HitWith`: or the creature said to have struck) |
 | `WrongSide` | A game joined to a server: the server harvests |
 | `Unavailable` | Capability `abilities.harvest` is off or pending; `Reason` says why. Returned on the tick thread rather than throwing for that state |
@@ -935,19 +935,34 @@ of `Hit` applies. What the game does:
 | nobody | the node's drops fall on the ground | no player | none |
 
 - **No player gets credit** for a creature's or nobody's blow: no XP, quest, statistic or skill bonus.
-- **Nobody is asked for permission**, so such a blow also fells a tree inside a player's base. Where it must not, that is
-  your mod's to check.
-- **What other mods see:** the damage events show a game hit on the node whose attacker is a player id that no player
-  has (there is no such entity) and whose source is the creature (for nobody, the same id). It needs one of the game's
-  sixteen player ids to be free; with all taken the answer is `Unavailable`.
+- **Nobody is asked for permission**, so such a blow also fells a tree inside a player's base. Where it must not, ask
+  first, with the tree's position: is there a base ([`Bases.At`](stations.md)), or does a mod's zone forbid harvesting
+  there ([`Gameplay.IsDenied`](gameplay.md), asked for `Gameplay.Unowned`, the actor of what no player did)?
+
+  ```csharp
+  if (World.Position(tree) is { } at && Bases.At(at) is null
+      && !Gameplay.IsDenied(Gameplay.Unowned, at, GameplayActions.Loot, out _))
+      Harvesting.HitWith(tree, new HarvestHit { By = dragon });
+  ```
+- **What other mods see:** `EntityHurtEvent` shows a game hit on the node with the creature as `Attacker` and `Source`
+  (None for nobody) and no `OwnerPlayer` (a player's summon: that player), and can cancel it: the node keeps standing.
+  A node that was never hit has no health yet, so `HealthBefore` is -1 there and no `EntityDamagedEvent` follows. The
+  damage calculation events do not see it: the blow carries a fixed amount, not a weapon's damage.
 - **A skill-point plant** teaches the one who harvests it, so only a player's hit takes it (`NotHarvestable` else).
 - **`HarvestDrops.None`**: the node has no drops left when the blow lands, so nothing goes to a backpack or onto the
-  ground, whoever strikes. Another hit on the same node in that moment gets nothing either. A node still standing a
-  second later (the game or a mod's damage handler refused the blow) has its drops again. A node that breaks into random
-  loot of its own (two ancient mining containers) is refused with `None`: that loot is not the node's drops.
+  ground, whoever strikes. Another hit on the same node in that moment gets nothing either. A node that still
+  stands (the game or a mod's damage handler refused the blow) has its drops again within about a second. A node that
+  breaks into random loot of its own (two ancient mining containers) is refused with `None`: that loot is not the
+  node's drops.
+- **Many at once:** a hundred trees in one step are fine. The game applies hits on about 250 different things a step and
+  drops the rest (its log says "Too many Hit Candidates"), so spread more than that over several steps. A tree it
+  dropped keeps standing.
 
 A felled tree falls, sounds and grows again by the node's own data, as after a player's hit. Which way it falls comes
-from the tree (its template's `Dissolve` and how it stands), not from the hit, so there is no direction to give.
+from the tree (its template's `Dissolve` and how it stands), not from the hit, so there is no direction to give. The
+strike itself makes no sound and no sparks for a creature's or nobody's blow: play your own where it should be heard,
+above all on the 47 nodes without a break effect of their own (32 stone, 15 wood, such as the
+`Prop_Destructible_Resource_Stone_*` rocks), which may break in silence.
 
 Entity ids are read afresh on each call, never cached as node classifications or growth stages. They identify what is
 loaded **now**, not an earlier occupant of the same id; keep an `EntityRef` and check `IsAlive` before using a stored
