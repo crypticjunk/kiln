@@ -104,7 +104,8 @@ Combat.SetInvulnerable(player, false);
   `Steps`). The hit applies in the engine's next hit conclusion (the same step when called in Pre); the task completes
   in the next Pre. Damage is "true damage" (armour and resistances are applied by the engine before hits are queued,
   so they do not apply to Kiln hits). `DamageOptions`: `Reaction`, `PushBack`, `Aggro`, `ForceInterrupt`, `Silent`
-  (no HitEvent: no reaction, number or credit for this hit), `NoCredit`, `Source`, `AsGameHit` (see below).
+  (no HitEvent: no reaction, number or credit for this hit), `NoCredit`, `Source`, `AsGameHit` (see below). No guard stops a
+  hit without a damage kind: `Blockable = true` and `BlockFrom` are refused here.
 - **A hit of a damage kind** (since 0.2.0-dev.33.23): `Combat.DamageOfKind(target, amount, DamageType.Poison, attacker)` is
   the game's own hit of that kind, not Kiln's true damage. Kiln.Abilities runs Kiln's small Impact program
   (`TypedHits/programs/typed_hit.kimp`) at the target, which calls the game's `applyDamage` from the attacker with the
@@ -113,11 +114,11 @@ Combat.SetInvulnerable(player, false);
   shroud: the game's armour step leaves poison and lightning as they are, [docs/re/combat.md](../../re/combat.md)
   "Damage computation"); players see the game's damage number of that kind, and the game's hit events and kill credit
   follow. The kinds are `DamageType`'s (`Cut` .. `Explosion`, the game's order). The amount is
-  the number before the target's defences: the attacker's stats do not scale it, and it cannot crit or be blocked. A
+  the number before the target's defences: the attacker's damage bonuses do not scale it. A
   share of the target's maximum health is `(int)(share * Combat.GetHealth(target)!.Max)`; blocks have it built in
   ([blocks.md](../modding/blocks.md) "Share of maximum health"; `DamageBlock.MaxHealthShareFor(target)` reads what a
-  block's share adds to the next hit on a target). Of `DamageOptions`, only `Reaction` and `PushBack`
-  apply. This hit is always a game hit (`AsGameHit`): `EntityHurtEvent` handlers get it held, in the next Pre. `Silent`,
+  block's share adds to the next hit on a target). Of `DamageOptions`, only `Reaction`, `PushBack`, `Blockable` and
+  `BlockFrom` apply. This hit is always a game hit (`AsGameHit`): `EntityHurtEvent` handlers get it held, in the next Pre. `Silent`,
   `NoCredit`, `ForceInterrupt`, `Source` and `Aggro` are refused with an `ArgumentException`. The task completes
   `Applied` once the game reports the target's health change (`HealthBefore`, `HealthAfter`, `KillingBlow`; `Amount` is
   the amount asked for). It completes `Dropped` when no health changed within 90 steps (the target resisted all of it,
@@ -126,6 +127,35 @@ Combat.SetInvulnerable(player, false);
   `InvalidOperationException`. `Combat.Damage`, without a kind, is unchanged. Reading it back: the task's `HitResult` has the health
   change, and the `EntityDamagedEvent` of the hit has what each kind took after the target's defences
   (`e.DamageByType[DamageType.Poison]`; `e.ProgramId` is Kiln's typed-hit program).
+- **A hit a shield can block** (`DamageOptions.Blockable`, since 0.2.0-dev.33.31). The guard is the game's own: a player or
+  creature that holds its guard towards where the blow comes from loses stamina instead of health, as against an enemy's
+  blow.
+
+  ```csharp
+  if (!Capabilities.Is("kiln.combat")) return;
+  var bite = await Combat.DamageOfKind(player, 40, DamageType.Blunt, creature, new DamageOptions { Blockable = true });
+  if (bite.Blocked) { /* the shield took it: health unchanged */ }
+
+  // the tail comes down from behind: say where from
+  _ = await Combat.DamageOfKind(player, 40, DamageType.Blunt, creature,
+      new DamageOptions { Blockable = true, BlockFrom = tailPosition });
+  ```
+
+  | `Blockable` | what the guard does | the hit |
+  |---|---|---|
+  | `true` | the game checks it from the attacker, or from `BlockFrom` | a melee hit (triggers on melee hits see it); cannot crit |
+  | `false` | nothing: no guard stops it | as before |
+  | unset | the game still checks it from the attacker (as it did before 33.31) | as before: no melee, ranged or magic hit |
+
+  - `BlockFrom` is the place the blow comes from, when that is not where the attacker stands, or when there is no
+    attacker. Only its direction from the target seen from above counts for the guard, so name a place to the side the blow
+    comes from. A blockable hit needs an attacker or a `BlockFrom`.
+  - A blocked hit completes `Applied` with `HitResult.Blocked` true (`Flags` has `HitFlags.Blocked`) and the health
+    unchanged, a few steps later. Like the game's own blocked hits it raises no `EntityHurtEvent` and no
+    `EntityDamagedEvent`.
+  - **Parry.** A parry in the game is something the defending player does to an attacker, not a check on the attacker's hit,
+    so a hit cannot be made parryable and `HitResult.Parried` stays false.
+  - Read from the game's code ([docs/re/combat.md](../../re/combat.md) "Block and parry"); not yet seen in a running game.
 - **Kill credit.** The game gives a death's XP to the target's `ExperienceSource.lastHitPlayerId`: the last player whose
   hit landed (or whose summon or guard hit it), not whoever lands the killing blow. A hit with no attacker leaves it as
   it is, so `Kill(target)` alone still credits a player who hit the target earlier. `NoCredit` clears it first: with no

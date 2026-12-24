@@ -2,16 +2,42 @@
 // tools/docs-site/snippets.json and run python3 -I tools/docs-site/snippets.py
 #pragma warning disable CS1591
 
-namespace DocSnippets.docs_services_combat_9
+namespace DocSnippets.docs_services_combat_2
 {
-    using static DocSnippets.docs_services_combat_9.Stubs;
+    using static DocSnippets.docs_services_combat_2.Stubs;
+    internal static class Stubs
+    {
+        public static EntityId player => default!;
+        public static EntityId creature => default!;
+        public static WorldPosition tailPosition => default!;
+    }
+    public sealed partial class Snippet : Mod
+    {
+        public async Task Run()
+        {
+#line 135 "docs/kiln/services/combat.md"
+if (!Capabilities.Is("kiln.combat")) return;
+var bite = await Combat.DamageOfKind(player, 40, DamageType.Blunt, creature, new DamageOptions { Blockable = true });
+if (bite.Blocked) { /* the shield took it: health unchanged */ }
+
+// the tail comes down from behind: say where from
+_ = await Combat.DamageOfKind(player, 40, DamageType.Blunt, creature,
+    new DamageOptions { Blockable = true, BlockFrom = tailPosition });
+#line default
+        }
+    }
+}
+
+namespace DocSnippets.docs_services_combat_10
+{
+    using static DocSnippets.docs_services_combat_10.Stubs;
     internal static class Stubs
     {
         public static HashSet<EntityId> barded => default!;
     }
     public sealed partial class Snippet : Mod
     {
-#line 425 "docs/kiln/services/combat.md"
+#line 455 "docs/kiln/services/combat.md"
 [Subscribe]
 private void OnHurt(EntityHurtEvent e)
 {
