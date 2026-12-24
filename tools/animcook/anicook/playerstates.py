@@ -21,6 +21,9 @@ Since 0.2.0-dev.33.28 as well: a pose with "loop": false plays once and holds it
 server sets. Both are placed by the server's clock: a number, start_id(), says at which moment of it the clip began, and the clip reads
 another, progress_id(), the seconds since then, which Kiln writes right before the graph is evaluated.
 
+Since 0.2.0-dev.33.31: a looping pose with "sync": true begins as far through its clip as the pose before it was through its own (the
+game's syncStartTime; playergraph rule 15), so a walk gives way to a run without a jump in the step.
+
 Ids: the state's GUID is derive(mod, "state", name) (Kiln.Blocks' BlockIds rule); its id in the graph is FNV-1a-32 of the GUID's 16
 bytes. A clip given by name is derive(mod, "clip", name), a clip written as a GUID is that GUID. A number of the mod's own is the FNV-1a-32 of
 derive(mod, "input", name), as in a creature's graph.
@@ -39,7 +42,7 @@ from .graphgen import ENGINE_FLOATS, derive, progress_id, start_id
 FORMAT = 1
 FILE_NAME = "player-states.json"
 TOP_KEYS = ("format", "states")
-STATE_KEYS = ("clip", "like", "blendIn", "loop", "speed", "kind", "blend", "timed")
+STATE_KEYS = ("clip", "like", "blendIn", "loop", "speed", "kind", "blend", "timed", "sync")
 BLEND_KEYS = ("input", "clips", "smoothing", "circular")
 NAME_MAX = 64  # characters (Unicode code points)
 BLEND_MAX = 5.0  # seconds known to work; longer blends warn, never refuse
@@ -134,7 +137,7 @@ class State:
         self.guid = state_guid(mod, name)
         self.id = fnv_guid(self.guid)
         self.kind = self.machine = None
-        self.pose = self.timed = False
+        self.pose = self.timed = self.sync = False
         self.blend = None
         self.status = self.reason = None
         self.warnings = []
@@ -172,6 +175,8 @@ class State:
             out["numbers"] = [{"name": name, "id": f"0x{number:08x}"} for name, number in self.numbers()]
         if self.timed:
             out["start"] = f"0x{start_id(self.id):08x}"
+        if self.sync:
+            out["sync"] = True
         if self.warnings:
             out["warnings"] = list(self.warnings)
         return out
@@ -319,6 +324,16 @@ def _check_state(st, value):
             problems.append("timed: a pose that plays once is always placed by the server's clock")
         else:
             st.timed = d["timed"] or st.timed
+    if "sync" in d:
+        if not isinstance(d["sync"], bool):
+            problems.append("sync: true or false")
+        elif not st.pose:
+            problems.append("sync: only a pose (\"kind\": \"pose\") begins in the stride of the pose before it")
+        elif d["sync"] and st.timed:
+            problems.append("sync: a pose placed by the server's clock (\"timed\", or \"loop\": false) has its place in its clip from the clock: "
+                            "it can't also begin in the stride")
+        else:
+            st.sync = d["sync"]
     if st.timed and "speed" in d:
         problems.append("speed: a pose placed by the server's clock plays its clip as fast as it is cooked")
     if "speed" in d:
