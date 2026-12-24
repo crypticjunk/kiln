@@ -184,13 +184,13 @@ public sealed class HitShapesLabMod : Mod
 
             await Steps(20);  // let child colliders spawn, first_sync toggle 0 -> 1, and anim/ExportJoints run
 
-            // 1. Inspect parts: 24 shapes (head merges 2 shapes on joint head -> 23 child parts), initial scale 1.5, claw_r disabled.
+            // 1. Inspect parts: 24 shapes -> 24 child parts (head's sphere and box differ in HitShapeKind), initial scale 1.5, claw_r disabled.
             var parts = CreatureHitShapes.Get(dummy);
             var headPart = parts.FirstOrDefault(p => p.Name == "head");
             var guardPart = parts.FirstOrDefault(p => p.Name == "guard");
             var clawPart = parts.FirstOrDefault(p => p.Name == "claw_r");
             var shellParts = parts.Where(p => p.Name == "shell").ToList();
-            Check(parts.Count >= 20 && headPart != null && guardPart != null && clawPart != null && shellParts.Count == 3,
+            Check(parts.Count == 24 && headPart != null && guardPart != null && clawPart != null && shellParts.Count == 3,
                 $"child hit-shape parts bound (count={parts.Count}, shell={shellParts.Count})");
             if (headPart == null || guardPart == null || clawPart == null) return;
 
@@ -199,6 +199,13 @@ public sealed class HitShapesLabMod : Mod
             Check(!clawPart.Enabled && !clawPart.Active,
                 $"initially disabled claw_r starts inactive (enabled={clawPart.Enabled}, active={clawPart.Active})");
             Check(CreatureHitShapes.Get(plain).Count == 0, "plain-dummy has 0 custom hit shapes");
+
+            // 1b. Child entities are internal colliders: must NOT pollute Spawn.Tracked or Creatures.Near!
+            var partSet = parts.Select(p => p.PartEntity).ToHashSet();
+            var trackedLeak = Spawn.Tracked.Count(t => partSet.Contains(t.Entity));
+            var nearLeak = Creatures.Near(dummyPos, 20.0).Count(e => partSet.Contains(e));
+            Check(trackedLeak == 0 && nearLeak == 0,
+                $"child hit-shape entities excluded from Spawn.Tracked and Creatures.Near (trackedLeak={trackedLeak}, nearLeak={nearLeak})");
 
             // Check child scale == 1.5 (initial scale != 1.0 propagated to CurrentTransform)
             var headTfBytes = World.ReadBytes(headPart.PartEntity, "CurrentTransform");
@@ -264,7 +271,7 @@ public sealed class HitShapesLabMod : Mod
             Check(multiHit.Hurts.Count == 1 && multiHit.Dmg.Count == 1 &&
                   multiHit.Hurts[0].HitShapeName == "head" && MathF.Abs(multiHit.Hurts[0].HitShapeDamageFactor - 2.0f) < 0.01f &&
                   multiHit.Dmg[0].HitShapeName == "head" && MathF.Abs(multiHit.Dmg[0].HitShapeDamageFactor - 2.0f) < 0.01f &&
-                  (baseDmg == 0 || Math.Abs(headAmt - baseDmg * 2) <= 2),
+                  baseDmg > 0 && Math.Abs(headAmt - baseDmg * 2) <= 2,
                 $"multi-part blast deduplicates to 1 hit on head 2.0x (amt={headAmt}, base={baseDmg}, hurts={multiHit.Hurts.Count}, dmg={multiHit.Dmg.Count})");
             Check(multiHit.Kbs.Any(k => k.HitShapeName == "head" && MathF.Abs(k.HitShapeDamageFactor - 2.0f) < 0.01f),
                 $"EntityKnockbackEvent carries HitShapeName=head, factor=2.0 (kbs={multiHit.Kbs.Count})");
@@ -287,7 +294,7 @@ public sealed class HitShapesLabMod : Mod
             var shellAmt = shellHit.Dmg.FirstOrDefault()?.Amount ?? 0;
             Check(shellHit.Hurts.Count == 1 && shellHit.Dmg.Count == 1 &&
                   shellHit.Hurts[0].HitShapeName == "shell" && MathF.Abs(shellHit.Hurts[0].HitShapeDamageFactor - 0.25f) < 0.01f &&
-                  (baseDmg == 0 || Math.Abs(shellAmt - Math.Round(baseDmg * 0.25)) <= 2),
+                  baseDmg > 0 && Math.Abs(shellAmt - Math.Round(baseDmg * 0.25)) <= 2,
                 $"shell hit scales to 0.25x (amt={shellAmt}, expected~{Math.Round(baseDmg * 0.25)})");
 
             // 5. 0.0x damageFactor: isolate "guard" (0.0x)
@@ -316,8 +323,15 @@ public sealed class HitShapesLabMod : Mod
                   zeroWithHook.Dmg.Count == 1 && zeroWithHook.Dmg[0].Amount == 17,
                 $"0.0x with EntityHurtEvent hook fires (orig=0) and honors override -> 17 (hurts={zeroWithHook.Hurts.Count}, dmg={zeroWithHook.Dmg.FirstOrDefault()?.Amount})");
 
-            // 6. Enable initially-disabled claw_r -> active and hittable
+            // 5c. Disabling guard (all shapes now disabled) must stop hits completely — proves ServerToggleState=0 removes
+            //     the child Jolt collider AND parent root Combat collider was really stripped!
             CreatureHitShapes.SetEnabled(dummy, "guard", false);
+            await Steps(5);
+            var allOffHit = await FireBlastAsync(dummy, dummyPos with { Y = dummyPos.Y + 1.5 }, 4.5f, 100);
+            Check(allOffHit.Hurts.Count == 0 && allOffHit.Dmg.Count == 0 && allOffHit.HealthDelta == 0,
+                $"disabling all hit shapes yields 0 hits and proves parent root Combat collider was stripped (hurts={allOffHit.Hurts.Count}, delta={allOffHit.HealthDelta})");
+
+            // 6. Enable initially-disabled claw_r -> active and hittable
             var clawMatched = CreatureHitShapes.SetEnabled(dummy, "claw_r", true);
             await Steps(5);
             var clawState = CreatureHitShapes.Get(dummy).First(p => p.Name == "claw_r");
@@ -325,7 +339,7 @@ public sealed class HitShapesLabMod : Mod
                 $"initially disabled claw_r enabled at runtime (active={clawState.Active})");
 
             // 7. Runtime scale change (1.5 -> 2.5) + same-step toggle-off ("claw_r" OFF, "head" ON):
-            //    toggle-off MUST win and stay OFF, while head rebuilds at higher Y and scale 2.5!
+            //    toggle-off MUST win and stay OFF, while head rebuilds at scale 2.5, higher Y, and takes a hit!
             CreatureHitShapes.SetEnabled(dummy, "head", true);
             await Steps(5);
             var headYAt15 = World.Position(headPart.PartEntity)?.Y ?? 0.0;
@@ -335,9 +349,14 @@ public sealed class HitShapesLabMod : Mod
             var afterScale = CreatureHitShapes.Get(dummy);
             var headAfter = afterScale.First(p => p.Name == "head");
             var clawAfter = afterScale.First(p => p.Name == "claw_r");
-            var headYAt25 = World.Position(headPart.PartEntity)?.Y ?? 0.0;
-            Check(headAfter.Enabled && headAfter.Active && headYAt25 > headYAt15 + 0.5,
-                $"runtime scale 1.5 -> 2.5 raised head child Y ({headYAt15:F2} -> {headYAt25:F2}) and stayed active");
+            var headAfterPos = World.Position(headPart.PartEntity);
+            var headYAt25 = headAfterPos?.Y ?? 0.0;
+            var headAfterTf = World.ReadBytes(headPart.PartEntity, "CurrentTransform");
+            var headScale25 = headAfterTf != null && headAfterTf.Length >= 52 ? BitConverter.ToSingle(headAfterTf, 40) : 0f;
+            var scaledHit = await FireBlastAsync(dummy, headAfterPos ?? dummyPos, 1.2f, 100);
+            Check(headAfter.Enabled && headAfter.Active && headYAt25 > headYAt15 + 0.5 && MathF.Abs(headScale25 - 2.5f) < 0.05f &&
+                  scaledHit.Hurts.Count == 1 && scaledHit.Hurts[0].HitShapeName == "head",
+                $"runtime scale 1.5 -> 2.5 rebuilt head at scale {headScale25:F2}, Y {headYAt15:F2} -> {headYAt25:F2}, and kept it hittable (hurts={scaledHit.Hurts.Count})");
             Check(!clawAfter.Enabled && !clawAfter.Active,
                 $"same-step toggle-off during scale change won and stayed OFF (enabled={clawAfter.Enabled}, active={clawAfter.Active})");
 

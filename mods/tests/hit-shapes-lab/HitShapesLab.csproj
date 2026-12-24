@@ -26,4 +26,15 @@
     <None Include="models/**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="assets/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CookHitShapesLab" BeforeTargets="AssignTargetPaths" Condition="'$(KilnCookHitShapesLab)' == 'true'">
+    <Exec Command="python3 build-assets.py --no-game" WorkingDirectory="$(MSBuildProjectDirectory)" />
+    <ItemGroup>
+      <None Remove="models/**" />
+      <None Remove="assets/**" />
+      <None Remove="blocks/models_*.materials.json" />
+      <None Include="models/**" CopyToOutputDirectory="PreserveNewest" />
+      <None Include="assets/**" CopyToOutputDirectory="PreserveNewest" />
+      <None Include="blocks/models_*.materials.json" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

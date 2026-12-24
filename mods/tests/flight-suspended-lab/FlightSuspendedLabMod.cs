@@ -7,6 +7,7 @@
 // PASS / FAIL lines plus a final summary: "flight-suspended-lab done: N PASS, M FAIL".
 // Interactive commands also work from player chat or server console:
 //   /flight-probe run | spawn | status | far | high | back | cleanup
+using System.Diagnostics;
 using System.Numerics;
 using Kiln;
 
@@ -27,12 +28,17 @@ public sealed class FlightSuspendedLabMod : Mod
     private FlightResult _lastDriveResult = FlightResult.NotStarted;
     private FlightReading _lastReading;
     private FlightState _lastInspect;
-    private readonly Queue<(ulong Step, WorldPosition Pos)> _history = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private double _lastTickSec;
+    private readonly Queue<(double Sec, WorldPosition Pos)> _history = new();
     private readonly List<(FlightPhase Before, FlightPhase After)> _phaseEdges = [];
     private IDisposable? _phaseSub;
+    private IDisposable? _startSub;
     private double _measuredMps;
     private bool _active;
+    private bool _waiting;
     private bool _autoStarted;
+    private bool _phase4SawSuspended;
     private int _oldCallerDriveDrops;
     private int _pass, _fail;
 
@@ -46,17 +52,29 @@ public sealed class FlightSuspendedLabMod : Mod
             if (_lease != default && e.Lease == _lease)
             {
                 _phaseEdges.Add((e.Before, e.After));
+                if (e.After == FlightPhase.Suspended) _phase4SawSuspended = true;
                 Log.Info($"{Tag}: EVENT phase {e.Before} -> {e.After} step={e.Step}");
             }
         });
         Context.Tick.Pre += OnTick;
         Log.Info($"{Tag}: ready (auto-runs when a player/bot joins; or /flight-probe run|spawn|status|far|high|back|cleanup)");
+        _startSub = Events.On<ServerStartedEvent>(_ => StartAutoWait());
+        if (Mods.Side == ModSide.Server || Lifecycle.IsServerRunning)
+            StartAutoWait();
+    }
+
+    private void StartAutoWait()
+    {
+        if (_waiting || _autoStarted) return;
+        _waiting = true;
         _ = WaitForPlayerAndRunAsync();
     }
 
     public override void OnUnload()
     {
         Context.Tick.Pre -= OnTick;
+        _startSub?.Dispose();
+        _startSub = null;
         _phaseSub?.Dispose();
         _phaseSub = null;
         Cleanup();
@@ -157,19 +175,20 @@ public sealed class FlightSuspendedLabMod : Mod
             Check(_phaseEdges.Contains((FlightPhase.Airborne, FlightPhase.Suspended)),
                 "phase 2: FlightPhaseChangedEvent saw Airborne -> Suspended");
 
-            // Phase 3: teleport player back -> resumes Airborne / Accepted and moves again without re-acquiring.
+            // Phase 3: teleport player back -> resumes Airborne / Accepted at full speed without re-acquiring.
             await Teleport.To(player, _homePlayerPos);
             await Context.Scheduler.NextTick();
             var resumed = await WaitUntil(() =>
                 _lastReading.Phase == FlightPhase.Airborne &&
                 _lastReading.Result == FlightResult.Accepted &&
-                _lastReading.Velocity.Length() > 5.0 &&
-                _measuredMps > 5.0, maxSteps: 480);
-            Check(resumed, $"phase 3 (return near): resumed Airborne/Accepted and moving ({FormatStatus(player)})");
+                _lastReading.Velocity.Length() > 10.0 &&
+                _measuredMps > 10.0, maxSteps: 480);
+            Check(resumed, $"phase 3 (return near): resumed Airborne/Accepted at full speed ({FormatStatus(player)})");
             Check(_phaseEdges.Contains((FlightPhase.Suspended, FlightPhase.Airborne)),
                 "phase 3: FlightPhaseChangedEvent saw Suspended -> Airborne");
 
             // Phase 4: control — 400 m straight up (0 m horizontal) must NOT suspend.
+            _phase4SawSuspended = false;
             var highOk = await SpawnAsync(player, 400.0);
             Check(highOk, "phase 4: spawn flyer 400 m straight above player");
             if (highOk)
@@ -177,9 +196,11 @@ public sealed class FlightSuspendedLabMod : Mod
                 var highMoving = await WaitUntil(() =>
                     _lastReading.Phase == FlightPhase.Airborne &&
                     _lastReading.Result == FlightResult.Accepted &&
-                    _lastReading.Velocity.Length() > 5.0 &&
-                    _measuredMps > 5.0, maxSteps: 420);
-                Check(highMoving, $"phase 4 (+400 m vertical control): stays Airborne/Accepted and moving ({FormatStatus(player)})");
+                    _lastReading.Velocity.Length() > 10.0 &&
+                    _measuredMps > 10.0, maxSteps: 420);
+                if (highMoving) await Steps(60);  // hold steady briefly to ensure it never flips to Suspended
+                Check(highMoving && !_phase4SawSuspended && _lastReading.Phase == FlightPhase.Airborne,
+                    $"phase 4 (+400 m vertical control): stays Airborne/Accepted without suspending ({FormatStatus(player)})");
             }
         }
         catch (Exception ex)
@@ -267,7 +288,7 @@ public sealed class FlightSuspendedLabMod : Mod
             _center = new WorldPosition(p.X, p.Y + heightAbovePlayer, p.Z);
             var startPos = new WorldPosition(_center.X + CircleRadiusM, _center.Y, _center.Z);
             _flyer = EntityRef.Of(await Spawn.Entity(FlyerTemplate, startPos, 0f,
-                new SpawnOptions { Tag = Tag, Flags = SpawnFlags.Transient }));
+                new SpawnOptions { Tag = Tag, Flags = SpawnFlags.Transient | SpawnFlags.NoTrack }));
             await Context.Scheduler.NextTick();
             if (!_flyer.HasSerial)
             {
@@ -298,6 +319,7 @@ public sealed class FlightSuspendedLabMod : Mod
             var takeOff = CreatureControl.TakeOff(snap, new FlightTakeOff { Mode = FlightMode.Hover, Profile = profile });
             Log.Info($"{Tag}: INFO spawned {_flyer.Id} at +{heightAbovePlayer:F0} m, TakeOff={takeOff.Phase}/{takeOff.Result}");
             _angle = 0;
+            _lastTickSec = _clock.Elapsed.TotalSeconds;
             _active = true;
             return takeOff.Result == FlightResult.Accepted;
         }
@@ -314,16 +336,20 @@ public sealed class FlightSuspendedLabMod : Mod
         var snap = CreatureControl.Inspect(_lease);
         if (snap is null || !snap.CanDrive) return;
 
+        var nowSec = _clock.Elapsed.TotalSeconds;
+        var stepDt = Math.Clamp(nowSec - _lastTickSec, 0.001, 0.25);
+        _lastTickSec = nowSec;
+
         _lastReading = CreatureControl.ReadFlight(snap);
         _lastInspect = CreatureControl.InspectFlight(snap);
         if (World.Position(_flyer.Id) is { } pos)
         {
-            _history.Enqueue((tick.Step, pos));
-            while (_history.Count > 1 && tick.Step - _history.Peek().Step > 60)
+            _history.Enqueue((nowSec, pos));
+            while (_history.Count > 1 && nowSec - _history.Peek().Sec > 1.0)
                 _history.Dequeue();
             var oldest = _history.Peek();
-            var dt = (tick.Step - oldest.Step) / 60.0;
-            if (dt >= 0.5)
+            var dt = nowSec - oldest.Sec;
+            if (dt >= 0.45)
             {
                 var dx = pos.X - oldest.Pos.X;
                 var dy = pos.Y - oldest.Pos.Y;
@@ -332,7 +358,7 @@ public sealed class FlightSuspendedLabMod : Mod
             }
         }
 
-        _angle += (CircleSpeedMps / CircleRadiusM) * (1.0 / 60.0);
+        _angle += (CircleSpeedMps / CircleRadiusM) * stepDt;
         var tx = (float)(-Math.Sin(_angle));
         var tz = (float)Math.Cos(_angle);
         var dir = new Vector3(tx, 0f, tz);
