@@ -2336,7 +2336,7 @@ void test_strip_combat_colliders() {
     auto prev_svc = kc::g_fake_api.service;
     static KilnWorldApi s_world_no_write{};
     s_world_no_write.header = {sizeof(KilnWorldApi), 1};
-    s_world_no_write.capabilities = []() -> uint64_t { return 0; };
+    s_world_no_write.capabilities = []() -> uint32_t { return 0; };
     kc::g_fake_api.service = [](KilnStr name, uint32_t) -> const void* {
         if (name.ptr && std::string_view(name.ptr, name.len) == "kiln.world") return &s_world_no_write;
         return nullptr;
