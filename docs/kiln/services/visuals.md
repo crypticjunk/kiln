@@ -460,11 +460,10 @@ private void Calm(EntityId horse)
   worked out once a step, so two mods that both call every step do not make it flicker); when it ends the other one comes
   back, eased. `Visuals.ModelColorsOf` says what shows and whether it is the calling mod's.
 - It colours the creature's own model, all of it at once (there is no choosing one material). Not a player's or a
-  villager's body, and not the things attached to the creature (a saddle that is an attachment keeps its own look). Most
-  creatures are drawn once, and Kiln doesn't reach their colours yet: `SetModelColors` shows on them only when the game
-  draws them again in every step (one with a highlight or a transparency of its own, for example). Chests
-  and stations are drawn by the same system as creatures and should take it too; plain props and voxel builds do not. Read
-  from the game's code: none of this has been seen in the game yet.
+  villager's body, and not the things attached to the creature (a saddle that is an attachment keeps its own look). Chests
+  and stations that move or are animated should take it too; a fixed prop that neither moves nor is animated, and voxel
+  builds, do not. A colour that hasn't shown on an entity near you after a few seconds gets one line in `kiln.log` that
+  says why. Read from the game's code: none of this has been seen in the game yet.
 - A dedicated server reports `Visuals.ModelColorsAvailable`; on a client it is off when the game's drawing could not be
   hooked. A change goes over `kiln:visuals_colors` v1 (`required: false`), and a player who joins is sent every coloured
   creature.

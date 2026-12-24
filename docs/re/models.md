@@ -591,3 +591,18 @@ Until 0.2.0-dev.33.31 a change to such a creature's model did nothing.
 - **What `static_render_model` sets once:** the flag byte, through `visuals/SetUnanimated` (rva `0x114490`), on a body
   whose entity has no `ClientAnimationGraphInput`. Kiln copies the byte and marks the new instance for upload (flag 2).
   The group and transparency values it passes are the create's defaults. `ArachnophobiaModelToggle` is on none of the 757.
+
+#### Kiln's other stages that stood on `dynamic_render_model` (33.31) **[data] [static]**
+
+- **Model colours** (`native/services/ui/model_colors.cpp`, `g_stages`) had their only stage there, so nothing showed on
+  the 757. Now also after `move_model` (priority 1) and before `pose_model_2` (priority -1): after the swap above in the
+  same step, whichever of the two registered first.
+- **Outlines** (`outline.cpp`, `stage`) work on any body (the handle is read from `ModelComponent` through the ECS), but
+  took the `RenderScene` only from a `dynamic_render_model` slice: none in a client world where no body has one of the
+  five. The other two programs give it now, in a step the first didn't run in.
+- **Held-weapon mesh glow** (`mesh_glow.cpp`, `stage_dyn`) needs nothing: its targets are `VisualEquipment` bodies in a
+  hand, and of 651 such templates 650 have `Hide` (only `test_torch_toon_stack` has none of the five). No creature
+  template has a sub-entity with a model in a hand (the 13 hand sub-entities are effects): a creature's weapon is part of
+  its body, which weapon glow can't single out.
+- **Invisible players** (`self_invisible.cpp`) doesn't stand on `dynamic_render_model`: its stages are on
+  `render_equipment_models_ag2` and `local_visual_equipment_hide`, and what it hides gets `Hide`.
