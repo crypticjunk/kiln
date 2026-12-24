@@ -777,7 +777,15 @@ std::vector<std::string> check_state(State& st, const Json& value) {
         else if (v->t == Json::True && st.timed)
             problems.push_back("sync: a pose placed by the server's clock (\"timed\", or \"loop\": false) has its place in its clip from the clock: "
                                "it can't also begin in the stride");
-        else st.sync = v->t == Json::True;
+        else {
+            st.sync = v->t == Json::True;
+            if (st.sync && st.blend_in && *st.blend_in > kSyncFade) {
+                char b[32];
+                std::snprintf(b, sizeof b, "%g", *st.blend_in);
+                st.warn("sync: blendIn " + std::string(b) + ": while the two are faded neither moves on, so the legs stand still that long; use no fade "
+                        "or a very short one (under about 0.1 s)");
+            }
+        }
     }
     if (st.timed && value.find("speed")) problems.push_back("speed: a pose placed by the server's clock plays its clip as fast as it is cooked");
     if (const Json* v = value.find("speed")) {

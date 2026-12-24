@@ -40,6 +40,7 @@ from kfc.animgraph import fnv_guid
 from .graphgen import ENGINE_FLOATS, derive, progress_id, start_id
 
 FORMAT = 1
+SYNC_FADE = 0.125  # seconds: a longer blendIn on a pose with "sync" is said (the legs stand still that long)
 FILE_NAME = "player-states.json"
 TOP_KEYS = ("format", "states")
 STATE_KEYS = ("clip", "like", "blendIn", "loop", "speed", "kind", "blend", "timed", "sync")
@@ -334,6 +335,9 @@ def _check_state(st, value):
                             "it can't also begin in the stride")
         else:
             st.sync = d["sync"]
+            if st.sync and st.blend_in is not None and st.blend_in > SYNC_FADE:
+                st.warn(f"sync: blendIn {st.blend_in:g}: while the two are faded neither moves on, so the legs stand still that long; use no fade "
+                        "or a very short one (under about 0.1 s)")
     if st.timed and "speed" in d:
         problems.append("speed: a pose placed by the server's clock plays its clip as fast as it is cooked")
     if "speed" in d:

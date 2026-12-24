@@ -25,6 +25,7 @@ namespace kpa {
 constexpr int kFormat = 1;
 constexpr const char* kFileName = "player-states.json";
 constexpr size_t kNameMax = 64;  // code points
+constexpr double kSyncFade = 0.125;    // a longer blendIn on a pose with "sync" is said
 constexpr double kBlendMax = 5.0;      // known to work; longer blends warn, never refuse
 constexpr double kSmoothing = 0.2;     // playerstates.SMOOTHING, BLEND_DEPTH, POSE_NUMBERS
 constexpr int kBlendDepth = 4;         // known to work (the game's own graphs go 3 deep); deeper warns, up to kBlendDepthMost

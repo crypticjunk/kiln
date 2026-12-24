@@ -1192,6 +1192,16 @@ class SyncPoses(Base):
         self.assertEqual(out, self.merge(mod({"walk": self.SEAT}))[0])
         self.assertEqual(rep["graph"], "merged")
 
+    def test_a_long_fade_is_said(self):
+        states = {"long": dict(self.SEAT, sync=True, blendIn=0.3), "short": dict(self.SEAT, sync=True, blendIn=0.1),
+                  "none": dict(self.SEAT, sync=True, blendIn=0), "own": dict(self.SEAT, sync=True), "off": dict(self.SEAT, sync=False, blendIn=0.3),
+                  "code": dict(self.SEAT, sync=True, blendIn=0.15), "like": dict(self.SEAT, sync=True, blendIn=0.12)}  # 0.15: PlayerAnimPose's own
+        _, rep = self.merged(states)
+        for name in states:
+            said = [w for w in self.status(rep, name).get("warnings", []) if "stand still" in w]
+            self.assertEqual(len(said), 1 if name in ("long", "code") else 0, (name, said))
+        self.assertIn("blendIn 0.3:", self.status(rep, "long")["warnings"][0])
+
     def test_a_blend_begins_in_step(self):
         v, _ = self.merged({"sway": dict(BlendedPoses.SWAY, sync=True)})
         self.assertEqual(self.in_step_on_the_way(v, "m", "sway"), [True])

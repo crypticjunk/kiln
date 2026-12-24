@@ -461,6 +461,8 @@ def synced(out):
     few = {"walk": dict(seat, sync=True), "sit": seat, "off": dict(seat, sync=False), "sway": dict(SWAY, sync=True),
            "slash": {"clip": "x", "like": "Parry_FullBody"}}
     case("straight in", [mod_input(few)])
+    case("a long fade is said", [mod_input({"long": dict(seat, sync=True, blendIn=0.3), "short": dict(seat, sync=True, blendIn=0.125),
+                                             "off": dict(seat, sync=False, blendIn=1)})])
     case("nested, a machine for each kind", [mod_input(dict(poses(30, "plain"), **poses(5, "step", sync=True)))])
     case("only the stride ones nest", [mod_input(poses(40, sync=True))])
     case("two levels, an outer machine for each kind", [mod_input(dict(poses(170, "plain"), **poses(35, "step", sync=True)))])

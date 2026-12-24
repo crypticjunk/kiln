@@ -316,15 +316,18 @@ The engine has thirteen: `Linear` (without the key), `SmoothStep`, `SmootherStep
 
 #### A state that begins in the stride
 
-Since 0.2.0-dev.33.28. A state begins at the first picture of its clip. With `"sync": true` it begins as far through its
-clip as the state before it was: a walk that changes into a trot four tenths of the way through keeps the legs going.
+Since 0.2.0-dev.33.28. A state begins at the first picture of its clip. With `"sync": true` it takes over the place in
+the stride: it begins as far through its clip as the state before it was. **While the two are being faded, neither moves
+on**, so use it with no fade or a very short one (`blendIn` under about 0.1 s; without the key it is 0.2, twelve pictures
+of standing still at 60 a second). For gaits that change while the body keeps running, put them into one state with a
+`blend` and change [its number](#a-creatures-numbers-from-c).
 
 ```json
-"trot": { "clip": "trot", "loop": true, "sync": true }
+"trot": { "clip": "trot", "loop": true, "sync": true, "blendIn": 0 }
 ```
 
-Give it to each state of the gaits that should hand the stride on, and cut their clips so that the same foot lands at the
-same share of the length. It goes by shares, not seconds, so the clips may differ in length.
+Give it to each state that should hand the stride on, and cut their clips so that the same foot lands at the same share of
+the length. It goes by shares, not seconds, so the clips may differ in length.
 Out of a `then` chain it goes by the clip the chain shows at that moment, and `ActorAnimations.Restart` still begins a
 state at its first picture.
 A state that a `then` leads into begins when the clip before it is at its end, so with `sync` it would begin near its own
@@ -855,7 +858,7 @@ and guard are states of its own, with their clips written by a script):
 | `kind` | Set to `"pose"` for a whole-body pose that plays until your mod ends it. Use a supported full-body neighbour in `SM_Main` for `like`, such as `Parry_FullBody`. Omit `kind` for ordinary states. |
 | `loop` | A pose defaults to `true`. With `false` it plays once and holds its last frame ([a pose that plays once](../services/playeranim.md#a-pose-that-plays-once)), since 0.2.0-dev.33.28. Other states default to the clip's own loop flag. |
 | `timed` | a pose only: `true` places the clip by the server's clock, so every screen shows the same place of it. Always so with `"loop": false`. Since 0.2.0-dev.33.28 |
-| `sync` | a pose only: `true` begins its clip as far through as the pose before it was through its own ([a pose that keeps the step](../services/playeranim.md#a-pose-that-keeps-the-step)). Not with `timed` or `"loop": false`. Since 0.2.0-dev.33.31 |
+| `sync` | a pose only: `true` takes over the place in the stride. While the two are faded neither moves on: use it with `blendIn` 0 or very short ([a pose that keeps the step](../services/playeranim.md#a-pose-that-keeps-the-step)). Not with `timed` or `"loop": false`. Since 0.2.0-dev.33.31 |
 | `speed` | how fast the clip plays, above 0. Default: the neighbour's, which is 1 in every state of the game |
 
 Strict JSON: no comments, no trailing commas, no key twice, no key outside the table. The mod's id comes from its
