@@ -565,6 +565,47 @@ villagers do (the body's own when not set).
 
 A `quests/*.json` of the mod's own that names the same NPC wins over both. Players need the mod.
 
+### A workshop, profession label, and preview model of its own (since 1.0)
+
+Set `OwnWorkshop = true` (`"ownWorkshop": true` in `blocks/*.json`) on `RosterBlock` to give a cloned villager a crafting workshop of its own, leaving the base NPC (such as the Fisher) unchanged:
+
+```csharp
+var baker = Blocks.Define("baker", new NpcBlock
+{
+    Name = "Bram",
+    Body = Bodies.Fisher,
+    Roster = new RosterBlock
+    {
+        OwnWorkshop = true,
+        Profession = UiText.Of(("en", "Baker"), ("de", "Bäcker")),
+        Menu = new MenuBlock { Like = StationKind.Kitchen },
+        PreviewModel = "item:NPC_Townsfolk_Male_Villager_01_Blacksmith",
+    },
+});
+Blocks.Define("sourdough", new ItemBlock
+{
+    Name = "Sourdough Loaf",
+    Recipe = new RecipeBlock
+    {
+        Station = baker,                          // handle or "baker" (cross-mod: "my-mod:baker"); instant, no Seconds needed
+        Needs = { [GameItems.Material_T1_Plant_Fibre] = 2 },
+    },
+});
+```
+
+That one field performs all three steps:
+- creates the villager's own workshop (`BlockIds.Derive(mod, "npc-workshop", key)`) and crafting menu on the client, marked as an NPC workshop (`WorkshopResource.isNpc = 1`) with the summon tool's portrait and the profession label so craftsman-missing text and NPC-unlock checks work;
+- writes `NpcResource.workshopId` and `NpcResource.workshopLabel` into the boot roster entry;
+- updates `CraftingInteraction.workshop` / `CraftingInteraction.workshopId` (and `Crafting` when present) on the cloned NPC template.
+
+- **Profession label (`RosterBlock.Profession`):** localized like `UiText` (a plain string or `{ "en": "...", "de": "..." }`). Omitting it with `OwnWorkshop = true` defaults to the villager's own localized name so it never leaks the base body's label (`"Fisher"`).
+- **Menu tabs (`RosterBlock.Menu`):** borrows tabs and icons from a game menu (`MenuBlock.Like`, or any game workshop id via `MenuBlock.Workshop`, defaulting to the body's workshop), or defines custom tabs with `MenuBlock.Tabs` (recipes named by `RecipeBlock.MenuKey`) and run-time overlays via `StationMenus.DefineForNpc` / `StationMenus.LayersForNpc` (`StationMenus.Find` reads both station and villager layers).
+- **Vendor wares (`NpcBlock.Vendor`):** when `Vendor.Workshop` is omitted and `Roster.OwnWorkshop` is `true`, vendor wares register at the villager's own workshop instead of the base body's.
+- **Sharing a game workshop (`RosterBlock.Workshop`):** pass an existing game `"0x…"` id (mutually exclusive with `OwnWorkshop = true`) to share that workshop as before.
+- **Placement preview model (`RosterBlock.PreviewModel`):** sets `equipment.cursorModel` (and `equipment.cursorSkinnedModel`) on the summon tool to `"item:<name>"`, `"item:<name>.<field>"`, a model GUID, or a `.glb`/`.gltf` file in the mod's folder (`kiln cook` picks up `.glb`/`.gltf` paths from `blocks/*.json` automatically).
+- **Reads:** `NpcHandle` exposes `HasOwnWorkshop`, `WorkshopId`, `WorkshopGuid`, `Profession`, `ProfessionDisplayName` (never null or empty), `ProfessionDisplayNameIn(language)`, `WorkshopLabelTag`, and `PreviewModel`. At runtime, `Knowledge.Npcs` exposes `Workshop`, `WorkshopLabelTag`, `WorkshopLabel`, `WorkshopLabelSource`, and `WorkshopLabelIn(language)`.
+- **Players without the mod and saves without the mod:** an NPC block requires `clients: mod` (the game builds roster entries and cloned templates at start). Removing the mod from a save leaves the villager with no stand-in (Kiln backs up the world before first save and logs the missing villager); a manual station with `OwnWorkshop` keeps a stand-in built from its vanilla starter template (opening its starter's vanilla workshop rather than the missing one).
+
 ### A combat body for one villager
 
 Set `combat` on the NPC to give just that clone the ability to fight. This example leaves the original
