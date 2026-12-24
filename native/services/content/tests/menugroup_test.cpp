@@ -1591,16 +1591,21 @@ void npc_workshop_registry() {
     check(rd32(fval + 0x18) == fisher_name && fval[0] == 1 && fval[1] == 0, "vanilla Fisher workshop record untouched");
 
     // 5. parse_def validation of npcWorkshop & workshopNameTag (valid with workshop:<guid>, refused without).
+    const bool was_on = kc::N.on;
+    kc::N.on = true;
     std::string report;
     const std::string ok_json = R"({"guid":"44444444-5555-4666-8777-888888888888","name":"test.npc_ws_recipe","station":"workshop:11111111-2222-4333-8444-555555555555","menu":"0xc4acc104","npcWorkshop":true,"workshopNameTag":"0x12345678","inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
     check(kc::nc_define(11, KILN_CONTENT_RECIPES, ok_json, false, "test", &report) == KILN_OK,
-          "nc_define accepts npcWorkshop and workshopNameTag with workshop:<guid>");
+          "nc_define accepts npcWorkshop and workshopNameTag with workshop:<guid>: " + report);
     const std::string bad_npc = R"({"guid":"55555555-6666-4777-8888-999999999999","name":"test.bad_npc_ws","station":"0xc4acc104","npcWorkshop":true,"inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
-    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_npc, false, "test", &report) != KILN_OK,
-          "nc_define refuses npcWorkshop without workshop:<guid>");
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_npc, false, "test", &report) == KILN_ERR_INVALID_ARGUMENT &&
+              report.find("npcWorkshop") != std::string::npos,
+          "nc_define refuses npcWorkshop without workshop:<guid>: " + report);
     const std::string bad_tag = R"({"guid":"66666666-7777-4888-8999-aaaaaaaaaaaa","name":"test.bad_ws_tag","station":"workshop:11111111-2222-4333-8444-555555555555","workshopNameTag":"0x0","inputs":[{"item":"Material_T1_Wood_Logs","count":1}],"outputs":[{"item":"Material_T1_Wood_Logs","count":1}]})";
-    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_tag, false, "test", &report) != KILN_OK,
-          "nc_define refuses zero workshopNameTag");
+    check(kc::nc_define(11, KILN_CONTENT_RECIPES, bad_tag, false, "test", &report) == KILN_ERR_INVALID_ARGUMENT &&
+              report.find("workshopNameTag") != std::string::npos,
+          "nc_define refuses zero workshopNameTag: " + report);
+    kc::N.on = was_on;
 
     kc::L.i_name = was_i_name;
     fake::workshop_reg = 0;

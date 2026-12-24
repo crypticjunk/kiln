@@ -912,6 +912,7 @@ void recipe_records() {
 }
 
 void npc_blocks_own_workshop_and_preview_model() {
+    namespace qb = kiln::qb;
     std::printf("-- npcs_from_blocks: ownWorkshop, workshop, profession and previewModel\n");
     const std::string guid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const qb::ojson doc = qb::ojson::parse(R"({
