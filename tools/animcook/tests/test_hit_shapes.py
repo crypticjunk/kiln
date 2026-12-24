@@ -59,8 +59,11 @@ class HitShapesCook(unittest.TestCase):
             ([{"joint": "head", "shape": "sphere", "radius": 0.2, "halfLength": 0.1}], "only for capsule"),
             ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "orientation": [0, 0, 0, 0]}], "non-zero quaternion"),
             ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "damageFactor": -1}], "non-negative"),
+            ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "damageFactor": None}], "non-negative"),
+            ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "damageFactor": "2"}], "non-negative"),
             ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "name": "a" * 64}], "up to 63 bytes"),
             ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "enabled": "yes"}], "boolean"),
+            ([{"joint": "head", "shape": "box", "halfSize": [0.2, 0.2, 0.2], "enabled": None}], "boolean"),
         ]
         for shapes, msg in cases:
             with self.subTest(msg=msg):

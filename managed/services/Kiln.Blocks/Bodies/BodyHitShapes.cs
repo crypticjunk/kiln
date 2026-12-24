@@ -169,9 +169,10 @@ internal static class BodyHitShapes
 
     private static readonly string[] ColliderModes =
     [
-        "defaultMode", "sitting", "lying", "evading", "climbingWall", "death",
-        "invisible", "swimming", "divingAlive", "divingDeath", "flying",
+        "defaultMode", "sitting", "lying", "evading", "climbingWall",
+        "invisible", "swimming", "divingAlive", "flying",
     ];
+    private static readonly string[] DisabledColliderModes = ["death", "divingDeath"];
 
     private static readonly IReadOnlyList<string> AddToggle = ["ServerToggleState"];
     private static readonly IReadOnlyDictionary<string, string> FeedbackCopy =
@@ -313,7 +314,10 @@ internal static class BodyHitShapes
             {
                 ["CombatFlags.canBeBackstabbed"] = false,
                 ["ServerTarget.canBeTargetedByNonPlayers"] = false,
-                ["ServerToggleState.state"] = g.InitialEnabled,
+                // Always start disabled at spawn: Spawn.TryEntity spawns at scale 1.0 and parent root before
+                // kiln_hit_shapes writes the initial joint pose and parent scale, then toggles 0 -> 1 so Jolt
+                // builds once at the exact initial scale and pose with no 1-step flash.
+                ["ServerToggleState.state"] = false,
                 [$"{Root}.joltObjects[0].hash.value"] = hash,
             };
             var grow = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
@@ -400,5 +404,6 @@ internal static class BodyHitShapes
         fields[$"{prefix}.materialFeedbackId.value"] = MaterialFeedbackId;
         fields[$"{prefix}.propMaterialHash.value"] = PropMaterialHash;
         foreach (var mode in ColliderModes) fields[$"{prefix}.colliderModeSetup.{mode}"] = true;
+        foreach (var mode in DisabledColliderModes) fields[$"{prefix}.colliderModeSetup.{mode}"] = false;
     }
 }

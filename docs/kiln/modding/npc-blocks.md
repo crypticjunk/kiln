@@ -249,7 +249,22 @@ Each entry takes `joint`, `shape` (`box`, `capsule`, or `sphere`), optional `cen
 game axes), `halfSize` (box) or `radius` (capsule/sphere) plus optional `halfLength` (capsule), optional `orientation`
 quaternion `[x, y, z, w]`, optional free `name` (multiple shapes may share a name), optional `damageFactor` (default 1,
 any finite value `>= 0`), and optional initial `enabled` (default `true`). Shapes follow both the body's initial scale
-and runtime scale changes.
+and runtime scale changes, sync parent faction changes (such as taming), snap cleanly across teleports, and despawn with
+the creature on death, distance despawn, world close, or mod unload without ever being saved to the world.
+
+**Damage order and hooks.** `damageFactor` multiplies the hit's damage **after** the creature's resistances
+(`DamageSusceptibility`) and armour, rounded half-away-from-zero, and **before** `EntityHurtEvent` handlers run. When a
+single swing, shot, or blast touches several shapes, the game keeps one hit (the largest factored damage, or the first on
+a tie) — never double damage. `damageFactor: 0` deals 0 damage when no `EntityHurtEvent` handler runs, and still raises
+`EntityHurtEvent` with `Amount = 0` so a handler can override it. Heals pass through unchanged, and bodies without
+`hitShapes` compute identically to before.
+
+**Server authority, hosted worlds, and clients.** All combat hit detection (arrows, melee swings, spells, and area
+blasts) runs on the server world — both on a dedicated server and in a hosted world's in-process server. Because
+`hitShapes` requires an authored `model`, connecting clients already load the mod (`clients: "mod"`) and receive the
+replicated child collider entities (`ClientCollider`) for cursor/reticle alignment. On a game build where the joint-export
+hook is unavailable, Kiln logs one warning, keeps the body's root combat collider intact instead of stripping it, and
+spawns no child hit shapes so creatures remain fightable.
 
 Read the static definitions from `CreatureHandle.HitShapes`, and toggle or inspect live shapes on a spawned creature with
 `CreatureHitShapes.SetEnabled`, `CreatureHitShapes.IsEnabled`, `CreatureHitShapes.Get` (or the `CreatureRef` extensions

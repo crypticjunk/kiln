@@ -217,9 +217,9 @@ def check_hit_shapes(body, source, where, error):
             nm = item["name"]
             if not isinstance(nm, str) or not nm.strip() or "\x00" in nm or len(nm.encode("utf-8")) > 63:
                 raise error(f"{entry}.name: non-empty UTF-8 string up to 63 bytes without NUL")
-        if "damageFactor" in item and item["damageFactor"] is not None:
+        if "damageFactor" in item:
             df = item["damageFactor"]
             if not _number(df) or struct.unpack("<f", struct.pack("<f", df))[0] < 0:
                 raise error(f"{entry}.damageFactor: a finite non-negative number")
-        if "enabled" in item and item["enabled"] is not None and not isinstance(item["enabled"], bool):
+        if "enabled" in item and not isinstance(item["enabled"], bool):
             raise error(f"{entry}.enabled: boolean")

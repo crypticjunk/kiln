@@ -124,7 +124,11 @@ public sealed class BodyHitShapesTests : IDisposable
         Assert.False((bool)headTpl["fields"]!["ColliderResourceComponent.colliders[0].dataArray[0].enabled"]!);
         Assert.Equal(1, (int)headTpl["fields"]!["ColliderResourceComponent.colliders[0].joltObjects[0].shapeIndexList[0]"]!);
         Assert.Equal(2, (int)headTpl["fields"]!["ColliderResourceComponent.colliders[0].joltObjects[0].shapeIndexList[1]"]!);
-        Assert.True((bool)headTpl["fields"]!["ServerToggleState.state"]!);
+        // Child templates always start with ServerToggleState.state == false so Spawn.TryEntity (scale 1.0, parent root)
+        // never builds a stale scale-1.0 Jolt shape; kiln_hit_shapes writes initial pose + scale and transitions 0 -> 1.
+        Assert.False((bool)headTpl["fields"]!["ServerToggleState.state"]!);
+        Assert.False((bool)headTpl["fields"]!["ColliderResourceComponent.colliders[0].dataArray[1].colliderModeSetup.death"]!);
+        Assert.False((bool)headTpl["fields"]!["ColliderResourceComponent.colliders[0].dataArray[1].colliderModeSetup.divingDeath"]!);
         Assert.Contains("ServerToggleState", headTpl["addComponents"]!.AsArray().Select(x => x!.GetValue<string>()));
 
         // Verify capsule X-axis alignment: center (0.2, 0, 0), halfLength 0.75 along +X -> bottom sphere at (-0.55, 0, 0), length 1.5
@@ -201,6 +205,28 @@ public sealed class BodyHitShapesTests : IDisposable
                 Model = "models/creature.glb",
                 HitShapes = [HitShapeBlock.Box("root", Vector3.One, damageFactor: -0.5f)],
             })).Field);
+
+        Assert.Equal("body.hitShapes[0].damageFactor",
+            Assert.Throws<BlockError>(() => CompileCreature("bad", new BodyBlock
+            {
+                Model = "models/creature.glb",
+                HitShapes = [HitShapeBlock.Box("root", Vector3.One, damageFactor: float.NaN)],
+            })).Field);
+
+        Assert.Equal("body.hitShapes[0].damageFactor",
+            Assert.Throws<BlockError>(() => CompileCreature("bad", new BodyBlock
+            {
+                Model = "models/creature.glb",
+                HitShapes = [HitShapeBlock.Box("root", Vector3.One, damageFactor: float.PositiveInfinity)],
+            })).Field);
+
+        // JSON null for non-nullable damageFactor or enabled must be rejected cleanly.
+        Assert.Throws<JsonException>(() => BlockJson.Parse<BodyBlock>("""
+            { "model": "models/creature.glb", "hitShapes": [{ "joint": "root", "shape": "box", "halfSize": [1, 1, 1], "damageFactor": null }] }
+            """));
+        Assert.Throws<JsonException>(() => BlockJson.Parse<BodyBlock>("""
+            { "model": "models/creature.glb", "hitShapes": [{ "joint": "root", "shape": "box", "halfSize": [1, 1, 1], "enabled": null }] }
+            """));
 
         Assert.Equal("body.hitShapes[0].halfSize",
             Assert.Throws<BlockError>(() => CompileCreature("bad", new BodyBlock

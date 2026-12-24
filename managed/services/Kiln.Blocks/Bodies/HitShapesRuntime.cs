@@ -10,21 +10,23 @@ namespace Kiln;
 public static class CreatureHitShapes
 {
     /// <summary>Switches every custom hit shape with <paramref name="name"/> on <paramref name="creature"/> on or off
-    /// while the creature lives. Returns the number of matched hit-shape parts (0 when none match or the creature has no
-    /// custom hit shapes). Tick thread.</summary>
+    /// while the creature lives. Returns the number of matched hit-shape parts (0 when none match, the creature has no
+    /// custom hit shapes, or on a late call after mod unload). Tick thread.</summary>
     [ServerOnly, TickThreadOnly]
     public static int SetEnabled(EntityId creature, string name, bool enabled)
     {
         if (creature.IsNone) throw new ArgumentException("A valid creature entity is required.", nameof(creature));
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (HitShapesRuntime.BackendOverride is { } test) return test.SetEnabled(creature, name, enabled);
+        if (!ModContext.TryCallerOrRetired("CreatureHitShapes.SetEnabled", out var mod)) return 0;
         Services.RequireTickThread("CreatureHitShapes.SetEnabled");
+        if (ModContext.LateCall("CreatureHitShapes.SetEnabled", mod)) return 0;
         return HitShapesRuntime.SetEnabledNative(creature, name, enabled);
     }
 
     /// <summary>Reads the current enabled state of custom hit shapes named <paramref name="name"/> on
     /// <paramref name="creature"/>: <c>true</c> if any matching part is enabled, <c>false</c> if all matching parts are
-    /// disabled, or <c>null</c> when no matching hit shape exists on the creature. Tick thread.</summary>
+    /// disabled, or <c>null</c> when no matching hit shape exists on the creature (or on a late call). Tick thread.</summary>
     [ServerOnly, TickThreadOnly]
     public static bool? IsEnabled(EntityId creature, string name)
     {
@@ -42,13 +44,15 @@ public static class CreatureHitShapes
     }
 
     /// <summary>Reads the live state of every custom hit-shape part attached to <paramref name="creature"/>, or an empty
-    /// list when the creature has none. Tick thread.</summary>
+    /// list when the creature has none (or on a late call after mod unload). Tick thread.</summary>
     [ServerOnly, TickThreadOnly]
     public static IReadOnlyList<LiveHitShape> Get(EntityId creature)
     {
         if (creature.IsNone) throw new ArgumentException("A valid creature entity is required.", nameof(creature));
         if (HitShapesRuntime.BackendOverride is { } test) return test.Get(creature);
+        if (!ModContext.TryCallerOrRetired("CreatureHitShapes.Get", out var mod)) return [];
         Services.RequireTickThread("CreatureHitShapes.Get");
+        if (ModContext.LateCall("CreatureHitShapes.Get", mod)) return [];
         return HitShapesRuntime.GetNative(creature);
     }
 
@@ -95,7 +99,8 @@ internal static unsafe class HitShapesRuntime
         if (Bound.IsEmpty) return;
         foreach (var id in Bound.Keys)
         {
-            if (World.Exists(new EntityId(id))) continue;
+            var e = new EntityId(id);
+            if (World.Exists(e) && !IsDead(e)) continue;
             if (Bound.TryRemove(id, out var old))
             {
                 var t = HitShapesNative.Get();
@@ -105,11 +110,36 @@ internal static unsafe class HitShapesRuntime
         }
     }
 
+    internal static void Unload(string modId)
+    {
+        if (Bound.IsEmpty || string.IsNullOrEmpty(modId)) return;
+        var onTick = NpcServerSide.Now;
+        var table = onTick ? HitShapesNative.Get() : null;
+        foreach (var kv in Bound)
+        {
+            if (!string.Equals(kv.Value.Block.Mod, modId, StringComparison.Ordinal)) continue;
+            if (Bound.TryRemove(kv.Key, out var old))
+            {
+                if (table != null) table->Unbind(kv.Key);
+                if (onTick) DestroyParts(old.Parts);
+            }
+        }
+    }
+
+    private static bool IsDead(EntityId parent)
+    {
+        try { return Creatures.Of(parent).Inspect() is { Dead: true }; }
+        catch (Exception e) when (e is KilnUnavailableException or InvalidOperationException or NotSupportedException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     internal static void Attach(NpcCreature c, EntityId parent)
     {
         if (c.HitShapeGroups.Count == 0 || parent.IsNone || !NpcServerSide.Now) return;
         if (Bound.ContainsKey(parent.Value)) return;
-        if (!World.Exists(parent)) return;
+        if (!World.Exists(parent) || IsDead(parent)) return;
 
         var table = HitShapesNative.Get();
         if (table == null)
@@ -117,7 +147,17 @@ internal static unsafe class HitShapesRuntime
             if (!_warnedUnavailable)
             {
                 _warnedUnavailable = true;
-                BlocksBridge.Log(LogLevel.Warn, $"blocks: creature {c.Name}: kiln.creatures does not expose hit shapes on this build");
+                BlocksBridge.Log(LogLevel.Warn, $"blocks: creature {c.Name}: kiln.creatures does not expose hit shapes on this build; using parent colliders");
+            }
+            return;
+        }
+        var status = new HitShapesNative.Status { Size = (uint)sizeof(HitShapesNative.Status) };
+        if (table->GetStatus(&status) != HitShapesNative.Ok || status.Available == 0)
+        {
+            if (!_warnedUnavailable)
+            {
+                _warnedUnavailable = true;
+                BlocksBridge.Log(LogLevel.Warn, $"blocks: creature {c.Name}: joint-attached hit shapes are unavailable on this game build; using parent colliders");
             }
             return;
         }
