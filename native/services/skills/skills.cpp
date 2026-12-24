@@ -634,18 +634,34 @@ void load_boot_definitions(const kiln::boot::Input* boot = nullptr, std::vector<
                 KilnOwner o = g_mod_owner.count(mod) ? g_mod_owner[mod] : g_api->owner_create(kstr("skills:" + mod));
                 if (!g_mod_owner.count(mod) && made) made->push_back(o);
                 g_mod_owner[mod] = o;
-                int n = 0;
+                int n_nodes = 0, n_edits = 0, n_labels = 0;
                 size_t at = 0;
                 if (b.document.contains("edits") && b.document["edits"].is_array()) {
-                    json erep = json::array();
-                    n += load_edits(o, mod, "boot:" + mod + "/" + b.key, b.document["edits"], fs::path(widen(api_path(KILN_PATH_KILN))), &erep);
-                    for (size_t i = 0; i < erep.size(); ++i)
-                        if (erep[i].value("state", std::string()) == "error")
-                            kiln::boot::entry_error(boot, mod, "skills", b.key, "kiln.skills: edits[" + std::to_string(i) + "]: " + erep[i].value("error", std::string("refused")));
+                    json filtered = json::array();
+                    for (const json& e : b.document["edits"]) {
+                        // File-wins precedence: if a skills/*.json file of this mod already edited this node, keep the file's edit.
+                        EditDef probe;
+                        std::string why;
+                        bool file_has = false;
+                        if (parse_edit(e, &probe, &why)) {
+                            for (const auto& x : g_edits)
+                                if (x->node == probe.node && x->owner_id == mod && x->state != kOrphaned &&
+                                    !code_source(x->source) && x->source.rfind("boot:", 0) != 0)
+                                    file_has = true;
+                        }
+                        if (!file_has) filtered.push_back(e);
+                    }
+                    if (!filtered.empty()) {
+                        json erep = json::array();
+                        n_edits = load_edits(o, mod, "boot:" + mod + "/" + b.key, filtered, fs::path(widen(api_path(KILN_PATH_KILN))), &erep);
+                        for (size_t i = 0; i < erep.size(); ++i)
+                            if (erep[i].value("state", std::string()) == "error")
+                                kiln::boot::entry_error(boot, mod, "skills", b.key, "kiln.skills: edits[" + std::to_string(i) + "]: " + erep[i].value("error", std::string("refused")));
+                    }
                 }
                 if (b.document.contains("labels") && b.document["labels"].is_array()) {  // kiln#283
                     json lrep = json::array();
-                    load_labels(o, mod, "boot:" + mod + "/" + b.key, false, b.document["labels"], &lrep);
+                    n_labels = load_labels(o, mod, "boot:" + mod + "/" + b.key, false, b.document["labels"], &lrep);
                     for (size_t i = 0; i < lrep.size(); ++i)
                         if (lrep[i].value("state", std::string()) == "error")
                             kiln::boot::entry_error(boot, mod, "skills", b.key, "kiln.skills: labels[" + std::to_string(i) + "]: " + lrep[i].value("error", std::string("refused")));
@@ -663,11 +679,12 @@ void load_boot_definitions(const kiln::boot::Input* boot = nullptr, std::vector<
                     for (auto& d : g_defs) have |= std::memcmp(d->node.guid, g, 16) == 0;
                     if (have) continue;  // its data file defines it: the file wins
                     json report = json::array();
-                    n += load_nodes(o, mod, "boot:" + mod + "/" + b.key, json::array({e}), fs::path(widen(api_path(KILN_PATH_KILN))), &report);
+                    n_nodes += load_nodes(o, mod, "boot:" + mod + "/" + b.key, json::array({e}), fs::path(widen(api_path(KILN_PATH_KILN))), &report);
                     if (!report.empty() && report[0].value("state", std::string()) == "error")
                         kiln::boot::entry_error(boot, mod, "skills", b.key, "kiln.skills: " + where + ": " + report[0].value("error", std::string("refused")));
                 }
-                if (n) SI("%d game-tree node(s) of mod %s from its boot definitions", n, mod.c_str());
+                if (n_nodes || n_edits || n_labels)
+                    SI("mod %s: using boot:%s (%d node(s), %d edit(s), %d label(s))", mod.c_str(), b.key.c_str(), n_nodes, n_edits, n_labels);
             }
         }
     // code definitions cached by earlier runs, for mods that are in the load order now
@@ -2226,6 +2243,7 @@ void KILN_CALL destroy_boot(const void* p) {
         std::lock_guard lock(g_mu);
         const std::set<KilnOwner> mine(plan->owners.begin(), plan->owners.end());
         std::erase_if(g_defs, [&](const std::unique_ptr<Def>& d) { return mine.count(d->owner) != 0; });
+        std::erase_if(g_edits, [&](const std::unique_ptr<EditDef>& e) { return mine.count(e->owner) != 0; });
         std::erase_if(g_labels, [&](const LabelEntry& x) { return mine.count(x.owner) != 0; });  // kiln#283
         push_labels_locked();
         std::erase_if(g_mod_owner, [&](const auto& kv) { return mine.count(kv.second) != 0; });

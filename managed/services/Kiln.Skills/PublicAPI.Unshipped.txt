@@ -1,2 +1,31 @@
 #nullable enable
 Kiln.SkillTreeCanvasRefusal.ModUnloaded = 6 -> Kiln.SkillTreeCanvasRefusal
+Kiln.GameTreeLabelEdit
+Kiln.GameTreeLabelEdit.Class.get -> string?
+Kiln.GameTreeLabelEdit.Class.set -> void
+Kiln.GameTreeLabelEdit.Color.get -> Kiln.Color?
+Kiln.GameTreeLabelEdit.Color.set -> void
+Kiln.GameTreeLabelEdit.Direction.get -> int?
+Kiln.GameTreeLabelEdit.Direction.set -> void
+Kiln.GameTreeLabelEdit.Distance.get -> float?
+Kiln.GameTreeLabelEdit.Distance.set -> void
+Kiln.GameTreeLabelEdit.GameTreeLabelEdit() -> void
+Kiln.GameTreeLabelEdit.Hidden.get -> bool?
+Kiln.GameTreeLabelEdit.Hidden.set -> void
+Kiln.GameTreeLabelEdit.Intensity.get -> float?
+Kiln.GameTreeLabelEdit.Intensity.set -> void
+Kiln.GameTreeLabelEdit.Label.get -> string?
+Kiln.GameTreeLabelEdit.Label.set -> void
+Kiln.GameTreeLabelEdit.LocalizedText.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string!>?
+Kiln.GameTreeLabelEdit.LocalizedText.set -> void
+Kiln.GameTreeLabelEdit.Name.get -> string?
+Kiln.GameTreeLabelEdit.Name.set -> void
+Kiln.GameTreeLabelEdit.Position.get -> (float X, float Y)?
+Kiln.GameTreeLabelEdit.Position.set -> void
+Kiln.GameTreeLabelEdit.Primary.get -> bool?
+Kiln.GameTreeLabelEdit.Primary.set -> void
+Kiln.GameTreeLabelEdit.Text.get -> string?
+Kiln.GameTreeLabelEdit.Text.set -> void
+static Kiln.GameTreeLabelEdit.ForGameLabel(System.Guid labelGuid) -> Kiln.GameTreeLabelEdit!
+static Kiln.GameTreeLabelEdit.ForGameLabel(uint tagId) -> Kiln.GameTreeLabelEdit!
+static Kiln.GameTreeLabelEdit.NewLabel(string! name, string! text, (float X, float Y) position) -> Kiln.GameTreeLabelEdit!
