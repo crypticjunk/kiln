@@ -266,7 +266,7 @@ namespace DocSnippets.docs_services_map_13
     public static class MyTiles { public static IEnumerable<(ulong Key, MapWorldBounds Bounds)> Visible(MapWorldBounds visible, double pixelsPerMetre) => []; public static void PaintLater(ulong generation, ulong key) { } }
     public sealed partial class Snippet : Mod
     {
-#line 702 "docs/kiln/services/map.md"
+#line 703 "docs/kiln/services/map.md"
 MapLayer? roads;
 public override void OnLoad()
 {
@@ -290,7 +290,7 @@ namespace DocSnippets.docs_services_map_14
     {
         public async Task Run()
         {
-#line 814 "docs/kiln/services/map.md"
+#line 815 "docs/kiln/services/map.md"
 if (!MapTerrain.Available)
 {
     Log.Info($"no terrain heights here: {MapTerrain.UnavailableReason}");
@@ -310,7 +310,7 @@ namespace DocSnippets.docs_services_map_15
     {
         public async Task Run()
         {
-#line 983 "docs/kiln/services/map.md"
+#line 984 "docs/kiln/services/map.md"
 #pragma warning disable KILNX002
 if (!MapCustomPins.Available || !Capabilities.Is("markers.catalog") || !Markers.Icons.IsReady) return;
 var resolved = Markers.Icons.Resolve("icon_chest");

@@ -852,9 +852,27 @@ internal static partial class Compiler
         foreach (var (k, v) in add) into[k] = v?.DeepClone();
     }
 
-    /// <summary>A status's shield and controls (since 0.2.0-dev.32.37): a root is <c>move-speed: -1</c> in what it modifies (a stun roots too: a player has no hold
-    /// yet); a looping custom VFX, a shield, a stun, <c>invisible</c>, <c>shelter</c> or <c>breakOnAction</c> has its program signal Kiln when it starts and ends
-    /// (<see cref="StatusControls"/>), and a shield's OnAbsorb is a program of its own.</summary>
+    private static readonly Version OwnPlayerStunSince = new(1, 0, 0);
+
+    /// <summary>Whether a stun status also holds a player's actions: what <see cref="StatusBlock.StunPlayers"/> says, else
+    /// true in a mod made for mod API <see cref="OwnPlayerStunSince"/> or later (<c>ModContext.BuiltForApi</c>; not known
+    /// counts as before, which keeps the 0.x root-only behaviour and logs once).</summary>
+    private static bool StunPlayers(BlockContext ctx, Lowered low, StatusBlock s)
+    {
+        if (s.Controls != StatusControl.Stun) return false;
+        if (s.StunPlayers is { } said) return said;
+        var blocks = ctx.Mod;
+        var made = blocks.BootBuiltFor ?? NpcCompiler.ContextOf(blocks.Id)?.BuiltForApi;
+        if (made is { } v && v >= OwnPlayerStunSince) return true;
+        var text = $"block {ctx.Block}: stunPlayers: the mod is made for mod API {(made is null ? "(not known)" : made.ToString())}, before 1.0, so this stun only roots players as before 1.0. " +
+                   $"stunPlayers true enables full player stun, and so does a build for mod API {OwnPlayerStunSince}";
+        low.AfterCommit(() => BlocksBridge.Log(LogLevel.Info, $"blocks: {blocks.Id}: {text}"));
+        return false;
+    }
+
+    /// <summary>A status's shield and controls (since 0.2.0-dev.32.37): a root is <c>move-speed: -1</c> in what it modifies (a stun roots too, and since 1.0.0
+    /// also holds a player's actions when <see cref="StatusBlock.StunPlayers"/> applies); a looping custom VFX, a shield, a stun, <c>invisible</c>, <c>shelter</c>
+    /// or <c>breakOnAction</c> has its program signal Kiln when it starts and ends (<see cref="StatusControls"/>), and a shield's OnAbsorb is a program of its own.</summary>
     private static (StatusBlock Status, uint? Signal) StatusControlsOf(BlockContext ctx, Lowered low, string key, string name, StatusBlock s, Guid buff, StatusControls.Aura? aura)
     {
         if (!Enum.IsDefined(s.Controls)) throw new BlockError(ctx.Block, "controls", $"{s.Controls} is not a control: none, root or stun");
@@ -866,8 +884,9 @@ internal static partial class Compiler
             status = s with { Modifies = new Dictionary<Stat, double>(s.Modifies) { [Stat.MoveSpeed] = -1 } };
         }
         if (!Enum.IsDefined(s.StunImmune)) throw new BlockError(ctx.Block, "stunImmune", $"{s.StunImmune} is not one: none, boss or elite");
-        if (s.Controls != StatusControl.Stun && (s.StunImmune != StunImmunity.None || s.StunDiminish != null))
-            throw new BlockError(ctx.Block, s.StunDiminish != null ? "stunDiminish" : "stunImmune", "only a stun (controls: stun) has diminishing returns and immunity");
+        if (s.Controls != StatusControl.Stun && (s.StunImmune != StunImmunity.None || s.StunDiminish != null || s.StunPlayers != null))
+            throw new BlockError(ctx.Block, s.StunPlayers != null ? "stunPlayers" : s.StunDiminish != null ? "stunDiminish" : "stunImmune",
+                "only a stun (controls: stun) has diminishing returns, immunity and stunPlayers");
         if (s.StunDiminish is { } dr)
         {
             if (!(double.IsFinite(dr.Window) && dr.Window > 0)) throw new BlockError(ctx.Block, "stunDiminish.window", $"{dr.Window} must be more than 0 seconds");
@@ -899,10 +918,11 @@ internal static partial class Compiler
             }
         }
         var tag = StatusControls.TagOf(ctx.Mod.Id, key);
+        var stunPlayers = StunPlayers(ctx, low, s);
         // invisible, shelter, breakOnAction (0.2.0-dev.32.37): the same start and end signals; breakOnAction takes the buff off
         var spec = new StatusControls.Spec(ctx.Mod.Id, name, s.Absorbs?.Amount, types, onAbsorb, s.Controls == StatusControl.Stun, shieldColor)
         {
-            Aura = aura, Invisible = s.Invisible, Shelter = s.Shelter, BreakOnAction = s.BreakOnAction, Buff = buff, Seconds = s.Seconds, Immune = s.StunImmune, Diminish = s.StunDiminish,
+            Aura = aura, Invisible = s.Invisible, Shelter = s.Shelter, BreakOnAction = s.BreakOnAction, Buff = buff, Seconds = s.Seconds, Immune = s.StunImmune, Diminish = s.StunDiminish, StunPlayers = stunPlayers,
         };
         low.AfterCommit(() => StatusControls.Add(tag, spec));
         return (status, tag);

@@ -442,7 +442,9 @@ have to stand there first, and your ground orders count again at once.
 
 **A creature that isn't ready for gameplay keeps its flight.** The game takes that word back (and marks its movement
 collider not ready for the world) while the terrain or the scene around the creature isn't loaded horizontally around any
-player — for example when every player is far away along the ground (height alone does not unload it). The server holds
+player — the server loads and unloads 256 m world cells based on their four corners (a cell unloads once all four
+corners are over 258 m from every player, so suspension starts between about 258 m and about 620 m horizontally depending
+on where the creature stands in its cell; height alone does not unload it). The server holds
 the creature in place then. The flight stays in force: `ReadFlight` reports `FlightPhase.Suspended`,
 `FlightResult.NotReady` and zero `Velocity` / `CommandedVelocity` (and `FlightPhaseChangedEvent` fires
 `Airborne` → `Suspended`), while `DriveFlightVelocity` still returns `FlightResult.Accepted` (accepting each step's
