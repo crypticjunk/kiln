@@ -464,7 +464,7 @@ export async function partsFirst(gameId: string, req: api.LaunchRequest): Promis
 /** What a start does before launch_play, by its mode: with the profile, its cook and then the boot game-data step
  *  (cook_run); a single start with another profile (`once`), only the boot game-data step for that profile's mods
  *  (boot_snapshot_run: it cooks nothing); vanilla and without mods, nothing. Resolves whatever happened: neither step
- *  stops a start. */
+ *  stops a start, except a Cancel while it waits for another cook of the game (it ends as a canceled start). */
 export async function beforeStart(gameId: string, req: api.LaunchRequest, qc?: QueryClient): Promise<void> {
   if (req.mode === "profile") { await applyQueuedBeforePlay(gameId, qc); await cookBeforePlay(gameId, cookingNotice); }
   else if (req.mode === "once" && req.profileId) await bootSnapshotBeforeOnce(gameId, req.profileId);
