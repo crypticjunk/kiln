@@ -2466,5 +2466,33 @@
       "preset_default": "默认",
       "render_scale": "渲染比例"
     }
+  },
+  "map_pins": {
+    "heading": "自定义标记",
+    "place_menu": "放置自定义标记",
+    "edit_menu": "编辑标记 ({name})",
+    "remove_menu": "移除标记 ({name})",
+    "title_place": "放置自定义标记",
+    "title_edit": "编辑自定义标记",
+    "mod_missing_short": "(模组未加载)",
+    "mod_missing": "(模组未加载 - 使用备用图标)",
+    "position": "位置: {x}, {z}",
+    "note": "备注",
+    "colour": "颜色:",
+    "compass": "在指南针上显示",
+    "world": "在世界中显示",
+    "save": "保存",
+    "remove": "移除",
+    "cancel": "取消",
+    "color": {
+      "white": "白色",
+      "pink": "粉色",
+      "green": "绿色",
+      "lavender": "淡紫",
+      "gold": "金色",
+      "purple": "紫色",
+      "teal": "青色",
+      "grey": "灰色"
+    }
   }
 }

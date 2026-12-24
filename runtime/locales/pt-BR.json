@@ -2498,5 +2498,33 @@
       "preset_default": "Padrão",
       "render_scale": "Escala de renderização"
     }
+  },
+  "map_pins": {
+    "heading": "Marcadores personalizados",
+    "place_menu": "Colocar marcador personalizado",
+    "edit_menu": "Editar marcador ({name})",
+    "remove_menu": "Remover marcador ({name})",
+    "title_place": "Colocar marcador personalizado",
+    "title_edit": "Editar marcador personalizado",
+    "mod_missing_short": "(mod não carregado)",
+    "mod_missing": "(mod não carregado - ícone substituto ativo)",
+    "position": "Posição: {x}, {z}",
+    "note": "Nota",
+    "colour": "Cor:",
+    "compass": "Mostrar na bússola",
+    "world": "Mostrar no mundo",
+    "save": "Salvar",
+    "remove": "Remover",
+    "cancel": "Cancelar",
+    "color": {
+      "white": "Branco",
+      "pink": "Rosa",
+      "green": "Verde",
+      "lavender": "Lavanda",
+      "gold": "Dourado",
+      "purple": "Roxo",
+      "teal": "Verde-azulado",
+      "grey": "Cinza"
+    }
   }
 }
