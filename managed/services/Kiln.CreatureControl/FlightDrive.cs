@@ -572,6 +572,8 @@ public static unsafe partial class CreatureControl
             : null;
         var ground = r.Ground is 1 or 2 ? (FlightGround)r.Ground : FlightGround.Unknown;
         var attitude = new Quaternion(r.Attitude[0], r.Attitude[1], r.Attitude[2], r.Attitude[3]);
+        var ahead = (r.Flags & CreatureControlNative.ReadingHasAhead) != 0;
+        var turned = new Quaternion(r.AheadAttitude[0], r.AheadAttitude[1], r.AheadAttitude[2], r.AheadAttitude[3]);
         return new FlightReading
         {
             Attitude = read && UnitRotation(attitude) ? attitude : null,  // four zeros: the service couldn't read it
@@ -592,6 +594,9 @@ public static unsafe partial class CreatureControl
             Body = (r.Flags & CreatureControlNative.ReadingHasBody) != 0 ? new FlightBody(r.Body.From, r.Body.To, r.Body.Radius) : null,
             Contact = (r.Flags & CreatureControlNative.ReadingHasContact) != 0 ? ConvertContact(in r.Contact) : null,
             Pivot = (r.Flags & CreatureControlNative.ReadingHasPivot) != 0 ? r.Pivot : null,
+            PositionAhead = ahead ? new WorldPosition(r.Ahead.X, r.Ahead.Y, r.Ahead.Z) : null,
+            AttitudeAhead = ahead && UnitRotation(turned) ? turned : null,
+            SecondsAhead = ahead ? r.AheadSeconds : 0,
         };
     }
 

@@ -203,7 +203,7 @@ internal static unsafe class CreatureControlNative
 
     // KILN_FLIGHT_READING_* flags: a velocity order is in force; mode and profile, the body, the contact, the pivot are set
     public const uint ReadingVelocityDriven = 1, ReadingHasProfile = 2, ReadingHasBody = 4, ReadingHasContact = 8,
-        ReadingHasPivot = 16;
+        ReadingHasPivot = 16, ReadingHasAhead = 32;
     public const uint ReadingLookOnly = 1u << 31;  // on the way in: the flight keeps the rules it has
     public const uint VelocityHasAttitude = 1, VelocityHasPivot = 2;  // FlightVelocityCommand.Flags; a pivot only with an attitude
 
@@ -234,6 +234,10 @@ internal static unsafe class CreatureControlNative
         public FlightContact Contact;
         public Vector3 Pivot;
         public uint Reserved2;
+        public FlightSite Ahead;  // with ReadingHasAhead
+        public fixed float AheadAttitude[4];  // all zero when nothing was read
+        public float AheadSeconds;
+        public uint Reserved3;
     }
 
     /// <summary>The 200-byte table: the entries after <c>land_flight</c>. Each is checked against header.size by itself.</summary>

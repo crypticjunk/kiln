@@ -170,7 +170,7 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(104, sizeof(CreatureControlNative.FlightVelocityCommand));
         Assert.Equal(40, sizeof(CreatureControlNative.FlightLandingCommand));
         Assert.Equal(48, sizeof(CreatureControlNative.LandingCheckReply));
-        Assert.Equal(304, sizeof(CreatureControlNative.FlightReadingReply));
+        Assert.Equal(352, sizeof(CreatureControlNative.FlightReadingReply));
         Assert.Equal(152, sizeof(CreatureControlNative.LandingTable));
         Assert.Equal(200, sizeof(CreatureControlNative.PlayerFlightTable));
 
@@ -195,6 +195,8 @@ public sealed unsafe class PlayerFlightTests
             (nameof(CreatureControlNative.FlightReadingReply.Landing), 104), (nameof(CreatureControlNative.FlightReadingReply.LandingBroken), 152),
             (nameof(CreatureControlNative.FlightReadingReply.Attitude), 160), (nameof(CreatureControlNative.FlightReadingReply.Body), 176),
             (nameof(CreatureControlNative.FlightReadingReply.Contact), 208), (nameof(CreatureControlNative.FlightReadingReply.Pivot), 288),
+            (nameof(CreatureControlNative.FlightReadingReply.Ahead), 304), (nameof(CreatureControlNative.FlightReadingReply.AheadAttitude), 328),
+            (nameof(CreatureControlNative.FlightReadingReply.AheadSeconds), 344),
         };
         foreach (var (field, at) in reading)
             Assert.Equal(at, (int)Marshal.OffsetOf<CreatureControlNative.FlightReadingReply>(field));
@@ -228,6 +230,7 @@ public sealed unsafe class PlayerFlightTests
         {
             ["KilnFlightReading.commandstep"] = "command_step", ["KilnFlightReading.takeoff"] = "take_off",
             ["KilnFlightReading.landingbroken"] = "landing_broken",
+            ["KilnFlightReading.aheadattitude"] = "ahead_attitude", ["KilnFlightReading.aheadseconds"] = "ahead_seconds",
             ["KilnFlightVelocity.velocity"] = "velocity_x", ["KilnFlightVelocity.look"] = "look_x",
         };
 
@@ -504,7 +507,13 @@ public sealed unsafe class PlayerFlightTests
             Landing = Check(1, flags: 1, x: 8, step: 75),
         };
         var tilted = Quaternion.CreateFromYawPitchRoll(0.3f, -0.6f, 0.9f);
-        _stub.NextReading = Tilted(_stub.NextReading, tilted);
+        var next = Tilted(_stub.NextReading, tilted);
+        var ahead = Quaternion.CreateFromYawPitchRoll(0.4f, -0.5f, 0.7f);
+        next.Flags |= CreatureControlNative.ReadingHasAhead;
+        next.Ahead = new() { X = 4.5, Y = 5, Z = 6 };
+        next.AheadSeconds = 0.05f;
+        (next.AheadAttitude[0], next.AheadAttitude[1], next.AheadAttitude[2], next.AheadAttitude[3]) = (ahead.X, ahead.Y, ahead.Z, ahead.W);
+        _stub.NextReading = next;
         var read = kiln.Run(() => CreatureControl.ReadFlight(Authority));
         Assert.Equal((uint)FlightResult.NotReady, _stub.PreResult);  // the caller's struct says nothing yes before the call
         Assert.Equal((uint)FlightResult.NotReady, _stub.PreTakeOff);
@@ -527,6 +536,9 @@ public sealed unsafe class PlayerFlightTests
         Assert.Equal(new WorldPosition(8, 2, 3), read.Landing.Site);
         Assert.Equal(75ul, read.Landing.Step);
         Assert.Equal(tilted, read.Attitude);
+        Assert.Equal(new WorldPosition(4.5, 5, 6), read.PositionAhead);
+        Assert.Equal(ahead, read.AttitudeAhead);
+        Assert.Equal(0.05f, read.SecondsAhead);
         // what was read goes back into an order as it is
         var order = new FlightVelocity(read.Velocity, default) { Attitude = read.Attitude };
         Assert.Equal(FlightResult.Accepted, kiln.Run(() => CreatureControl.DriveFlightVelocity(Authority, order)));
@@ -548,6 +560,8 @@ public sealed unsafe class PlayerFlightTests
         });
         Assert.Equal((FlightPhase.Airborne, 7ul, 3f), (first.Phase, first.Step, first.Height));
         Assert.True(CreatureControl.InFlight(first));
+        // without the flag there is no place ahead, whatever the bytes say
+        Assert.Equal((null, null, 0f), (first.PositionAhead, first.AttitudeAhead, first.SecondsAhead));
         Assert.Equal(0, garbage);
         Assert.Equal(default, failed);
     });

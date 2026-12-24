@@ -346,6 +346,23 @@ public readonly record struct FlightReading
     /// <summary>The point of the body the newest order turns it about, or null: its feet, or an order without an attitude.
     /// <see cref="FlightVelocity.Pivot"/> as it was given. Since 0.2.0-dev.33.28.</summary>
     public Vector3? Pivot { get; init; }
+
+    /// <summary>Where the creature's feet will be once this server step has moved it, or null: Kiln isn't moving it in the air,
+    /// or nothing was read. An order you give now starts from there, not from where the creature is while the step's mods
+    /// run: work a way to a place out from this. Kiln takes what it gave the engine in this step; the ground, a wall and an
+    /// action that moves the creature by its clip aren't counted. With a <see cref="Pivot"/> the feet's swing round it is in
+    /// here. Since 0.2.0-dev.33.31.</summary>
+    public WorldPosition? PositionAhead { get; init; }
+
+    /// <summary>The rotation this step gives the body: the newest order's <see cref="FlightVelocity.Attitude"/>, else the one
+    /// it has now. The game's own turning towards <see cref="FlightVelocity.Look"/> isn't counted. Null when
+    /// <see cref="PositionAhead"/> is, or the rotation wasn't read. Since 0.2.0-dev.33.31.</summary>
+    public Quaternion? AttitudeAhead { get; init; }
+
+    /// <summary>The seconds counted for <see cref="PositionAhead"/>: the length of this server step, at most 0.05. It is 0
+    /// where the server doesn't move the body, or has moved it already in this step: the creature will be where it is.
+    /// Since 0.2.0-dev.33.31.</summary>
+    public float SecondsAhead { get; init; }
 }
 
 /// <summary>The flight of a creature went into another phase. Posted on the tick thread at the start of the step in which

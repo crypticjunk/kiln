@@ -74,6 +74,7 @@ pub const KILN_FLIGHT_MOMENTUM_DEFAULTS: i32 = 2;
 pub const KILN_FLIGHT_NOT_READY: i32 = 4;
 pub const KILN_FLIGHT_NOT_STARTED: i32 = 5;
 pub const KILN_FLIGHT_NO_AUTHORITY: i32 = 2;
+pub const KILN_FLIGHT_READING_AHEAD: i32 = 32;
 pub const KILN_FLIGHT_READING_BODY: i32 = 4;
 pub const KILN_FLIGHT_READING_CONTACT: i32 = 8;
 pub const KILN_FLIGHT_READING_LOOK_ONLY: i32 = -2147483648;
@@ -328,6 +329,10 @@ pub struct KilnFlightReading {
     pub contact: KilnFlightContact,
     pub pivot: [f32; 3],
     pub reserved2: u32,
+    pub ahead: KilnVec3,
+    pub ahead_attitude: [f32; 4],
+    pub ahead_seconds: f32,
+    pub reserved3: u32,
 }
 
 #[repr(C)]
