@@ -5,8 +5,12 @@ namespace Kiln;
 
 internal static class NavigationHeader
 {
-    internal static readonly string[] English =
-        [KilnText.T("equipment_manager.heading_social"), KilnText.T("equipment_manager.heading_world"), KilnText.T("equipment_manager.heading_journal"), KilnText.T("equipment_manager.heading_crafting"), KilnText.T("equipment_manager.heading_backpack"), KilnText.T("equipment_manager.heading_character"), KilnText.T("equipment_manager.heading_equipment"), KilnText.T("equipment_manager.heading_skills")];
+    private static readonly string[] LabelKeys =
+        ["equipment_manager.heading_social", "equipment_manager.heading_world", "equipment_manager.heading_journal",
+         "equipment_manager.heading_crafting", "equipment_manager.heading_backpack", "equipment_manager.heading_character",
+         "equipment_manager.heading_equipment", "equipment_manager.heading_skills"];
+    // Read at every draw: the player can change Kiln's language at any time.
+    internal static string Label(NavigationPage page) => KilnText.T(LabelKeys[(int)page - 1]);
     internal static readonly UiKey[] Shortcuts =
         [UiKey.O, UiKey.M, UiKey.J, UiKey.V, UiKey.B, UiKey.N, default, UiKey.H];
 
@@ -99,12 +103,10 @@ internal static class NavigationHeader
     internal static float BodyFont(UiDraw ui) =>
         Math.Clamp(Math.Max(18 * ui.Scale, ui.Cursor.FontSize), 15, Math.Max(20, ui.Height / 36f));
 
-    internal static NavigationPage Draw(UiDraw ui, bool pad, string[]? labels = null,
-        string? previewKey = null, string? previewPad = null,
+    internal static NavigationPage Draw(UiDraw ui, bool pad, string? previewKey = null, string? previewPad = null,
         Func<NavigationPage, bool>? canRoute = null)
     {
         var pages = NavigationPages.Visible(social: false, equipment: true);
-        labels ??= English;
         var mappedKey = previewKey ?? EquipmentManager.Prompt(false);
         var mappedPad = previewPad ?? EquipmentManager.Prompt(true);
         float w = ui.Width, h = ui.Height;
@@ -124,7 +126,7 @@ internal static class NavigationHeader
         for (int i = 0; i < pages.Length; ++i)
         {
             int index = (int)pages[i] - 1;
-            var t = Measure(ui, labels[index], font);
+            var t = Measure(ui, Label(pages[i]), font);
             var k = Measure(ui, Keys[index], keySize);
             if (pages[i] == NavigationPage.Equipment)
             {
@@ -181,7 +183,7 @@ internal static class NavigationHeader
                 float ky = y + cellH * (28 / DividerY);
                 if (!pad || !Chord(cx, ky, key)) Cap(cx, ky, key);
             }
-            Center(ui, labels[idx], cx, center, font, p == current || p == hotPage ? Active : availableHere ? Inactive : Inactive.WithAlpha(130));
+            Center(ui, Label(p), cx, center, font, p == current || p == hotPage ? Active : availableHere ? Inactive : Inactive.WithAlpha(130));
             if (i == 0) Arrow(starts[i] - button - gap, center, false);
             if (i == pages.Length - 1) Arrow(starts[i] + widths[i] + gap, center, true);
         }

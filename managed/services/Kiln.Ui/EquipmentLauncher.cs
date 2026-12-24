@@ -16,7 +16,16 @@ internal sealed class EquipmentLauncher : IDisposable
         _request = request;
         if (KeyBindings.Find(Id) != null) return; // never take over another registration
         _binding = KeyBindings.Register(Id, "F8", Request, KilnText.T("equipment_manager.open_equipment"));
-        _binding.Help = KilnText.T("equipment_manager.open_equipment_during_play_or");
+        Words();
+        KilnText.Changed += Words;
+    }
+
+    // The Keys page in Kiln's language.
+    private void Words()
+    {
+        if (_binding is not { } binding) return;
+        binding.Description = KilnText.T("equipment_manager.open_equipment");
+        binding.Help = KilnText.T("equipment_manager.key_help");
     }
 
     internal void SetAvailable(bool available) => _available = available;
@@ -30,6 +39,7 @@ internal sealed class EquipmentLauncher : IDisposable
     public void Dispose()
     {
         _available = false;
+        KilnText.Changed -= Words;
         _binding?.Dispose();
     }
 

@@ -12,12 +12,21 @@ public sealed partial class PresentationTests
     [InlineData("fixture-light:lantern")]
     [InlineData("mod.light_group")]
     [InlineData("storage.light")]
+    [InlineData("my-mod/ring")]
     [InlineData("0x917fdcc0")]
     [InlineData("4294967295")]
     [InlineData("8a0bd452-a198-4f85-931e-288814178a6d")]
     [InlineData("  ")]
     public void RawKeysNeverBecomeDisplayLabels(string? key) =>
         Assert.Equal("Equipment Slot", EquipmentView.PlayerLabel(key, "Equipment Slot"));
+
+    [Theory]
+    [InlineData("Ring/Amulet")]
+    [InlineData("戒指/护符")]
+    [InlineData("Off-hand")]
+    [InlineData("Lantern: left")]
+    public void NamesWithSignsStayNames(string name) =>
+        Assert.Equal(name, EquipmentView.PlayerLabel(name, "Equipment Slot"));
 
     [Theory]
     [InlineData("Provisions Bag", "Provisions Bag", 0, "")]

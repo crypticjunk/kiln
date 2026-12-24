@@ -384,7 +384,7 @@ internal sealed class EquipmentOverlayVisit
         _owner.Render(_body, ui, visit.LastSheet, pad, active, CanAct);
         if (sheet == null || Volatile.Read(ref _closing) != 0)
         {
-            var msg = sheet == null ? KilnText.T("equipment_manager.waiting_for_equipment_data_hint") : KilnText.T("equipment_manager.release_controls_to_close");
+            var msg = sheet == null ? KilnText.T("equipment_manager.loading") : KilnText.T("equipment_manager.let_go_to_close");
             Banner(ui, msg);
         }
         if (_body.Slot != _lastSlot || _body.Choice != _lastChoice)

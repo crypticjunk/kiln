@@ -180,8 +180,8 @@ internal sealed partial class EquipmentView
             var sheet = _sheet!;
             if (!sheet.Allows(slot, choice))
             {
-                _note = choice < 0 ? KilnText.T("equipment_manager.slot_already_empty") : !sheet.Slots[slot].Item.IsNone
-                    ? KilnText.T("equipment_manager.return_the_equipped_item_first") : KilnText.T("equipment_manager.this_item_does_not_fit");
+                _note = choice < 0 ? KilnText.T("equipment_manager.slot_empty") : !sheet.Slots[slot].Item.IsNone
+                    ? KilnText.T("equipment_manager.unequip_first") : KilnText.T("equipment_manager.does_not_fit");
                 return;
             }
             _note = "";

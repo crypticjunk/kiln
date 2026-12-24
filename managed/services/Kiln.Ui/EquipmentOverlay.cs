@@ -126,7 +126,7 @@ internal static class EquipmentOverlay
             }
             EquipmentOverlayArt.Draw(ui, plan, Label, prompt, pad, over);
             if (t.DeclinedUntil > Environment.TickCount64)
-                Notice(ui, box, KilnText.T("equipment_manager.equipment_unavailable"));
+                Notice(ui, box, KilnText.T("equipment_manager.cannot_open"));
             Interlocked.Exchange(ref t.Painted, Environment.TickCount64);
             if (version != Interlocked.Read(ref _revision)) return false;
             Volatile.Write(ref _visible, t);

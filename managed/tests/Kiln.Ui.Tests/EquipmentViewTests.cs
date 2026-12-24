@@ -562,14 +562,14 @@ public sealed class EquipmentViewTests
         }
         Act(Cell(true, 0), Cell(false, 2));
         Paint(true, "");
-        Assert.Contains("Return the equipped item first.", FakeUiTable.Texts);
+        Assert.Contains("Unequip the item in this slot first.", FakeUiTable.Texts);
         Refresh(_sheet with { Seq = 18, Result = ItemsStatus.NoRoom });
         string full = EquipmentMoves.Explanation(_sheet.Result);
         Paint(true, full);
         Assert.Contains(full, FakeUiTable.Texts);
-        Assert.DoesNotContain("Return the equipped item first.", FakeUiTable.Texts);
-        Paint(false, "Waiting for equipment data.");
-        Assert.Contains("Waiting for equipment data.", FakeUiTable.Texts);
+        Assert.DoesNotContain("Unequip the item in this slot first.", FakeUiTable.Texts);
+        Paint(false, "Loading your equipment…");
+        Assert.Contains("Loading your equipment…", FakeUiTable.Texts);
         Assert.Equal(0, _attempts);
     });
 }

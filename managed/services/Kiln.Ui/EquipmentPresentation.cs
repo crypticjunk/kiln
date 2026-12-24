@@ -25,11 +25,11 @@ internal sealed partial class EquipmentView
         if (string.IsNullOrWhiteSpace(label)) return fallback;
         var value = Clean(label);
         if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ||
-            ulong.TryParse(value, out _) || Guid.TryParse(value, out _) || value.Contains('_') ||
-            value.Contains('/') || value.Contains('\\')) return fallback;
+            ulong.TryParse(value, out _) || Guid.TryParse(value, out _) || value.Contains('_')) return fallback;
         int colon = value.IndexOf(':');
         if (colon >= 0 && colon + 1 < value.Length && !char.IsWhiteSpace(value[colon + 1])) return fallback;
-        if (!value.Contains(' ') && (value.Contains('.') || value.Contains('-')) && value == value.ToLowerInvariant()) return fallback;
+        // "Ring/Amulet" and "戒指/护符" are names, "my-mod/ring" is a key.
+        if (value.AsSpan().ContainsAny(".-/\\") && value.All(char.IsAscii) && !value.Contains(' ') && value == value.ToLowerInvariant()) return fallback;
         return value;
     }
 
@@ -278,7 +278,7 @@ internal sealed partial class EquipmentView
             {
                 var h = l.Cell(true, 0).Height;
                 ui.DrawRect(Layer, grid.X, grid.Y, grid.X + grid.Width, grid.Y + h, new(13, 17, 36, 68), f * .18f);
-                Text(ui, returning ? KilnText.T("equipment_manager.drop_here_to_unequip") : KilnText.T("equipment_manager.no_compatible_items_in_your"),
+                Text(ui, returning ? KilnText.T("equipment_manager.drop_here_to_unequip") : KilnText.T("equipment_manager.no_compatible_items"),
                     new(grid.X + f, grid.Y, grid.Width - 2 * f, h), f, returning ? Good : Quiet, true);
                 return;
             }
@@ -287,7 +287,7 @@ internal sealed partial class EquipmentView
                 var cell = l.Cell(pack, 0);
                 float start = cell.X + cell.Width + f, h = MathF.Min(1.7f * f, cell.Height / 2);
                 var name = pack ? ItemName(sheet.Pack[_choices[0]].Item) : _slotNames[_slot];
-                var detail = pack ? (!s.Item.IsNone ? KilnText.T("equipment_manager.in_backpack") : !writable || pad ? KilnText.T("equipment_manager.compatible") : "Right-click to equip.")
+                var detail = pack ? (!s.Item.IsNone ? KilnText.T("equipment_manager.in_backpack") : !writable || pad ? KilnText.T("equipment_manager.compatible") : KilnText.T("equipment_manager.right_click_to_equip"))
                     : s.Item.IsNone ? KilnText.T("equipment_manager.empty") : ItemName(s.Item);
                 var bounds = new UiRect(start, cell.Y + cell.Height / 2 - h, r.X + r.Width - start, h);
                 Text(ui, name, bounds, f * 1.1f, Ink);
@@ -376,15 +376,15 @@ internal sealed partial class EquipmentView
 
         float hair = MathF.Max(1, MathF.Round(l.FrameScale));
         EquipmentArt.Separator(ui, new(d.X, d.Y, d.Width, hair), true);
-        var reason = note.Length > 0 ? note : blocked ? KilnText.T("equipment_manager.unequip_the_current_item_first") :
-            equipped ? KilnText.T("equipment_manager.moves_this_item_to_your") : "";
+        var reason = note.Length > 0 ? note : blocked ? KilnText.T("equipment_manager.unequip_first") :
+            equipped ? KilnText.T("equipment_manager.unequip_about") : "";
         float reasonH = reason.Length > 0 ? 2.3f * f : 0;
         float y = d.Y + .85f * f;
         float last = d.Y + d.Height;
         string info = !item.IsNone ? _description :
-            _packCount == 0 ? KilnText.T("equipment_manager.carry_a_compatible_item_in") :
-            pad || !writable ? KilnText.T("equipment_manager.select_an_item_from_your") :
-            KilnText.T("equipment_manager.select_an_item_to_inspect");
+            _packCount == 0 ? KilnText.T("equipment_manager.nothing_to_equip") :
+            pad || !writable ? KilnText.T("equipment_manager.select_item_about") :
+            KilnText.T("equipment_manager.select_or_drag_item_about");
         float room = last - reasonH - y;
         float bonusReserve = _bonuses.Length == 0 ? 0 : Math.Min(3.4f * f, room * .56f);
         if (info.Length > 0)
@@ -448,7 +448,7 @@ internal sealed partial class EquipmentView
             string keys = pad ? PadHints[k] : KeyHints[k];
             float keyWidth = MathF.Max(pad && k == 2 ? 2 * side : side, EquipmentStyle.Measure(ui, keys, keyFont, 0).Width + f * .8f);
             float gap = f * .54f;
-            float wordWidth = Math.Min(block - f - keyWidth - gap, EquipmentStyle.Measure(ui, Words[k], f, 0).Width + 5);
+            float wordWidth = Math.Min(block - f - keyWidth - gap, EquipmentStyle.Measure(ui, KilnText.T(WordKeys[k]), f, 0).Width + 5);
             float x = r.X + j * block + (block - keyWidth - gap - wordWidth) / 2;
             float y = r.Y + (r.Height - side) / 2;
             bool glyph = false;
@@ -473,19 +473,21 @@ internal sealed partial class EquipmentView
                 Text(ui, keys, key, keyFont, EquipmentStyle.KeyInk, true);
             }
             var label = new UiRect(x + keyWidth + gap, r.Y, wordWidth, r.Height);
+            var word = KilnText.T(WordKeys[k]);
             // Protect only the glyphs over bright gameplay. No label plates.
             float edge = Math.Clamp(f * .065f, 1, 3);
             var shadow = EquipmentStyle.Night.WithAlpha(215);
-            Text(ui, Words[k], label with { X = label.X - edge }, f, shadow);
-            Text(ui, Words[k], label with { X = label.X + edge }, f, shadow);
-            Text(ui, Words[k], label with { Y = label.Y - edge }, f, shadow);
-            Text(ui, Words[k], label with { Y = label.Y + edge }, f, shadow);
-            Text(ui, Words[k], label, f, hover ? EquipmentStyle.Ivory : Ink);
+            Text(ui, word, label with { X = label.X - edge }, f, shadow);
+            Text(ui, word, label with { X = label.X + edge }, f, shadow);
+            Text(ui, word, label with { Y = label.Y - edge }, f, shadow);
+            Text(ui, word, label with { Y = label.Y + edge }, f, shadow);
+            Text(ui, word, label, f, hover ? EquipmentStyle.Ivory : Ink);
         }
     }
 
     private static readonly UiPadButton[] Buttons = [UiPadButton.FaceTop, UiPadButton.FaceBottom, UiPadButton.TriggerLeft, UiPadButton.FaceRight];
-    private static readonly string[] Words = [KilnText.T("equipment_manager.switch_grid"), KilnText.T("equipment_manager.confirm"), KilnText.T("equipment_manager.category"), KilnText.T("equipment_manager.close")];
+    private static readonly string[] WordKeys = ["equipment_manager.switch_grid", "equipment_manager.confirm",
+        "equipment_manager.category", "equipment_manager.close"];
     private static readonly string[] PadHints = ["Y", "A", "LT / RT", "B"];
     private static readonly string[] KeyHints = ["Tab", "Enter", "PgUp / PgDn", "Esc"];
 }

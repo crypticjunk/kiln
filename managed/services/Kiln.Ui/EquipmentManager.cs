@@ -394,7 +394,7 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<NavigationPa
             {
                 ui.DrawRect(UiLayer.Window, 0, 0, ui.Width, ui.Height, new Color(9, 20, 32, 210));
                 ui.DrawText(UiLayer.Window, ui.Width * .2f, ui.Height * .45f,
-                    KilnText.T("equipment_manager.waiting_for_equipment_data_back"), GameColors.Text, 22 * ui.Scale);
+                    KilnText.T("equipment_manager.loading"), GameColors.Text, 22 * ui.Scale);
             }
         }
         catch (Exception e)
