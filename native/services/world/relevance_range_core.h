@@ -427,9 +427,10 @@ private:
 //
 // Correctness protocol:
 //  - `current_` packs `(gen << 4) | (has_items << 3) | idx`: emptiness is atomic with generation and slot index.
-//  - Each slot carries a per-slot even/odd `seq` counter: writers bump `seq` to odd with a release fence before
-//    mutating `observers_ptr`/`bloom`/`table` and to even with release after; Bloom-miss readers verify `seq` and
-//    `current_` after an acquire fence, so a reader can never return a false miss from a slot being refilled.
+//  - Each slot carries a per-slot even/odd `seq` counter: writers bump `seq` to odd (release) before mutating
+//    `observers_ptr`/`bloom`/`table` (release) and to even (release) after; Bloom-miss readers load `observers_ptr`
+//    and `bloom[word]` with acquire and re-verify `seq` (acquire) and `current_` (acquire), so any value read from a
+//    concurrent refill synchronizes-with the writer and forces a retry (zero RMWs on misses, TSan-clean).
 //  - Table readers pin `slots_[idx].readers` with `seq_cst` and re-check `current_` (`seq_cst`), pairing with writers'
 //    `current_.store(..., seq_cst)` + `slots_[cand].readers.load(seq_cst)` (Dekker ordering) so `s.table` is never
 //    mutated or freed while any reader probes it.
@@ -496,11 +497,10 @@ public:
 
         Slot& s = slots_[next];
         const uint64_t seq0 = s.seq.load(std::memory_order_relaxed);
-        s.seq.store(seq0 + 1ull, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
+        s.seq.store(seq0 + 1ull, std::memory_order_release);
 
-        s.observers_ptr.store(observers_ptr, std::memory_order_relaxed);
-        for (size_t w = 0; w < kBloomWords; ++w) s.bloom[w].store(0, std::memory_order_relaxed);
+        s.observers_ptr.store(observers_ptr, std::memory_order_release);
+        for (size_t w = 0; w < kBloomWords; ++w) s.bloom[w].store(0, std::memory_order_release);
 
         if (s.table.capacity() > kKeepTableCap && s.table.capacity() > cap * 4u) {
             std::vector<Bucket>().swap(s.table);
@@ -516,15 +516,13 @@ public:
             const uint32_t h = hash_entity_id(id);
             const size_t word = (h >> 6) & (kBloomWords - 1u);
             const uint64_t bit = uint64_t{1} << (h & 63u);
-            s.bloom[word].store(s.bloom[word].load(std::memory_order_relaxed) | bit, std::memory_order_relaxed);
+            s.bloom[word].store(s.bloom[word].load(std::memory_order_relaxed) | bit, std::memory_order_release);
             uint32_t pos = h & s.mask;
             while (s.table[pos].entity_id != 0 && s.table[pos].entity_id != id) pos = (pos + 1u) & s.mask;
             if (s.table[pos].entity_id == 0) ++inserted;
             s.table[pos] = Bucket{id, r};
         }
         s.count = inserted;
-
-        std::atomic_thread_fence(std::memory_order_release);
         s.seq.store(seq0 + 2ull, std::memory_order_release);
 
         const uint64_t next_tag = (((cur_tag >> kGenShift) + 1ull) << kGenShift) | kHasItemsBit | static_cast<uint64_t>(next);
@@ -570,11 +568,10 @@ public:
             const Slot& s = slots_[idx];
             const uint64_t seq1 = s.seq.load(std::memory_order_acquire);
             if ((seq1 & 1ull) != 0) continue;
-            const bool bloom_hit = (s.observers_ptr.load(std::memory_order_relaxed) == observers_ptr) &&
-                                   ((s.bloom[word].load(std::memory_order_relaxed) & bit) != 0);
+            const bool bloom_hit = (s.observers_ptr.load(std::memory_order_acquire) == observers_ptr) &&
+                                   ((s.bloom[word].load(std::memory_order_acquire) & bit) != 0);
             if (!bloom_hit) {
-                std::atomic_thread_fence(std::memory_order_acquire);
-                if (s.seq.load(std::memory_order_relaxed) != seq1 || current_.load(std::memory_order_acquire) != tag)
+                if (s.seq.load(std::memory_order_acquire) != seq1 || current_.load(std::memory_order_acquire) != tag)
                     continue;
                 return false;
             }
@@ -629,13 +626,11 @@ private:
             if (s.table.capacity() <= kKeepTableCap) continue;
             if (s.readers.load(std::memory_order_seq_cst) != 0) continue;
             const uint64_t seq0 = s.seq.load(std::memory_order_relaxed);
-            s.seq.store(seq0 + 1ull, std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_release);
+            s.seq.store(seq0 + 1ull, std::memory_order_release);
+            s.observers_ptr.store(0, std::memory_order_release);
             std::vector<Bucket>().swap(s.table);
             s.count = 0;
             s.mask = 0;
-            s.observers_ptr.store(0, std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_release);
             s.seq.store(seq0 + 2ull, std::memory_order_release);
         }
     }

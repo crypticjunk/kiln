@@ -1533,8 +1533,9 @@ previous mask, and write `RelMasks.cur_main_inv` (`+0x00`, inverted per-slot mas
 
 `native/services/world/relevance_range.{cpp,_core.h}` installs hooks lazily on the first non-zero `visibilityRange`
 (`ObserverList` After, `RelevanceScalar` Before/After, `RelevanceAvx2` Before/After; atomic rollback if any subscribe
-fails). In `ObserverList` After (server storage only — a hosted client world is skipped), Kiln refreshes a 4-slot
-lock-free `(entityId -> custom_range_m)` snapshot (8,192-bit atomic Bloom filter + open-addressed table) from the live
+fails) and unsubscribes them again once the last custom range is removed. In `ObserverList` After (server storage only
+— a hosted client world is skipped), Kiln refreshes an 8-slot lock-free `(entityId -> custom_range_m)` snapshot
+(8,192-bit atomic Bloom filter + open-addressed table, per-slot seqlock, and idle-slot table reclamation) from the live
 entity map so entity id reuse is tracked automatically. In `RelevanceScalar` / `RelevanceAvx2`, Before checks the
 zero-RMW Bloom filter once per entity and saves the pre-call `RelMasks.cur_main_inv` and matched range in a thread-local
 slot only on hits (non-custom entities return from After in one TLS check); After — only for matched entities with
