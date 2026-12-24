@@ -363,7 +363,10 @@ export const beginGameFireHold = (gameId: string) => gameActive.beginLaunch(game
 export const markGameLaunchPending = (gameId: string, remainingMs?: number, opts?: { flush?: boolean; ifEpoch?: number }) => gameActive.markPending(gameId, remainingMs, opts);
 export const clearGameLaunchPending = (gameId: string, opts?: { ifEpoch?: number }) => gameActive.clearPending(gameId, opts);
 export const noteGameRunning = (gameId: string, isRunning: boolean, opts?: { flush?: boolean; ifEpoch?: number }) => gameActive.setRunning(gameId, isRunning, opts);
-export const noteGameStopped = (gameId: string) => gameActive.noteStopped(gameId);
+const stopListeners = new Set<(gameId: string) => void>();
+/** Calls `fn` for each client game the backend says has gone (noteGameStopped: kiln://game "stopped"). */
+export const onGameStopped = (fn: (gameId: string) => void) => { stopListeners.add(fn); };
+export const noteGameStopped = (gameId: string) => { gameActive.noteStopped(gameId); stopListeners.forEach((fn) => fn(gameId)); };
 export const syncKnownClientGames = (clientIds: readonly string[], nonClientIds?: readonly string[]) => gameActive.syncKnownClients(clientIds, nonClientIds);
 export const isGameActive = () => gameActive.isActive();
 

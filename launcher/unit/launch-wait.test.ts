@@ -4,7 +4,7 @@
 // "Starting", with Play off, for two more minutes.
 import { afterEach, expect, test } from "bun:test";
 import { gameActive, noteGameStopped } from "../src/shell/gameActive";
-import { rememberLaunch, useLaunchMemo } from "../src/shell/play";
+import { noteRunRead, rememberLaunch, useLaunchMemo } from "../src/shell/play";
 
 const waits = (game: string) => useLaunchMemo.getState().at[game] !== undefined;
 
@@ -23,5 +23,23 @@ test("the backend saw the game go before any read said it runs: the wait is over
 test("another game's stop leaves the wait", () => {
   rememberLaunch("client-steam", "profile");
   noteGameStopped("client-other");
+  expect(waits("client-steam")).toBe(true);
+});
+
+test("a late stop of a run read before this start leaves the wait; this start's own game ends it", async () => {
+  noteRunRead("client-steam");
+  await Bun.sleep(5);
+  rememberLaunch("client-steam", "profile");
+  noteGameStopped("client-steam");
+  expect(waits("client-steam")).toBe(true);
+  noteGameStopped("client-steam");
+  expect(waits("client-steam")).toBe(false);
+});
+
+test("a run this start's window has read is left to the control, which ends it when it reads the game gone", () => {
+  rememberLaunch("client-steam", "profile");
+  useLaunchMemo.setState({ since: { "client-steam": 1 } });
+  noteRunRead("client-steam");
+  noteGameStopped("client-steam");
   expect(waits("client-steam")).toBe(true);
 });
