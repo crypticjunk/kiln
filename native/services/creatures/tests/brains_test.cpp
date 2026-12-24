@@ -1492,6 +1492,22 @@ void test_a_layout_without_the_walk_says_so_once(const char* field, const char* 
     stop_world();
 }
 
+void test_brains_stop_walker_clears_target_without_villager_bodies() {
+    fresh();
+    g.body_row = false;  // no villager combat bodies in this start (g_armed == 0)
+    enemy(20);
+    pre();
+    Entity& e = g.ents[20];
+    e.walking() = 1;
+    e.set_target(10.0f, 20.0f, 30.0f);
+    e.set_look(1.0f, 2.0f, 3.0f);
+    brains_stop_walker(20);
+    CHECK(e.target_zero() && e.look_zero() && e.walking() == 1);
+    brains_stop_walker(20);  // idempotent when already zero
+    CHECK(e.target_zero() && e.look_zero() && e.walking() == 1);
+    stop_world();
+}
+
 }  // namespace
 
 int main() {
@@ -1520,6 +1536,7 @@ int main() {
     test_a_walk_to_the_post_starts_from_a_clean_walk_request();
     test_a_layout_without_the_walk_says_so_once("returnHomeStartTime", "DynamicEnemy01BehaviorState.returnHomeStartTime");
     test_a_layout_without_the_walk_says_so_once("maxIterations", "DynamicPathWalker.maxIterations");
+    test_brains_stop_walker_clears_target_without_villager_bodies();
     std::printf("kiln.creatures brains: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
