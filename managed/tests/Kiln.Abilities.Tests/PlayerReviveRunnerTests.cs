@@ -49,17 +49,25 @@ public sealed class PlayerReviveRunnerTests
     }
 
     [Theory]
-    [InlineData(true, true, null, false, 0ul, (int)Abilities.ReviveState.Waiting)]
-    [InlineData(true, true, false, false, 5ul, (int)Abilities.ReviveState.Waiting)]
-    [InlineData(true, true, true, true, 2ul, (int)Abilities.ReviveState.Revived)]
-    [InlineData(true, true, true, false, 2ul, (int)Abilities.ReviveState.NotDowned)]
-    [InlineData(true, false, true, true, 2ul, (int)Abilities.ReviveState.Revived)]   // read before it went: still the answer
-    [InlineData(true, false, null, false, 2ul, (int)Abilities.ReviveState.Gone)]
-    [InlineData(true, true, false, false, Abilities.ReviveTimeoutSteps + 1, (int)Abilities.ReviveState.TimedOut)]
-    [InlineData(true, true, false, false, Abilities.ReviveTimeoutSteps, (int)Abilities.ReviveState.Waiting)]
-    [InlineData(false, true, true, true, 2ul, (int)Abilities.ReviveState.WorldClosed)]
-    public void A_revive_is_judged_from_its_programs_answer(bool running, bool exists, bool? done, bool revived, ulong age, int expected) =>
+    [InlineData(true, true, null, false, 0.0, (int)Abilities.ReviveState.Waiting)]
+    [InlineData(true, true, false, false, 0.2, (int)Abilities.ReviveState.Waiting)]
+    [InlineData(true, true, true, true, 0.1, (int)Abilities.ReviveState.Revived)]
+    [InlineData(true, true, true, false, 0.1, (int)Abilities.ReviveState.NotDowned)]
+    [InlineData(true, false, true, true, 0.1, (int)Abilities.ReviveState.Revived)]   // read before it went: still the answer
+    [InlineData(true, false, null, false, 0.1, (int)Abilities.ReviveState.Gone)]
+    [InlineData(true, true, false, false, Abilities.ReviveTimeoutSeconds + 0.1, (int)Abilities.ReviveState.TimedOut)]
+    [InlineData(true, true, false, false, Abilities.ReviveTimeoutSeconds, (int)Abilities.ReviveState.Waiting)]
+    [InlineData(false, true, true, true, 0.1, (int)Abilities.ReviveState.WorldClosed)]
+    public void A_revive_is_judged_from_its_programs_answer(bool running, bool exists, bool? done, bool revived, double age, int expected) =>
         Assert.Equal((Abilities.ReviveState)expected, Abilities.JudgeRevive(running, exists, done, revived, age));
+
+    // Limits Kiln means in seconds: a step counts its own wall time, and a server that stood still counts 2 s.
+    [Fact]
+    public void A_step_counts_at_most_two_seconds_toward_a_limit()
+    {
+        Assert.Equal(1.0 / 60, new TickInfo(1, 0, 0, 0, 1000.0 / 60).LimitSeconds, 9);
+        Assert.Equal(2, new TickInfo(2, 0, 0, 0, 60_000).LimitSeconds);
+    }
 
     [Fact]
     public void Every_end_but_a_revive_says_why()
