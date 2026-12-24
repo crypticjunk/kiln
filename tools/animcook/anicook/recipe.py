@@ -22,7 +22,6 @@ import functools
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 
 from cook import pool  # tools/modelcook
@@ -156,7 +155,7 @@ def sources_of(doc, base):
             if k in st:
                 out.append(str(st[k]))
         if "gltf" in st:  # and the .bin files its buffers are in
-            out += [Path(os.path.relpath(b, base)).as_posix() for b in external_buffers(Path(base) / str(st["gltf"]))]
+            out += external_buffers(base, str(st["gltf"]))
     return sorted(set(out))
 
 

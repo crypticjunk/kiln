@@ -505,7 +505,7 @@ def sources_of(doc, path=None):
     if path is not None:
         base = Path(path).resolve().parent
         for f in [f for f in out if f.lower().endswith((".gltf", ".glb"))]:
-            out.update(_rel(b, base) for b in external_buffers(base / f))
+            out.update(external_buffers(base, f))
     return sorted(out)
 
 
