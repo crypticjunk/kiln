@@ -23,11 +23,13 @@ public abstract class BlockHandle
     public string Name { get; }
     /// <summary>The GUID of what it became in the game (an item, a buff). The same for ever for this mod id and block name.</summary>
     public Guid Guid { get; }
-    /// <summary>The game's id of it (FNV-1a of the GUID). 0 for a block that was left out (<see cref="LeftOut"/>).</summary>
-    public uint Id => LeftOut == null ? BlockIds.Fnv(Guid) : 0;
-    /// <summary>Why Kiln left this block out: it needs a block that is broken, or cooked files that aren't there. It is not
-    /// in the game then, its <see cref="Guid"/> is empty and <see cref="Blocks.Find"/> doesn't know it. Null for a block
-    /// that is there. Since 0.2.0-dev.33.31.</summary>
+    /// <summary>The game's id of it (FNV-1a of the GUID).</summary>
+    public uint Id => BlockIds.Fnv(Guid);
+    /// <summary>Why Kiln left this block out: it needs a block that is broken, or cooked files that aren't there. Null for a
+    /// block that is there. A left-out block is not in the game: <see cref="Blocks.Find"/> doesn't know it, an item of it
+    /// can't be given and a creature of it can't be spawned. Its <see cref="Guid"/>, <see cref="Id"/> and
+    /// <see cref="GameName"/> are the ones it has when it is there, so what a mod keeps by them still matches.
+    /// Since 0.2.0-dev.33.31.</summary>
     public string? LeftOut { get; internal init; }
     /// <summary>The debug name it has in the game: what <c>Content.Items.Get</c>, <c>Items.Give</c> and data packs take.</summary>
     public string GameName { get; }

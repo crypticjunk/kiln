@@ -45,8 +45,12 @@ public static partial class Blocks
     /// <summary>The services blocks compile to are there on this build.</summary>
     public static bool Available => NewContent.Available && Content.GameDataAvailable && Assets.Available;
 
-    /// <summary>Defines a block as the calling mod's. Compiling happens now: what is wrong throws <see cref="BlockError"/> here,
-    /// and the mod does not load with a half-defined block.</summary>
+    /// <summary>Defines a block as the calling mod's. Compiling happens now: what is wrong with the block throws
+    /// <see cref="BlockError"/> here, and the mod does not load with a half-defined block. A block that is right and needs
+    /// another one that is broken, or cooked files that aren't on this computer, is left out instead (since
+    /// 0.2.0-dev.33.31; before, that threw too): the handle's <see cref="BlockHandle.LeftOut"/> says why, kiln.log says it,
+    /// and the mod goes on. Define the name again for a stand-in of your own. Stations, loot tables, quests, dialogues,
+    /// affixes, affix pools and creature visuals have no such handle and still throw.</summary>
     public static BlockHandle<T> Define<T>(string name, T block) where T : class, IBlock
     {
         ArgumentNullException.ThrowIfNull(block);
@@ -66,13 +70,16 @@ public static partial class Blocks
         }
         // the code is right and what it needs is broken or not here: the block is left out and the mod goes on (0.2.0-dev.33.31)
         catch (BlockError e) when ((e.Needs != null || e.NotHere) && KindTransaction.Current == null
-                                   && LeftOutBlocks.StandIn(mod.Id, name, block, e.Message) is { } standIn)
+                                   && LeftOutBlocks.StandIn(mod, name, block, e.Message) is { } standIn)
         {
-            mod.Broken[name] = new(Compiler.Label<T>(name), e.Message, e.Needs);
+            // a second definition of a name that is in the game: the first one stays, and what names it still finds it
+            var earlier = mod.Handles.ContainsKey(name);
+            if (!earlier) mod.Broken[name] = new(Compiler.Label<T>(name), e.Message, e.Needs);
             lock (mod.Errors) mod.Errors.Add(e.Message);
             mod.ReportDirty = true;
             // one that needs another block is named in that block's line at the data pass too: here it is a warning
-            BlocksBridge.Log(e.Needs != null ? LogLevel.Warn : LogLevel.Error, $"blocks: {mod.Id}: {e.Message} (this block is left out, the mod goes on)");
+            BlocksBridge.Log(e.Needs != null ? LogLevel.Warn : LogLevel.Error, $"blocks: {mod.Id}: {e.Message} ({(earlier
+                ? "this definition is left out and the one before it stays" : "this block is left out")}, the mod goes on)");
             return standIn;
         }
     }
@@ -254,7 +261,7 @@ public static partial class Blocks
     /// <summary>The look-ups warned about (once each); tests read it.</summary>
     internal static readonly ConcurrentDictionary<string, byte> Warned = new(StringComparer.Ordinal);
 
-    private static void WarnOnce(string key, string text)
+    internal static void WarnOnce(string key, string text)
     {
         if (Warned.Count < 4096 && Warned.TryAdd(key, 0)) BlocksBridge.Log(LogLevel.Warn, text);
     }

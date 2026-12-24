@@ -5,7 +5,7 @@
 using Kiln;
 using Xunit;
 
-namespace LeftOutBlocks;
+namespace LeftOutOfAMod;
 
 public sealed class LeftOutTests : IDisposable
 {
@@ -126,8 +126,8 @@ public sealed class LeftOutTests : IDisposable
         var fine = In(context, () => Blocks.Define("fine", new EffectBlock { Then = ["good"] }));
 
         Assert.Contains("needs \"bad\"", mine.LeftOut);
-        Assert.Equal(Guid.Empty, mine.Guid);
-        Assert.Equal(0u, mine.Id);
+        Assert.Equal((BlockIds.Derive(id, "effect", "mine"), "mine"), (mine.Guid, mine.GameName));  // as when it is there
+        Assert.NotEqual(again.Id, mine.Id);  // and no 0, which every empty slot has and two of them would share
         Assert.Contains("needs \"mine\"", again.LeftOut);
         Assert.Null(fine.LeftOut);
         Assert.Null(Blocks.Find("mine", id));
@@ -137,6 +137,61 @@ public sealed class LeftOutTests : IDisposable
 
         var line = Assert.Single(ErrorLines(id));
         Assert.Contains("effect again, effect mine", line);
+    }
+
+    [Fact]
+    public void A_second_definition_that_fails_leaves_the_first_one_in_the_game()
+    {
+        var (id, context) = Mod("""{ "format": 1, "effects": { "bad": { "nope": 1 } } }""");
+
+        var first = In(context, () => Blocks.Define("mine", new EffectBlock { Heal = 1 }));
+        var second = In(context, () => Blocks.Define("mine", new EffectBlock { Then = ["bad"] }));
+        var uses = In(context, () => Blocks.Define("uses", new EffectBlock { Then = ["mine"] }));
+
+        Assert.Contains("needs \"bad\"", second.LeftOut);
+        Assert.Same(first, Blocks.Find("mine", id));
+        Assert.Null(uses.LeftOut);
+        Assert.Contains(_log.Lines, l => l.Text.Contains("the one before it stays", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Code_can_put_a_block_of_its_own_in_the_place_of_a_left_out_one()
+    {
+        var (id, context) = Mod("""{ "format": 1, "effects": { "bad": { "nope": 1 } } }""");
+
+        var mine = In(context, () =>
+        {
+            var h = Blocks.Define("mine", new EffectBlock { Then = ["bad"] });
+            return h.LeftOut == null ? h : Blocks.Define("mine", new EffectBlock { Heal = 1 });
+        });
+        var uses = In(context, () => Blocks.Define("uses", new EffectBlock { Then = ["mine"] }));
+
+        Assert.Null(mine.LeftOut);
+        Assert.Null(uses.LeftOut);
+        Assert.Same(mine, Blocks.Find("mine", id));
+        BlocksStartup.CompileLoaded();
+        Assert.DoesNotContain("effect mine", Assert.Single(ErrorLines(id)));  // the broken block's line names what is still left out
+    }
+
+    [Fact]
+    public async Task What_takes_a_handle_names_the_left_out_block_and_does_nothing()
+    {
+        var (id, context) = Mod(Animals);
+        var fox = In(context, () => Blocks.Define("fox-in-code", new CreatureBlock { Body = "fox-body", Animation = "fox-moves" }));
+        var spawn = await Assert.ThrowsAsync<ArgumentException>(() => ((CreatureHandle)fox).Spawn(default));
+        Assert.Contains($"{id}:fox-in-code was left out", spawn.Message);
+        Assert.Contains("is not cooked", spawn.Message);
+
+        // hair with id 0 would be "none": the character keeps what it wears, and the log says once which look is missing
+        var hair = LeftOutBlocks.StandIn(Blocks.AllMods.Single(m => m.Id == id), "mohawk", new HairBlock { Name = "M", Look = new WornLook() }, "needs \"base\"")!;
+        Assert.False(Barber.Wear(new EntityId(7), hair));
+#pragma warning disable KILNX037
+        Assert.False(BodyParts.Wear(new EntityId(7), hair));
+#pragma warning restore KILNX037
+        Assert.Single(_log.Lines, l => l.Level == LogLevel.Warn && l.Text.Contains($"{id}:mohawk was left out", StringComparison.Ordinal));
+
+        var routine = LeftOutBlocks.StandIn(Blocks.AllMods.Single(m => m.Id == id), "day", new RoutineBlock(), "needs \"base\"")!;
+        Assert.Null(RoutineRegistry.Find(routine));
     }
 
     [Fact]
