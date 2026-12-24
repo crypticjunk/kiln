@@ -329,6 +329,16 @@ bool parse_node(const json& j, NodeDef* d, std::string* why) {
         d->color = j["color"];
     }
     if (!link_color(j, &d->link_color, why)) return false;
+    if (j.contains("pool")) {  // kiln#393
+        if (j["pool"].is_null()) {
+            d->pool.clear();
+        } else if (j["pool"].is_string()) {
+            d->pool = j["pool"].get<std::string>();
+            if (d->pool.size() >= 64) return *why = "\"pool\" must be shorter than 64 bytes", false;
+        } else {
+            return *why = "\"pool\" must be a pool id string (or null)", false;
+        }
+    }
     if (d->type == kRoot) {
         // kiln#355: a mod's root is a start like the game's twelve: the game never takes a root (it is never in a character's list,
         // and its neighbours count it as unlocked from the start), so nothing about taking one applies to it
@@ -361,7 +371,7 @@ bool parse_edit(const json& j, EditDef* d, std::string* why) {
         return *why = "\"node\" must be the game node's \"0x<id>\" (a Kiln node changes through its own definition)", false;
     static const char* const kKnown[] = {"node", "position", "move", "cost", "maxLevel", "type", "class", "like", "program", "configs",
                                          "scales", "refs", "attribute", "amount", "texts", "displayName", "description", "perLevel",
-                                         "icon", "iconFile", "unlocksAbility", "links", "addLinks", "removeLinks", "hidden", "color", "linkColor", "comment"};
+                                         "icon", "iconFile", "unlocksAbility", "links", "addLinks", "removeLinks", "hidden", "color", "linkColor", "pool", "comment"};
     for (auto& [k, _] : j.items()) {
         bool known = false;
         for (const char* n : kKnown) known |= k == n;
@@ -439,6 +449,18 @@ bool parse_edit(const json& j, EditDef* d, std::string* why) {
         look::NodeColor c;
         if (!look::parse_node_color(j["color"], &c, why)) return false;
         d->color = j["color"];
+    }
+    if (j.contains("pool")) {  // kiln#393
+        if (j["pool"].is_null()) {
+            d->has_pool = true;
+            d->pool.clear();
+        } else if (j["pool"].is_string()) {
+            d->has_pool = true;
+            d->pool = j["pool"].get<std::string>();
+            if (d->pool.size() >= 64) return *why = "\"pool\" must be shorter than 64 bytes", false;
+        } else {
+            return *why = "\"pool\" must be a pool id string (or null)", false;
+        }
     }
     return link_color(j, &d->link_color, why);
 }

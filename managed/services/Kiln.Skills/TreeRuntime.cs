@@ -290,6 +290,7 @@ public static partial class Skills
             }
             TalentNet.Start();
             GameNodeUnlockingHost.Start();
+            GameSkillPoolsRuntime.Start();
             TalentCommands.Start();
             try
             {

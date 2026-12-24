@@ -1351,6 +1351,22 @@ int main() {
               "node A carries level metadata");
     }
 
+    std::puts("== named point pool field (kiln#393)");
+    {
+        NodeDef nd;
+        std::string why;
+        const json nj = json::parse(R"({"guid":"11111111-2222-3333-4444-555555555555","name":"util.node","from":["0x00000001"],"cost":2,"pool":"utility"})");
+        check(parse_node(nj, &nd, &why) && nd.pool == "utility", "parse_node accepts \"pool\" string");
+        EditDef ed;
+        const json ej = json::parse(R"({"node":"0x0000000a","pool":"utility"})");
+        check(parse_edit(ej, &ed, &why) && ed.has_pool && ed.pool == "utility", "parse_edit accepts \"pool\" string");
+        EditDef ed_clear;
+        check(parse_edit(json::parse(R"({"node":"0x0000000a","pool":null})"), &ed_clear, &why) && ed_clear.has_pool && ed_clear.pool.empty(),
+              "parse_edit accepts \"pool\": null to clear back to vanilla points");
+        EditDef ed_bad;
+        check(!parse_edit(json::parse(R"({"node":"0x0000000a","pool":42})"), &ed_bad, &why), "parse_edit rejects non-string \"pool\"");
+    }
+
     std::puts("== nothing to do");
     {
         Built b = build(v.data(), v.size(), none, false, true, false, nullptr, nullptr);

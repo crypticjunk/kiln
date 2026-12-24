@@ -101,6 +101,39 @@ int main() {
     check(!(spent(game_spent, 0, 0, discount(price, 1.0f)) + price <= total), "the game's price: refused as before");
     check(!(spent(game_spent, 0, 0, discount(price, 0.5f)) + price <= total), "half: 1 point more than the player has");
 
+    // kiln#393: named point pool ledger
+    {
+        PoolLedger pl;
+        pl.taken(0x101, 2, "utility", 2, 1);
+        pl.taken(0x102, 3, "utility", 3, 1);
+        pl.taken(0x102, 3, "craft", 3, 2);  // level 2 paid from a second pool
+        check(pl.total_discount() == 8, "pool ledger sums game discounts across pools");
+        check(pl.total_pool_spent("utility") == 5, "pool ledger tracks utility pool independently");
+        check(pl.total_pool_spent("craft") == 3, "pool ledger tracks craft pool independently");
+        check(pl.counted_pool_spent("utility", [](uint32_t n) { return n == 0x102 ? 1 : 1; }) == 5,
+              "counted_pool_spent respects live levels");
+        check(pl.counted_pool_spent("craft", [](uint32_t n) { return n == 0x102 ? 1 : 1; }) == 0,
+              "level 2 not taken excludes craft payment");
+        // unlearning level 2 refunds craft, keeping utility untouched
+        const PoolPayment refunded = pl.given_back(0x102, 1);
+        check(refunded.pool_id == "craft" && refunded.pool_paid == 3 && refunded.discount == 3,
+              "unlearn refunds exact pool and game discount");
+        check(pl.total_pool_spent("craft") == 0 && pl.total_pool_spent("utility") == 5,
+              "remaining pool spent is exact after unlearn");
+        // undo restores the exact pool payment
+        pl.taken(0x102, refunded.discount, refunded.pool_id, refunded.pool_paid, 2);
+        check(pl.total_pool_spent("craft") == 3 && pl.total_discount() == 8, "unlearn-undo restores pool row");
+        // flat rows round-trip (saved & reloaded even after a pool mod is removed)
+        const auto prows = pl.rows();
+        PoolLedger pl2;
+        pl2.assign(prows.data(), prows.size());
+        check(pl2.total_discount() == 8 && pl2.total_pool_spent("utility") == 5 && pl2.total_pool_spent("craft") == 3,
+              "pool ledger rows round-trip");
+        // respec clears every pool
+        pl2.clear();
+        check(pl2.empty() && pl2.total_discount() == 0 && pl2.total_pool_spent("utility") == 0, "pool clear");
+    }
+
     if (g_fail) {
         std::printf("test_cost_ledger: %d failure(s)\n", g_fail);
         return 1;

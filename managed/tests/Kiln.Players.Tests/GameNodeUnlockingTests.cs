@@ -8,7 +8,7 @@ namespace Kiln.PlayerTests;
 
 public sealed class GameNodeUnlockingTests : IDisposable
 {
-    public void Dispose()
+    public unsafe void Dispose()
     {
         GameNodeUnlockingHost.ResetForTests();
         SkillsNative.UseForTests(null);

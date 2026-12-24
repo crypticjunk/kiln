@@ -128,6 +128,7 @@ internal static unsafe class GameShadow
             return;
         }
         GameNodeUnlockingHost.TickServer();
+        GameSkillPoolsRuntime.TickServer();
         if (t->ShadowOn() == 0)
         {
             TickShadowOffCore(serverSide: true, _lastBridgesActive == true ? SkillsNative.BridgesActive() : null,

@@ -2007,6 +2007,105 @@ void kiln393_pre_unlock_guard_allows_cancels_and_respects_force() {
     CHECK(t_set_unlock_guard(1, nullptr, nullptr) == KILN_OK);
     CHECK(gf_subs.empty() && !g_shadow_active.server());
 }
+
+// kiln#393 (b): named point pools count each pool on its own across unlock, unlearn, respec, shadow nodes,
+// Progression.Unlock (cost_unlock), and keep players' learned skills safe at LoginCheck even when a pool is removed.
+void kiln393_named_pools_unlock_unlearn_respec_and_removed_pool_save_safety() {
+    set_tree({}, {});
+    t_cost_wait(0);
+    t_cost_forget(KILN_WORLD_SERVER, kPlayer);
+    t_cost_forget(KILN_WORLD_SERVER, kOther);
+    init(&api, 1);
+    set_native_cost(&native_node);
+    CHECK(gf_subs.empty() && !g_shadow_active.server());
+
+    // Define pool "utility" and assign native node A (cost 2) and shadow node S (cost 3, max 2) to it.
+    CHECK(t_pool_define(kstr("utility"), kstr("Utility")) == KILN_OK);
+    CHECK(t_pool_set_node(A, kstr("utility")) == KILN_OK);
+    constexpr uint32_t S = 0x66660001u;
+    set_tree({ShadowNode{S, 3, 2, 256, {{A, true}}, {}, false}}, {});
+    CHECK(t_pool_set_node(S, kstr("utility")) == KILN_OK);
+
+    Player p;
+    fresh(p, kPlayer);
+    CHECK(t_pool_set_total(KILN_WORLD_SERVER, kPlayer, kstr("utility"), 5) == KILN_OK);
+
+    // Unlock A (cost 2) through the game's unlock flow:
+    // Reachable notes pending game_discount = 2; PointsSpent returns -2 so spent + 2 == 0 <= 0 (works with 0 vanilla points!).
+    p.rebuild();
+    CHECK(hk_reach(A, p.ui, TREE));
+    const int32_t check_spent = hk_spent(p.ui, p.ui + 0x20, TREE);
+    CHECK(check_spent + 2 == 0);
+    CHECK(hk_set(A, p.list, true, TREE));
+    // Vanilla PointsSpent stays 0 (pool paid for A!), utility pool spent is 2.
+    CHECK(spent(p) == 0);
+    int32_t u_spent = -1;
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 2);
+
+    // Unlock shadow node S level 1 (cost 3): utility spent becomes 5/5, vanilla PointsSpent stays 0.
+    p.rebuild();
+    CHECK(hk_reach(S, p.ui, TREE));
+    CHECK(hk_spent(p.ui, p.ui + 0x20, TREE) + 3 == 0);
+    CHECK(hk_set(S, p.list, true, TREE));
+    CHECK(spent(p) == 0);
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 5);
+
+    // Attempting S level 2 (needs 3, 0 available in utility) is refused with a clear reason naming the pool!
+    p.rebuild();
+    CHECK(hk_reach(S, p.ui, TREE));
+    CHECK(!hk_set(S, p.list, true, TREE));
+    char why[192] = {};
+    size_t wlen = 0;
+    CHECK(t_last_unlock_refusal(why, sizeof why, &wlen) == KILN_OK);
+    CHECK(std::string(why).find("Utility") != std::string::npos && std::string(why).find("needs 3") != std::string::npos);
+    CHECK(level_of(key_of(KILN_WORLD_SERVER, kPlayer), S) == 1);
+
+    // Unlock vanilla node B (cost 3, no pool): vanilla PointsSpent becomes 3, utility spent stays 5.
+    CHECK(game_unlock(p, B) == 0);
+    CHECK(spent(p) == 3);
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 5);
+
+    // Unlearn shadow node S: utility spent drops 5 -> 2 (refunded to utility), vanilla stays 3.
+    CHECK(hk_set(S, p.list, false, TREE));
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 2);
+    CHECK(spent(p) == 3);
+
+    // Progression.Unlock (cost_unlock) charges 0 vanilla points for pool node S and records pool payment!
+    t_scope(KILN_WORLD_SERVER, kPlayer);
+    uint32_t vanilla_charge = 99;
+    CHECK(t_cost_unlock(KILN_WORLD_SERVER, kPlayer, S, TREE, 1, &vanilla_charge) == KILN_OK && vanilla_charge == 0);
+    CHECK(hk_set(S, p.list, true, TREE));
+    t_scope(0, 0);
+    CHECK(spent(p) == 3);
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 5);
+
+    // Save/load pool ledger and REMOVE the pool (simulating uninstalling the pool mod!):
+    // Native node A MUST remain discounted during LoginCheck so the game never wipes the player's tree!
+    KilnSkillsPoolPaid saved[16] = {};
+    uint32_t scount = 0;
+    CHECK(t_pool_paid(KILN_WORLD_SERVER, kPlayer, saved, 16, &scount) == KILN_OK && scount == 2);
+    CHECK(t_pool_remove(kstr("utility")) == KILN_OK);
+    CHECK(t_pool_forget(KILN_WORLD_SERVER, kPlayer) == KILN_OK);
+    // Simulate reload on join with 0 defined pools:
+    CHECK(t_pool_paid_set(KILN_WORLD_SERVER, kPlayer, saved, scount) == KILN_OK);
+    native_costs_only(true);  // inside LoginCheck: native nodes only
+    p.rebuild();
+    // Native nodes unlocked are A (cost 2, pool-paid -> discounted by 2) + B (cost 3, vanilla) => LoginCheck sees 3!
+    CHECK(hk_spent(p.ui, p.ui + 0x20, TREE) == 3);
+    native_costs_only(false);
+
+    // Progression.Respec (t_reset) clears shadow levels AND pool ledger so all pools return to 0!
+    uint32_t cleared_levels = 0;
+    CHECK(shadow::t_reset(KILN_WORLD_SERVER, kPlayer, &cleared_levels) == KILN_OK && cleared_levels == 1);
+    CHECK(t_pool_spent(KILN_WORLD_SERVER, kPlayer, kstr("utility"), &u_spent) == KILN_OK && u_spent == 0);
+    CHECK(t_pool_paid(KILN_WORLD_SERVER, kPlayer, saved, 16, &scount) == KILN_OK && scount == 0);
+
+    // Clean up
+    set_tree({}, {});
+    CHECK(t_pool_wait(0) == KILN_OK);
+    CHECK(t_pool_forget(KILN_WORLD_SERVER, kPlayer) == KILN_OK);
+    CHECK(gf_subs.empty() && !g_shadow_active.server());
+}
 }  // namespace
 }  // namespace kiln::skills::shadow
 
@@ -2040,6 +2139,7 @@ int main() {
     kiln395_a_known_bridge_still_holds_and_the_other_answers_stand();
     kiln395_a_no_of_the_join_check_takes_out_only_what_is_not_linked();
     kiln393_pre_unlock_guard_allows_cancels_and_respects_force();
+    kiln393_named_pools_unlock_unlearn_respec_and_removed_pool_save_safety();
     std::printf("test_unlock_cost: %d PASS, %d FAIL\n", pass, fail);
     return fail ? 1 : 0;
 }

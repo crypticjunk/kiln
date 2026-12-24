@@ -111,6 +111,41 @@ internal static unsafe class SkillsNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct PoolPaid
+    {
+        public uint Node;
+        public ushort Discount, PoolPaidPoints;
+        public fixed byte PoolId[64];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ClientPool
+    {
+        public fixed byte PoolId[64];
+        public fixed byte DisplayName[64];
+        public int Total, Spent;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Table10Pools
+    {
+        public Table10Guard Guard;
+        public delegate* unmanaged[Cdecl]<NativeText, NativeText, int> PoolDefine;
+        public delegate* unmanaged[Cdecl]<NativeText, int> PoolRemove;
+        public delegate* unmanaged[Cdecl]<uint, NativeText, int> PoolSetNode;
+        public delegate* unmanaged[Cdecl]<uint, byte*, nuint, nuint*, int> PoolNodeOf;
+        public delegate* unmanaged[Cdecl]<uint, uint, NativeText, int, int> PoolSetTotal;
+        public delegate* unmanaged[Cdecl]<uint, uint, NativeText, int*, int> PoolSpent;
+        public delegate* unmanaged[Cdecl]<uint, uint, PoolPaid*, uint, uint*, int> PoolPaidGet;
+        public delegate* unmanaged[Cdecl]<uint, uint, PoolPaid*, uint, int> PoolPaidSet;
+        public delegate* unmanaged[Cdecl]<int, int> PoolWait;
+        public delegate* unmanaged[Cdecl]<uint, uint, int> PoolForget;
+        public delegate* unmanaged[Cdecl]<ClientPool*, uint, int, int> PoolClientSet;
+        public delegate* unmanaged[Cdecl]<ulong> PoolSeq;
+        public delegate* unmanaged[Cdecl]<uint*, long*, int> HoveredNode;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct ShadowEntry
     {
         public uint Node;
@@ -393,6 +428,10 @@ public sealed class GameNodeDefinition
     /// supplies a default for its section. The page keeps the link state and intensity, and its alpha when
     /// this colour has alpha 255. See <see cref="SkillTreeCanvas.LinkColorsCapability"/>.</summary>
     public Color? LinkColor { get; init; }
+    /// <summary>Named point pool (<see cref="GameTree.DefinePool"/>) that pays for this node instead of vanilla skill
+    /// points, or null for the game's own skill points. When the pool is absent (mod removed), the node stays learned
+    /// and falls back to vanilla points cleanly. Since 1.0 (kiln#393).</summary>
+    public string? Pool { get; init; }
 
     /// <summary>This node's id in the game (FNV-1a of the GUID's bytes).</summary>
     public uint Id => Fnv(Guid.ToByteArray());
@@ -426,6 +465,7 @@ public sealed class GameNodeDefinition
         if (Entry) j["entry"] = true;
         if (Color is { } col) j["color"] = ColorJson(col);
         if (LinkColor is { } link) j["linkColor"] = ColorJson(link);
+        if (!string.IsNullOrWhiteSpace(Pool)) j["pool"] = Pool.Trim();
         if (Icon is { } ic) j["icon"] = ic.ToString();
         if (IconFile is not null) j["iconFile"] = IconFile;
         if (Texts is { Count: > 0 }) j["texts"] = TextsJson(Texts);

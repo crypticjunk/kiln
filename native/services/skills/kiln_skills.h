@@ -168,6 +168,22 @@ typedef int32_t(KILN_CALL* KilnSkillsUnlockGuardFn)(uint32_t world, KilnEntity e
                                                     uint8_t current_level, uint8_t max_level, uint16_t cost,
                                                     uint8_t is_shadow, char* reason_buf, size_t reason_cap, void* user);
 
+/* One level of a game-tree node paid from a named point pool (1.0, kiln#393). */
+typedef struct KilnSkillsPoolPaid {
+    uint32_t node;
+    uint16_t discount;
+    uint16_t pool_paid;
+    char pool_id[64];
+} KilnSkillsPoolPaid;
+
+/* Remote client view of one named point pool (1.0, kiln#393). */
+typedef struct KilnSkillsClientPool {
+    char pool_id[64];
+    char display_name[64];
+    int32_t total;
+    int32_t spent;
+} KilnSkillsClientPool;
+
 typedef struct KilnSkillsApi {
     KilnServiceHeader header; /* { sizeof(KilnSkillsApi), KILN_SKILLS_VERSION } */
     KilnResult(KILN_CALL* status)(KilnSkillsStatus* out);
@@ -342,6 +358,22 @@ typedef struct KilnSkillsApi {
     /* Thread-local force scope: while > 0, NodeSet(unlock=true) skips the pre-unlock guard and pool affordability check
      * (used by Progression.Unlock(..., force: true) and unlearn-undo). Any thread. Appended (1.0, kiln#393). */
     KilnResult(KILN_CALL* unlock_force_scope)(int32_t on);
+    /* ---- named point pools for game-tree nodes (1.0, kiln#393). Appended: check header.size before use. */
+    KilnResult(KILN_CALL* pool_define)(KilnStr pool_id, KilnStr display_name);
+    KilnResult(KILN_CALL* pool_remove)(KilnStr pool_id);
+    KilnResult(KILN_CALL* pool_set_node)(uint32_t node, KilnStr pool_id);
+    KilnResult(KILN_CALL* pool_node_of)(uint32_t node, char* buf, size_t cap, size_t* out_len);
+    KilnResult(KILN_CALL* pool_set_total)(uint32_t world, KilnEntity entity, KilnStr pool_id, int32_t total);
+    KilnResult(KILN_CALL* pool_spent)(uint32_t world, KilnEntity entity, KilnStr pool_id, int32_t* out_spent);
+    KilnResult(KILN_CALL* pool_paid)(uint32_t world, KilnEntity entity, KilnSkillsPoolPaid* out, uint32_t capacity,
+                                     uint32_t* out_count);
+    KilnResult(KILN_CALL* pool_paid_set)(uint32_t world, KilnEntity entity, const KilnSkillsPoolPaid* rows, uint32_t count);
+    KilnResult(KILN_CALL* pool_wait)(int32_t on);
+    KilnResult(KILN_CALL* pool_forget)(uint32_t world, KilnEntity entity);
+    KilnResult(KILN_CALL* pool_client_set)(const KilnSkillsClientPool* pools, uint32_t count, int32_t total_discount);
+    uint64_t(KILN_CALL* pool_seq)(void);
+    /* Client SKILLS page: last hovered node id (observed by look.cpp hk_tooltip) and age in ms. Appended (1.0, kiln#393). */
+    KilnResult(KILN_CALL* hovered_node)(uint32_t* out_node, int64_t* out_age_ms);
 } KilnSkillsApi;
 
 #ifdef __cplusplus

@@ -245,11 +245,15 @@ std::atomic<bool> g_cost_any{false};      // a factor or a record exists (one lo
 // The game's join check waits for a player's record (login_waits): Kiln.Rules turns it on (cost_wait), and so does any
 // factor or saved record given. Keys whose record was given since their player joined; join checks waiting, by list.
 std::atomic<bool> g_cost_wait{false};
+std::atomic<bool> g_pool_any{false};         // kiln#393: named pool defined, player pool record/total, or client pool state
+std::atomic<bool> g_client_pool_any{false};  // kiln#393: remote client has named pools or pool discount
+std::atomic<bool> g_pool_wait{false};        // kiln#393: LoginCheck waits for player's saved pool payment ledger
 detail::ShadowActiveFlags g_shadow_active;  // packed acquire/release gate for pre_server() and pre_client()
 std::atomic<bool> g_server_scan_stale{false};  // set on server active -> idle so re-activation runs a fresh scan
 void sync_shadow_active_locked();
 std::mutex g_wait_mu;
 std::unordered_set<uint64_t> g_given;
+std::unordered_set<uint64_t> g_pool_given;          // kiln#393: players whose saved pool ledger was delivered
 std::unordered_set<uint64_t> g_recorded;            // the players' records' entities (pre_server): joined players
 std::unordered_map<uintptr_t, uint64_t> g_waiting;  // UnlockedSkillNodes address -> since (GetTickCount64)
 struct ShadowWait {
@@ -262,6 +266,7 @@ constexpr uint64_t kWaitMs = 10000;                 // a joined player's record 
 constexpr uint64_t kShadowWaitMs = 5000;            // carried gameShadow (local store ~40 ms; sidecar / CharOffer ~1-2 s)
 constexpr uint64_t kUnmappedMs = 1000;              // a list no player is mapped to yet (the next Pre maps it)
 std::atomic<uint64_t> g_cost_seq{0};      // every change of a record
+std::atomic<uint64_t> g_pool_seq{0};      // kiln#393: every change of any player's pool ledger
 std::atomic<float> g_client_factor{1.0f}; // a game client's own player, as the server said (rules channel)
 std::atomic<int32_t> g_client_fixed{0};   // the server's count of that player's record
 // The game's unlock handler asks Reachable (the link check), then PointsSpent + the node's price <= total (the cost
@@ -286,6 +291,26 @@ struct GivenBack {  // an unlearn's discount, kept for the game's undo (it sets 
     uint16_t discount = 0;
 };
 thread_local GivenBack t_given_back;
+// kiln#393: named point pools thread-local unlock/unlearn notes (same lifecycle as t_pending / t_given_back).
+struct PendingPoolUnlock {
+    bool on = false;
+    uint64_t key = 0;
+    uint32_t node = 0;
+    uint16_t game_discount = 0;
+    uint16_t pool_paid = 0;
+    std::string pool_id;
+    std::string display_name;
+    bool counted = false;
+};
+thread_local PendingPoolUnlock t_pending_pool;
+thread_local PendingPoolUnlock t_kiln_pool_unlock;
+struct PoolGivenBack {
+    bool on = false;
+    uint64_t key = 0;
+    uint32_t node = 0;
+    cost::PoolPayment payment;
+};
+thread_local PoolGivenBack t_pool_given_back;
 // kiln#395: the node this thread's last NodeSet unlearned, for the connectivity check that follows it in the game's unlearn (and in
 // kiln.progression's): on a tree with unseen nodes that check has to know what was taken (save_repair.h unseen_verdict).
 struct Unlearned {
@@ -306,6 +331,9 @@ void drop_stale_notes() {
     t_pending.on = false;
     t_given_back.on = false;
     t_kiln_unlock.on = false;
+    t_pending_pool.on = false;
+    t_pool_given_back.on = false;
+    t_kiln_pool_unlock.on = false;
     t_unlearned = {};
 }
 
@@ -331,6 +359,96 @@ uint8_t level_of(uint64_t key, uint32_t id) {
 
 std::atomic<uint64_t> g_client_key{0};
 Pub<CostSnap> g_cost;
+
+// ---- named point pools (1.0, kiln#393) ----
+struct PoolDefsSnap {
+    std::unordered_map<std::string, std::string> defined;    // pool_id -> display_name
+    std::unordered_map<uint32_t, std::string> tree_nodes;    // from skills/*.json "pool"
+    std::unordered_map<uint32_t, std::string> code_nodes;    // from pool_set_node (empty string clears override)
+};
+struct PoolEntry {
+    std::unordered_map<std::string, int32_t> totals;         // pool_id -> player's total budget
+    cost::PoolLedger ledger;
+};
+struct PoolSnap {
+    std::unordered_map<uint64_t, PoolEntry> m;
+};
+struct ClientPoolInfo {
+    std::string display_name;
+    int32_t total = 0;
+    int32_t spent = 0;
+};
+struct ClientPoolSnap {
+    std::unordered_map<std::string, ClientPoolInfo> pools;
+    int32_t discount = 0;
+};
+Pub<PoolDefsSnap> g_pool_defs;
+Pub<PoolSnap> g_pools;
+Pub<ClientPoolSnap> g_client_pools;
+
+const PoolEntry* pool_of(uint64_t key) {
+    if (!key) return nullptr;
+    const PoolSnap* s = g_pools.get();
+    if (!s) return nullptr;
+    auto it = s->m.find(key);
+    return it == s->m.end() ? nullptr : &it->second;
+}
+
+std::string raw_pool_of(uint32_t node) {
+    const PoolDefsSnap* ds = g_pool_defs.get();
+    if (!ds) return {};
+    if (auto it = ds->code_nodes.find(node); it != ds->code_nodes.end()) return it->second;
+    if (auto it = ds->tree_nodes.find(node); it != ds->tree_nodes.end()) return it->second;
+    return {};
+}
+
+bool client_side(uint64_t key);
+
+bool active_pool_of(uint64_t key, uint32_t node, std::string* out_id, std::string* out_display) {
+    const std::string pid = raw_pool_of(node);
+    if (pid.empty()) return false;
+    if (client_side(key)) {
+        const ClientPoolSnap* cp = g_client_pools.get();
+        if (cp) {
+            if (auto it = cp->pools.find(pid); it != cp->pools.end()) {
+                if (out_id) *out_id = pid;
+                if (out_display) *out_display = it->second.display_name.empty() ? pid : it->second.display_name;
+                return true;
+            }
+        }
+    }
+    const PoolDefsSnap* ds = g_pool_defs.get();
+    if (!ds) return false;
+    auto it = ds->defined.find(pid);
+    if (it == ds->defined.end()) return false;
+    if (out_id) *out_id = pid;
+    if (out_display) *out_display = it->second.empty() ? pid : it->second;
+    return true;
+}
+
+void update_pool_any_locked() {
+    const PoolDefsSnap* ds = g_pool_defs.get();
+    const PoolSnap* ps = g_pools.get();
+    const ClientPoolSnap* cp = g_client_pools.get();
+    const bool has_client = cp && (!cp->pools.empty() || cp->discount != 0);
+    const bool has_server = (ds && !ds->defined.empty()) || (ps && !ps->m.empty());
+    g_client_pool_any.store(has_client, std::memory_order_release);
+    g_pool_any.store(has_server || has_client, std::memory_order_release);
+    sync_shadow_active_locked();
+}
+
+template <class F>
+bool pool_edit_locked(uint64_t key, F&& f, bool bump_seq = true) {
+    const PoolSnap* cur = g_pools.get();
+    auto next = std::make_unique<PoolSnap>(cur ? *cur : PoolSnap{});
+    PoolEntry& e = next->m[key];
+    if (!f(e)) return false;
+    if (e.totals.empty() && e.ledger.empty()) next->m.erase(key);
+    g_pools.publish(std::move(next));
+    update_pool_any_locked();
+    if (bump_seq) g_pool_seq.fetch_add(1, std::memory_order_release);
+    return true;
+}
 
 const CostEntry* cost_of(uint64_t key) {
     if (!key) return nullptr;
@@ -455,7 +573,10 @@ void sync_shadow_active_locked() {
     const bool cost_any = g_cost_any.load(std::memory_order_relaxed);
     const bool cost_wait = g_cost_wait.load(std::memory_order_relaxed);
     const bool guard_on = g_guard_on.load(std::memory_order_relaxed);
-    g_shadow_active.sync(any, cost_any, cost_wait, guard_on, false);
+    const bool pool_any = g_pool_any.load(std::memory_order_relaxed);
+    const bool pool_wait = g_pool_wait.load(std::memory_order_relaxed);
+    const bool client_pool = g_client_pool_any.load(std::memory_order_relaxed);
+    g_shadow_active.sync(any, cost_any, cost_wait, guard_on || pool_any || pool_wait, client_pool);
     bool owners_dirty = false;
     if (was_server && !g_shadow_active.server()) {
         // Active -> idle: drop stale server component addresses immediately and force a fresh scan on re-activation.
@@ -586,6 +707,7 @@ void on_reach_before(gf::skills::reachable::BeforeEvent& ev) {
     // unlock through the game's handler starts here, so a discount given back earlier can never ride on it
     drop_stale_notes();
     t_given_back.on = false;
+    t_pool_given_back.on = false;
     if (g_any.load(std::memory_order_relaxed)) {
         const NodesSnap* ns = g_nodes.get();
         auto it = ns ? ns->m.find(ev.nodeId) : decltype(ns->m.end()){};
@@ -654,13 +776,30 @@ void on_reach_after(gf::skills::reachable::AfterEvent& ev) {
             }
         }
     }
-    if (!g_cost_any.load(std::memory_order_relaxed)) return;
+    const bool has_cost = g_cost_any.load(std::memory_order_relaxed);
+    const bool has_pool = g_pool_any.load(std::memory_order_relaxed);
+    if (!has_cost && !has_pool) return;
     t_pending.on = false;
+    t_pending_pool.on = false;
     // only the game's own unlock handler (Reachable's one call site): never Kiln's queries (t_is_unlocked) or its scoped
     // calls (kiln.progression: its plan on scratch copies, its own unlock, which notes through cost_unlock instead)
     if (!ev.result() || t_scope_key || t_kiln_query) return;
-    PendingUnlock p;
-    if (unlock_note(owner_of(ev.uiMasks), ev.nodeId, ev.tree, &p)) t_pending = p;
+    const uint64_t key = owner_of(ev.uiMasks);
+    if (!key) return;
+    if (has_pool) {
+        std::string pid, pname;
+        if (active_pool_of(key, ev.nodeId, &pid, &pname)) {
+            const uint16_t price = price_of(ev.nodeId, ev.tree);
+            const float f = factor_of(key, cost_of(key));
+            const uint16_t charge = cost::paid(price, f);
+            t_pending_pool = PendingPoolUnlock{true, key, ev.nodeId, price, charge, std::move(pid), std::move(pname), false};
+            return;
+        }
+    }
+    if (has_cost) {
+        PendingUnlock p;
+        if (unlock_note(key, ev.nodeId, ev.tree, &p)) t_pending = p;
+    }
 }
 
 // kiln#323: combined native + shadow connectivity for the game's TreeConnected(ui, tree) (unlearn and LoginCheck).
@@ -736,6 +875,9 @@ struct NodeSetFrame {
     PendingUnlock p;
     GivenBack g;
     PendingUnlock k;
+    PendingPoolUnlock pp;
+    PoolGivenBack pg;
+    PendingPoolUnlock kp;
     uint64_t key = 0;
     bool scoped = false;
 };
@@ -745,6 +887,54 @@ struct NodeSetStack {
     size_t depth = 0;
 };
 thread_local NodeSetStack t_node_set;
+
+// Checks whether `key` has enough points in `node`'s active named pool to unlock one level costing `node_cost`.
+// Returns true if the node is not in an active pool or the player can afford it; false with `out_reason` on shortage.
+bool check_pool_afford(uint64_t key, uint32_t node, const void* unlocked, uint16_t node_cost, std::string* out_reason) {
+    if (!g_pool_any.load(std::memory_order_acquire) || !key) return true;
+    std::string pid, pname;
+    if (!active_pool_of(key, node, &pid, &pname)) return true;
+    const float f = factor_of(key, cost_of(key));
+    const uint16_t charge = cost::paid(node_cost, f);
+    if (charge == 0) return true;
+    if (client_side(key)) {
+        const ClientPoolSnap* cp = g_client_pools.get();
+        if (cp) {
+            if (auto it = cp->pools.find(pid); it != cp->pools.end()) {
+                if (static_cast<int64_t>(it->second.spent) + charge > it->second.total) {
+                    const int64_t avail = it->second.total > it->second.spent ? static_cast<int64_t>(it->second.total) - it->second.spent : 0;
+                    *out_reason = "Not enough " + pname + " points (needs " + std::to_string(charge) + ", " + std::to_string(avail) + " available)";
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    const PoolEntry* pe = pool_of(key);
+    int64_t total = 0;
+    if (pe) {
+        if (auto it = pe->totals.find(pid); it != pe->totals.end()) total = it->second;
+    }
+    int64_t used = 0;
+    if (pe && !pe->ledger.empty()) {
+        uint32_t list_ids[256];
+        uint8_t list_levels[256];
+        int list_slots = 0;
+        const bool have_list = read_unlocked_list(unlocked, list_ids, list_levels, 256, &list_slots);
+        const NodesSnap* ns = g_nodes.get();
+        used = pe->ledger.counted_pool_spent(pid, [&](uint32_t id) -> int64_t {
+            if (ns && ns->m.count(id)) return level_of(key, id);
+            if (!have_list) return 255;
+            for (int i = 0; i < list_slots; ++i)
+                if (list_ids[i] == id) return list_levels[i] >> 5;
+            return 0;
+        });
+    }
+    if (used + charge <= total) return true;
+    const int64_t avail = total > used ? total - used : 0;
+    *out_reason = "Not enough " + pname + " points (needs " + std::to_string(charge) + ", " + std::to_string(avail) + " available)";
+    return false;
+}
 
 void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
     drop_stale_notes();
@@ -757,16 +947,23 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
     f.p = t_pending;
     f.g = t_given_back;
     f.k = t_kiln_unlock;
+    f.pp = std::move(t_pending_pool);
+    f.pg = std::move(t_pool_given_back);
+    f.kp = std::move(t_kiln_pool_unlock);
     t_pending.on = false;
     t_given_back.on = false;
     t_kiln_unlock.on = false;
+    t_pending_pool.on = false;
+    t_pool_given_back.on = false;
+    t_kiln_pool_unlock.on = false;
     t_unlearned = {};
     // Attribution belongs to this invocation, like the consumed note: a downstream hook may re-enter a scoped query
     // before the game's setter returns. Its scope changes must not lose this unlock's already-checked discount.
     f.key = owner_of(ev.unlocked);
     f.scoped = t_scope_key != 0;
     t_last_refusal.clear();
-    const bool is_undo = f.g.on && f.g.key == f.key && f.g.node == ev.nodeId;
+    const bool is_undo = (f.g.on && f.g.key == f.key && f.g.node == ev.nodeId) ||
+                         (f.pg.on && f.pg.key == f.key && f.pg.node == ev.nodeId);
 
     if (g_any.load(std::memory_order_relaxed)) {
         const NodesSnap* ns = g_nodes.get();
@@ -780,12 +977,17 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
                 return;
             }
             const uint8_t max = it->second.max;
-            if (ev.unlock && !is_undo && t_force_unlock == 0 && (key >> 32) == KILN_WORLD_SERVER &&
-                g_guard_on.load(std::memory_order_acquire)) {
+            if (ev.unlock && !is_undo && t_force_unlock == 0) {
                 const uint8_t cur_lv = level_of(key, ev.nodeId);
                 if (max == 0 ? cur_lv < 1 : cur_lv < max) {
                     std::string why;
-                    if (!check_unlock_guard(key, ev.nodeId, cur_lv, max, it->second.cost, true, &why)) {
+                    if (!check_pool_afford(key, ev.nodeId, ev.unlocked, it->second.cost, &why)) {
+                        if ((key >> 32) == KILN_WORLD_SERVER) record_refusal(key, ev.nodeId, why);
+                        ev.cancel(false);
+                        return;
+                    }
+                    if ((key >> 32) == KILN_WORLD_SERVER && g_guard_on.load(std::memory_order_acquire) &&
+                        !check_unlock_guard(key, ev.nodeId, cur_lv, max, it->second.cost, true, &why)) {
                         record_refusal(key, ev.nodeId, why);
                         ev.cancel(false);
                         return;
@@ -837,15 +1039,22 @@ void on_set_before(gf::skills::nodeSet::BeforeEvent& ev) {
         }
     }
     if (t_node_set.depth < NodeSetStack::kCap) t_node_set.frames[t_node_set.depth++] = f;
-    if (ev.unlock && !is_undo && t_force_unlock == 0 && f.key && (f.key >> 32) == KILN_WORLD_SERVER &&
-        g_guard_on.load(std::memory_order_acquire)) {
+    if (ev.unlock && !is_undo && t_force_unlock == 0 && f.key &&
+        (g_pool_any.load(std::memory_order_acquire) ||
+         ((f.key >> 32) == KILN_WORLD_SERVER && g_guard_on.load(std::memory_order_acquire)))) {
         NativeNode nn{};
         const bool have_nn = g_native_node && g_native_node(ev.nodeId, ev.tree, &nn);
         const int raw_cur = list_level(ev.nodeId, static_cast<const uint8_t*>(ev.unlocked));
         const uint8_t cur_lv = raw_cur > 0 ? static_cast<uint8_t>(raw_cur) : 0;
         if (!have_nn || (nn.max == 0 ? cur_lv < 1 : cur_lv < nn.max)) {
             std::string why;
-            if (!check_unlock_guard(f.key, ev.nodeId, cur_lv, have_nn ? nn.max : 0, have_nn ? nn.cost : 0, false, &why)) {
+            if (!check_pool_afford(f.key, ev.nodeId, ev.unlocked, have_nn ? nn.cost : 0, &why)) {
+                if ((f.key >> 32) == KILN_WORLD_SERVER) record_refusal(f.key, ev.nodeId, why);
+                ev.cancel(false);
+                return;
+            }
+            if ((f.key >> 32) == KILN_WORLD_SERVER && g_guard_on.load(std::memory_order_acquire) &&
+                !check_unlock_guard(f.key, ev.nodeId, cur_lv, have_nn ? nn.max : 0, have_nn ? nn.cost : 0, false, &why)) {
                 record_refusal(f.key, ev.nodeId, why);
                 ev.cancel(false);
                 return;
@@ -859,50 +1068,90 @@ void on_set_after(gf::skills::nodeSet::AfterEvent& ev) {
     if (t_node_set.depth == 0) return;
     const NodeSetFrame& top = t_node_set.frames[t_node_set.depth - 1];
     if (top.node_id != ev.nodeId || top.unlocked != ev.unlocked || top.unlock != ev.unlock || top.tree != ev.tree) return;
-    NodeSetFrame f = top;
+    NodeSetFrame f = std::move(t_node_set.frames[t_node_set.depth - 1]);
     --t_node_set.depth;
     if (!ev.unlock && ev.result() && (!ev.cancelled() || f.shadow_handled)) t_unlearned = {f.key, ev.nodeId};
-    if ((ev.cancelled() && !f.shadow_handled) || !ev.result() || !g_cost_any.load(std::memory_order_relaxed)) return;
+    const bool has_cost = g_cost_any.load(std::memory_order_relaxed);
+    const bool has_pool = g_pool_any.load(std::memory_order_relaxed);
+    if ((ev.cancelled() && !f.shadow_handled) || !ev.result() || (!has_cost && !has_pool)) return;
     const uint64_t key = f.key;
-    if (f.scoped) {
-        // kiln.progression's scoped calls write no record (its plan's scratch copy, a forced unlock, its lock), except
-        // its own unlock that cost_unlock noted: recorded exactly as the game's unlock records the level it let through
-        if (!ev.unlock || !(f.k.on && f.k.key == key && f.k.node == ev.nodeId)) return;
-        f.p = f.k;
-    }
     if (!key) return;
-    // the node's level now: the record's rows follow it (a row per level), so rows left by a reset or an unlearn the
-    // hooks never saw (another world, a solo game) are replaced, never added to
     const NodesSnap* ns = g_nodes.get();
     const int level = ns && ns->m.count(ev.nodeId) ? level_of(key, ev.nodeId)
                                                    : list_level(ev.nodeId, static_cast<const uint8_t*>(ev.unlocked));
-    bool cost_changed = false;
-    {
-        std::lock_guard lock(g_mu);
-        if (ev.unlock) {
-            uint16_t d = 0;
-            bool noted = false;
-            if (f.p.on && f.p.key == key && f.p.node == ev.nodeId) d = f.p.discount, noted = true;        // the unlock the cost check let through
-            else if (f.g.on && f.g.key == key && f.g.node == ev.nodeId) d = f.g.discount, noted = true;   // the game undoing an unlearn
-            cost_changed = cost_edit_locked(key, [&](CostEntry& e) {
-                // Kiln's own NodeSet (no Reachable before it) pays the game's price: kept as 0 for a node in the record only
-                if (!noted && !e.ledger.has(ev.nodeId)) return false;
-                e.ledger.taken(ev.nodeId, d, level);
-                return true;
-            });
-        } else {
-            uint16_t d = 0;
-            if (cost_edit_locked(key, [&](CostEntry& e) {
-                    if (!e.ledger.has(ev.nodeId)) return false;
-                    d = e.ledger.given_back(ev.nodeId, level);
+    bool hooks_dirty = false;
+    if (has_cost) {
+        const bool skip_scoped_cost = f.scoped && (!ev.unlock || !(f.k.on && f.k.key == key && f.k.node == ev.nodeId));
+        if (!skip_scoped_cost) {
+            if (f.scoped) f.p = f.k;
+            std::lock_guard lock(g_mu);
+            if (ev.unlock) {
+                uint16_t d = 0;
+                bool noted = false;
+                if (f.p.on && f.p.key == key && f.p.node == ev.nodeId) d = f.p.discount, noted = true;
+                else if (f.g.on && f.g.key == key && f.g.node == ev.nodeId) d = f.g.discount, noted = true;
+                hooks_dirty |= cost_edit_locked(key, [&](CostEntry& e) {
+                    if (!noted && !e.ledger.has(ev.nodeId)) return false;
+                    e.ledger.taken(ev.nodeId, d, level);
                     return true;
-                })) {
-                t_given_back = GivenBack{true, key, ev.nodeId, d};
-                cost_changed = true;
+                });
+            } else {
+                uint16_t d = 0;
+                if (cost_edit_locked(key, [&](CostEntry& e) {
+                        if (!e.ledger.has(ev.nodeId)) return false;
+                        d = e.ledger.given_back(ev.nodeId, level);
+                        return true;
+                    })) {
+                    t_given_back = GivenBack{true, key, ev.nodeId, d};
+                    hooks_dirty = true;
+                }
             }
         }
     }
-    if (cost_changed) sync_shadow_hooks();
+    if (has_pool) {
+        // Record pool unlocks for game unlocks, noted Progression.Unlock, unlearn-undo, and refund on unlearn/Progression.Lock.
+        const bool scoped_unlock_ok = !f.scoped || (f.kp.on && f.kp.key == key && f.kp.node == ev.nodeId) ||
+                                      (f.pg.on && f.pg.key == key && f.pg.node == ev.nodeId);
+        if (ev.unlock && scoped_unlock_ok) {
+            bool noted = false;
+            uint16_t gd = 0, pp = 0;
+            std::string pid;
+            if (f.scoped && f.kp.on && f.kp.key == key && f.kp.node == ev.nodeId) {
+                gd = f.kp.game_discount, pp = f.kp.pool_paid, pid = f.kp.pool_id, noted = true;
+            } else if (f.pp.on && f.pp.key == key && f.pp.node == ev.nodeId) {
+                gd = f.pp.game_discount, pp = f.pp.pool_paid, pid = f.pp.pool_id, noted = true;
+            } else if (f.pg.on && f.pg.key == key && f.pg.node == ev.nodeId) {
+                gd = f.pg.payment.discount, pp = f.pg.payment.pool_paid, pid = f.pg.payment.pool_id, noted = true;
+            } else if (!f.scoped && active_pool_of(key, ev.nodeId, &pid, nullptr)) {
+                const uint16_t price = price_of(ev.nodeId, ev.tree);
+                gd = price;
+                pp = cost::paid(price, factor_of(key, cost_of(key)));
+                noted = true;
+            }
+            std::lock_guard lock(g_mu);
+            hooks_dirty |= pool_edit_locked(key, [&](PoolEntry& e) {
+                if (!noted && !e.ledger.has(ev.nodeId)) return false;
+                e.ledger.taken(ev.nodeId, gd, pid, pp, level);
+                return true;
+            });
+        } else if (!ev.unlock) {
+            cost::PoolPayment refunded{};
+            bool changed = false;
+            {
+                std::lock_guard lock(g_mu);
+                changed = pool_edit_locked(key, [&](PoolEntry& e) {
+                    if (!e.ledger.has(ev.nodeId)) return false;
+                    refunded = e.ledger.given_back(ev.nodeId, level);
+                    return true;
+                });
+            }
+            if (changed) {
+                t_pool_given_back = PoolGivenBack{true, key, ev.nodeId, std::move(refunded)};
+                hooks_dirty = true;
+            }
+        }
+    }
+    if (hooks_dirty) sync_shadow_hooks();
 }
 
 // The record's discounts of the levels a player has taken now (masks and levels: their PlayerSkillsUi); inside the
@@ -911,6 +1160,16 @@ int64_t counted_for(uint64_t key, const CostEntry* e, const uint8_t* masks, cons
     if (!e) return 0;
     const NodesSnap* ns = g_nodes.get();
     return e->ledger.counted([&](uint32_t id) -> int64_t {
+        if (ns && ns->m.count(id)) return t_native_only ? -1 : level_of(key, id);
+        const int l = ui_level(id, masks, levels, tree);
+        return l < 0 ? 255 : l;
+    });
+}
+
+int64_t pool_counted_discount_for(uint64_t key, const PoolEntry* e, const uint8_t* masks, const uint8_t* levels, void* tree) {
+    if (!e || e->ledger.empty()) return 0;
+    const NodesSnap* ns = g_nodes.get();
+    return e->ledger.counted_discount([&](uint32_t id) -> int64_t {
         if (ns && ns->m.count(id)) return t_native_only ? -1 : level_of(key, id);
         const int l = ui_level(id, masks, levels, tree);
         return l < 0 ? 255 : l;
@@ -937,15 +1196,29 @@ void on_spent_after(gf::skills::pointsSpent::AfterEvent& ev) {
             }
         }
     }
-    if (g_cost_any.load(std::memory_order_relaxed)) {
+    const bool has_cost = g_cost_any.load(std::memory_order_relaxed);
+    const bool has_pool = g_pool_any.load(std::memory_order_relaxed);
+    if (has_cost || has_pool) {
         const uint64_t key = owner_of(masks);
         if (key) {
-            const int64_t counted = counted_for(key, cost_of(key), masks, levels, ev.tree);
-            const int64_t fixed = client_side(key) && !t_native_only ? g_client_fixed.load(std::memory_order_relaxed) : 0;
-            int64_t pending = 0;
-            if (t_pending.on && !t_pending.counted && t_pending.key == key && !t_native_only && !t_kiln_query && !t_scope_key) {
-                pending = t_pending.discount;
-                t_pending.counted = true;
+            int64_t counted = 0, fixed = 0, pending = 0;
+            if (has_cost) {
+                counted += counted_for(key, cost_of(key), masks, levels, ev.tree);
+                if (client_side(key) && !t_native_only) fixed += g_client_fixed.load(std::memory_order_relaxed);
+                if (t_pending.on && !t_pending.counted && t_pending.key == key && !t_native_only && !t_kiln_query && !t_scope_key) {
+                    pending += t_pending.discount;
+                    t_pending.counted = true;
+                }
+            }
+            if (has_pool) {
+                counted += pool_counted_discount_for(key, pool_of(key), masks, levels, ev.tree);
+                if (client_side(key) && !t_native_only) {
+                    if (const ClientPoolSnap* cp = g_client_pools.get()) fixed += cp->discount;
+                }
+                if (t_pending_pool.on && !t_pending_pool.counted && t_pending_pool.key == key && !t_native_only && !t_kiln_query && !t_scope_key) {
+                    pending += t_pending_pool.game_discount;
+                    t_pending_pool.counted = true;
+                }
             }
             r = cost::spent(r, counted, fixed, pending);
         }
@@ -989,6 +1262,7 @@ struct ResetFrame {
     int before_saved = -1;
     bool check_any = false;
     bool check_cost = false;
+    bool check_pool = false;
     bool have = false;
     uint8_t* u = nullptr;
     std::vector<uint8_t> before;
@@ -1000,13 +1274,15 @@ void on_reset_before(gf::skills::reset::BeforeEvent& ev) {
     // a pending unlock's discount belongs to the unlock's cost check only, never to a respec's price
     drop_stale_notes();
     t_pending.on = false;
+    t_pending_pool.on = false;
     ResetFrame f;
     f.iter = ev.iter;
     f.paid = ev.paid;
     f.before_saved = ev.paid ? -1 : saved_node_count(iter);
     f.check_any = g_any.load(std::memory_order_relaxed);
     f.check_cost = g_cost_any.load(std::memory_order_relaxed);
-    if (f.check_any || f.check_cost) {
+    f.check_pool = g_pool_any.load(std::memory_order_relaxed);
+    if (f.check_any || f.check_cost || f.check_pool) {
         const size_t bytes = size_t{g_reset_layout.slots} * (sizeof(uint32_t) + sizeof(uint8_t));
         f.before.resize(bytes);
         f.have = copy_list(iter, f.before.data(), &f.u);
@@ -1021,45 +1297,50 @@ void on_reset_after(gf::skills::reset::AfterEvent& ev) {
     t_reset.pop_back();
     if (ev.cancelled()) return;
     auto* iter = static_cast<uint8_t*>(ev.iter);
-    if (f.have && (f.check_any || f.check_cost)) {
+    if (f.have && (f.check_any || f.check_cost || f.check_pool)) {
         const size_t bytes = f.before.size();
         std::vector<uint8_t> after(bytes);
         uint8_t* u2 = nullptr;
         if (copy_list(iter, after.data(), &u2) && u2 == f.u) {
             const bool changed = std::memcmp(f.before.data(), after.data(), bytes) != 0;
             const uint64_t key = owner_of(f.u);
-            if (f.check_any && key) {
-                // done: the list changed, or there was no game node unlocked (nothing to pay for, nothing to change)
-                bool any = false;
+            bool any = false;
+            if ((f.check_any || f.check_pool) && key) {
                 for (uint32_t i = 0; i < g_reset_layout.slots && !any; ++i) {
                     uint32_t id;
                     std::memcpy(&id, f.before.data() + i * sizeof id, sizeof id);
                     any = diagnostic::unlocked_slot(id, f.before[size_t{g_reset_layout.slots} * sizeof(uint32_t) + i]);
                 }
-                if (changed || !any) {
-                    std::lock_guard lock(g_mu);
-                    edit_locked(key, [&](Levels& lv) {
-                        if (lv.empty()) return false;
-                        const uint8_t reason = ev.paid ? KILN_SKILLS_SHADOW_RESET : KILN_SKILLS_SHADOW_LOGIN;
-                        for (auto& [id, l] : lv) record_locked(key, id, l, 0, reason);
-                        lv.clear();
-                        return true;
-                    });
-                }
             }
+            if (f.check_any && key && (changed || !any)) {
+                std::lock_guard lock(g_mu);
+                edit_locked(key, [&](Levels& lv) {
+                    if (lv.empty()) return false;
+                    const uint8_t reason = ev.paid ? KILN_SKILLS_SHADOW_RESET : KILN_SKILLS_SHADOW_LOGIN;
+                    for (auto& [id, l] : lv) record_locked(key, id, l, 0, reason);
+                    lv.clear();
+                    return true;
+                });
+            }
+            bool hooks_dirty = false;
             if (f.check_cost && changed && key) {
                 // a respec, or the join check's free reset: nothing is taken any more, so nothing was paid either
-                bool cost_changed = false;
-                {
-                    std::lock_guard lock(g_mu);
-                    cost_changed = cost_edit_locked(key, [](CostEntry& e) {
-                        if (e.ledger.empty()) return false;
-                        e.ledger.clear();
-                        return true;
-                    });
-                }
-                if (cost_changed) sync_shadow_hooks();
+                std::lock_guard lock(g_mu);
+                hooks_dirty |= cost_edit_locked(key, [](CostEntry& e) {
+                    if (e.ledger.empty()) return false;
+                    e.ledger.clear();
+                    return true;
+                });
             }
+            if (f.check_pool && (changed || !any) && key) {
+                std::lock_guard lock(g_mu);
+                hooks_dirty |= pool_edit_locked(key, [](PoolEntry& e) {
+                    if (e.ledger.empty()) return false;
+                    e.ledger.clear();
+                    return true;
+                });
+            }
+            if (hooks_dirty) sync_shadow_hooks();
         }
     }
     if (diagnostic::reset_cleared(f.before_saved, ev.paid ? -1 : saved_node_count(iter)))
@@ -1186,7 +1467,8 @@ void sync_shadow_hooks_locked() {
     const bool want_any = g_any.load(std::memory_order_acquire) || g_tree_hold;
     const bool want_cost = g_cost_any.load(std::memory_order_acquire);
     const bool want_guard = g_guard_on.load(std::memory_order_acquire);
-    const bool want_core = lvl >= 1 && (want_any || want_cost || want_guard);
+    const bool want_pool = g_pool_any.load(std::memory_order_acquire);
+    const bool want_core = lvl >= 1 && (want_any || want_cost || want_guard || want_pool);
     const bool want_conn = want_core && want_any && g_bridges_sym.load(std::memory_order_acquire) &&
                            !g_conn_faulted.load(std::memory_order_acquire);
     const bool want_ui = lvl >= 2 && want_any;
@@ -1316,6 +1598,12 @@ bool init(const KilnApi* api, KilnOwner owner) {
         std::lock_guard lock(g_mu);
         g_guard_on.store(false, std::memory_order_release);
         g_guard.publish(std::make_unique<GuardSnap>());
+        g_pool_any.store(false, std::memory_order_release);
+        g_client_pool_any.store(false, std::memory_order_release);
+        g_pool_wait.store(false, std::memory_order_release);
+        g_pool_defs.publish(std::make_unique<PoolDefsSnap>());
+        g_pools.publish(std::make_unique<PoolSnap>());
+        g_client_pools.publish(std::make_unique<ClientPoolSnap>());
         sync_shadow_active_locked();
     }
     {
@@ -1597,7 +1885,8 @@ void pre_server() {
         g_shadow_waiting.clear();
     }
     WorldOps ops;
-    const bool want_recorded = g_cost_wait.load(std::memory_order_acquire) || g_any.load(std::memory_order_acquire);
+    const bool want_recorded = g_cost_wait.load(std::memory_order_acquire) || g_pool_wait.load(std::memory_order_acquire) ||
+                               g_any.load(std::memory_order_acquire);
     std::vector<KilnEntity> players, recorded;
     {
         std::lock_guard scan(g_scan_mu);
@@ -1648,24 +1937,28 @@ void server_world_stopping() {
     // the next world's players are other entities: each join check waits for its own record again
     std::lock_guard wait(g_wait_mu);
     g_given.clear();
+    g_pool_given.clear();
     g_recorded.clear();
     g_waiting.clear();
     g_shadow_waiting.clear();
 }
 
 bool login_waits(const void* unlocked) {
-    // without the shadow hooks there is no record to wait for (cost_paid_set answers UNAVAILABLE)
-    if (!g_cost_wait.load(std::memory_order_relaxed) || !g_level.load(std::memory_order_relaxed) || !unlocked) return false;
+    // without the shadow hooks there is no record to wait for (cost_paid_set / pool_paid_set answer UNAVAILABLE)
+    const bool want_cost = g_cost_wait.load(std::memory_order_relaxed);
+    const bool want_pool = g_pool_wait.load(std::memory_order_relaxed);
+    if ((!want_cost && !want_pool) || !g_level.load(std::memory_order_relaxed) || !unlocked) return false;
     constexpr uint64_t kGaveUp = ~0ull;
     const uint64_t key = owner_of(unlocked);
     const auto a = reinterpret_cast<uintptr_t>(unlocked);
     const uint64_t now = GetTickCount64();
     std::lock_guard lock(g_wait_mu);
     auto it = g_waiting.find(a);
-    if (key && g_given.count(key)) {
+    const bool ready = key && (!want_cost || g_given.count(key)) && (!want_pool || g_pool_given.count(key));
+    if (ready) {
         if (it != g_waiting.end()) {
             if (it->second != kGaveUp)
-                logf(KILN_LOG_INFO, "skill cost: the game's join check of entity %u waited %llu ms for the player's paid record (Kiln.Rules)",
+                logf(KILN_LOG_INFO, "skill cost: the game's join check of entity %u waited %llu ms for the player's paid record(s)",
                      static_cast<unsigned>(key & 0xffffffffu), static_cast<unsigned long long>(now - it->second));
             g_waiting.erase(it);
         }
@@ -1793,7 +2086,8 @@ KilnResult t_set(uint32_t world, KilnEntity e, const KilnSkillsShadowEntry* in, 
 
 KilnResult t_scope(uint32_t world, KilnEntity e) {
     t_scope_key = e ? key_of(world, e) : 0;
-    t_kiln_unlock.on = false;  // a note never outlives the unlock it was made for
+    t_kiln_unlock.on = false;       // a note never outlives the unlock it was made for
+    t_kiln_pool_unlock.on = false;
     return KILN_OK;
 }
 
@@ -1812,16 +2106,34 @@ KilnResult t_reset(uint32_t world, KilnEntity e, uint32_t* levels) {
     if (!g_level) return KILN_ERR_UNAVAILABLE;
     const uint64_t key = key_of(world, e);
     uint32_t n = 0;
-    std::lock_guard lock(g_mu);
-    edit_locked(key, [&](Levels& lv) {
-        if (lv.empty()) return false;
-        for (auto& [id, l] : lv) {
-            n += l;
-            record_locked(key, id, l, 0, KILN_SKILLS_SHADOW_RESET);
+    bool hooks_dirty = false;
+    {
+        std::lock_guard lock(g_mu);
+        edit_locked(key, [&](Levels& lv) {
+            if (lv.empty()) return false;
+            for (auto& [id, l] : lv) {
+                n += l;
+                record_locked(key, id, l, 0, KILN_SKILLS_SHADOW_RESET);
+            }
+            lv.clear();
+            return true;
+        });
+        if (g_cost_any.load(std::memory_order_relaxed)) {
+            hooks_dirty |= cost_edit_locked(key, [](CostEntry& ce) {
+                if (ce.ledger.empty()) return false;
+                ce.ledger.clear();
+                return true;
+            });
         }
-        lv.clear();
-        return true;
-    });
+        if (g_pool_any.load(std::memory_order_relaxed)) {
+            hooks_dirty |= pool_edit_locked(key, [](PoolEntry& pe) {
+                if (pe.ledger.empty()) return false;
+                pe.ledger.clear();
+                return true;
+            });
+        }
+    }
+    if (hooks_dirty) sync_shadow_hooks();
     if (levels) *levels = n;
     return KILN_OK;
 }
@@ -2046,11 +2358,23 @@ uint64_t t_cost_seq() { return g_cost_seq.load(); }
 KilnResult t_cost_unlock(uint32_t world, KilnEntity e, uint32_t node, void* tree, int32_t note, uint32_t* paid) {
     drop_stale_notes();        // this thread's notes are as of now: the note made below is not taken for a stale one
     t_kiln_unlock.on = false;  // every request replaces the earlier note, including a refused request
+    t_kiln_pool_unlock.on = false;
     if (!paid || !e || !tree) return KILN_ERR_INVALID_ARGUMENT;
     const uint64_t key = key_of(world, e);
     if (note && t_scope_key != key) return KILN_ERR_INVALID_ARGUMENT;
     if (!g_level) return KILN_ERR_UNAVAILABLE;
     const uint16_t price = price_of(node, tree);
+    if (g_pool_any.load(std::memory_order_relaxed)) {
+        std::string pid, pname;
+        if (active_pool_of(key, node, &pid, &pname)) {
+            *paid = 0;  // paid from named pool, 0 vanilla skill points charged
+            if (note) {
+                const uint16_t charge = cost::paid(price, factor_of(key, cost_of(key)));
+                t_kiln_pool_unlock = PendingPoolUnlock{true, key, node, price, charge, std::move(pid), std::move(pname), false};
+            }
+            return KILN_OK;
+        }
+    }
     PendingUnlock p;
     const bool noted = unlock_note(key, node, tree, &p);
     *paid = static_cast<uint32_t>(price - (noted ? std::min(p.discount, price) : uint16_t{0}));
@@ -2124,6 +2448,260 @@ KilnResult t_unlock_force_scope(int32_t on) {
     else if (t_force_unlock > 0) --t_force_unlock;
     return KILN_OK;
 }
+
+// ---- named point pools table implementation (1.0, kiln#393) ----
+namespace {
+std::string ks_to_str(KilnStr s) { return s.ptr && s.len ? std::string(s.ptr, s.len) : std::string(); }
+template <size_t N>
+void put_str_fixed(char (&dst)[N], std::string_view s) {
+    size_t n = std::min(s.size(), N - 1);
+    while (n > 0 && n < s.size() && (static_cast<unsigned char>(s[n]) & 0xC0u) == 0x80u) --n;
+    std::memcpy(dst, s.data(), n);
+    dst[n] = '\0';
+}
+}  // namespace
+
+void set_tree_pools(std::unordered_map<uint32_t, std::string> node_pools) {
+    std::lock_guard lock(g_mu);
+    const PoolDefsSnap* cur = g_pool_defs.get();
+    auto next = std::make_unique<PoolDefsSnap>(cur ? *cur : PoolDefsSnap{});
+    next->tree_nodes = std::move(node_pools);
+    g_pool_defs.publish(std::move(next));
+}
+
+KilnResult t_pool_define(KilnStr pool_id, KilnStr display_name) {
+    const std::string id = ks_to_str(pool_id);
+    if (id.empty() || id.size() >= 64) return KILN_ERR_INVALID_ARGUMENT;
+    if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    const std::string name = ks_to_str(display_name);
+    bool was_server = false, was_client = false, was_wait = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        was_wait = g_pool_wait.load(std::memory_order_relaxed);
+        g_pool_wait.store(true, std::memory_order_release);
+        const PoolDefsSnap* cur = g_pool_defs.get();
+        auto next = std::make_unique<PoolDefsSnap>(cur ? *cur : PoolDefsSnap{});
+        next->defined[id] = name.empty() ? id : name;
+        g_pool_defs.publish(std::move(next));
+        update_pool_any_locked();
+    }
+    sync_shadow_hooks();
+    if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    refresh_activated_worlds(was_server, was_client, !was_wait);
+    return KILN_OK;
+}
+
+KilnResult t_pool_remove(KilnStr pool_id) {
+    const std::string id = ks_to_str(pool_id);
+    if (id.empty()) return KILN_ERR_INVALID_ARGUMENT;
+    {
+        std::lock_guard lock(g_mu);
+        const PoolDefsSnap* cur = g_pool_defs.get();
+        if (!cur || !cur->defined.count(id)) return KILN_OK;
+        auto next = std::make_unique<PoolDefsSnap>(*cur);
+        next->defined.erase(id);
+        g_pool_defs.publish(std::move(next));
+        update_pool_any_locked();
+    }
+    sync_shadow_hooks();
+    return KILN_OK;
+}
+
+KilnResult t_pool_set_node(uint32_t node, KilnStr pool_id) {
+    if (!node) return KILN_ERR_INVALID_ARGUMENT;
+    const std::string id = ks_to_str(pool_id);
+    if (id.size() >= 64) return KILN_ERR_INVALID_ARGUMENT;
+    std::lock_guard lock(g_mu);
+    const PoolDefsSnap* cur = g_pool_defs.get();
+    auto next = std::make_unique<PoolDefsSnap>(cur ? *cur : PoolDefsSnap{});
+    next->code_nodes[node] = id;  // empty string explicitly overrides any file "pool" back to vanilla points
+    g_pool_defs.publish(std::move(next));
+    return KILN_OK;
+}
+
+KilnResult t_pool_node_of(uint32_t node, char* buf, size_t cap, size_t* out_len) {
+    if (!node) return KILN_ERR_INVALID_ARGUMENT;
+    const std::string pid = raw_pool_of(node);
+    if (out_len) *out_len = pid.size();
+    if (!buf) return KILN_OK;
+    if (cap == 0) return KILN_ERR_BUFFER_TOO_SMALL;
+    const size_t n = std::min(cap - 1, pid.size());
+    std::memcpy(buf, pid.data(), n);
+    buf[n] = '\0';
+    return cap > pid.size() ? KILN_OK : KILN_ERR_BUFFER_TOO_SMALL;
+}
+
+KilnResult t_pool_set_total(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t total) {
+    const std::string id = ks_to_str(pool_id);
+    if (!e || id.empty() || id.size() >= 64 || total < 0) return KILN_ERR_INVALID_ARGUMENT;
+    if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    bool was_server = false, was_client = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        pool_edit_locked(
+            key_of(world, e),
+            [&](PoolEntry& pe) {
+                auto it = pe.totals.find(id);
+                if (it != pe.totals.end() && it->second == total) return false;
+                pe.totals[id] = total;
+                return true;
+            },
+            /*bump_seq=*/false);
+    }
+    sync_shadow_hooks();
+    refresh_activated_worlds(was_server, was_client);
+    return KILN_OK;
+}
+
+KilnResult t_pool_spent(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t* out_spent) {
+    const std::string id = ks_to_str(pool_id);
+    if (!out_spent || !e || id.empty()) return KILN_ERR_INVALID_ARGUMENT;
+    const uint64_t key = key_of(world, e);
+    const PoolEntry* pe = pool_of(key);
+    if (!pe || pe->ledger.empty()) {
+        *out_spent = 0;
+        return KILN_OK;
+    }
+    int64_t s = pe->ledger.total_pool_spent(id);
+    if (world == KILN_WORLD_SERVER && W && g_api && g_api->on_tick_thread()) {
+        uint32_t sz = 0;
+        void* tree = server_tree();
+        const auto* ui = static_cast<const uint8_t*>(W->component(e, H_UI, &sz));
+        if (tree && ui && sz == 136) {
+            const NodesSnap* ns = g_nodes.get();
+            s = pe->ledger.counted_pool_spent(id, [&](uint32_t node) -> int64_t {
+                if (ns && ns->m.count(node)) return level_of(key, node);
+                const int l = ui_level(node, ui, ui + 0x20, tree);
+                return l < 0 ? 255 : l;
+            });
+        }
+    }
+    *out_spent = s > INT32_MAX ? INT32_MAX : static_cast<int32_t>(s);
+    return KILN_OK;
+}
+
+KilnResult t_pool_paid(uint32_t world, KilnEntity e, KilnSkillsPoolPaid* out, uint32_t cap, uint32_t* n) {
+    const PoolEntry* pe = pool_of(key_of(world, e));
+    const auto rows = pe ? pe->ledger.rows() : std::vector<cost::PoolFlatRow>{};
+    if (n) *n = static_cast<uint32_t>(rows.size());
+    for (uint32_t i = 0; i < rows.size() && i < cap && out; ++i) {
+        out[i] = KilnSkillsPoolPaid{};
+        out[i].node = rows[i].node;
+        out[i].discount = rows[i].discount;
+        out[i].pool_paid = rows[i].pool_paid;
+        put_str_fixed(out[i].pool_id, rows[i].pool_id);
+    }
+    return out && rows.size() > cap ? KILN_ERR_BUFFER_TOO_SMALL : KILN_OK;
+}
+
+KilnResult t_pool_paid_set(uint32_t world, KilnEntity e, const KilnSkillsPoolPaid* in, uint32_t n) {
+    if (!e || (n && !in) || n > 4096) return KILN_ERR_INVALID_ARGUMENT;
+    if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    std::vector<cost::PoolFlatRow> rows;
+    rows.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const size_t len = strnlen(in[i].pool_id, sizeof(in[i].pool_id));
+        rows.push_back(cost::PoolFlatRow{in[i].node, in[i].discount, in[i].pool_paid, std::string(in[i].pool_id, len)});
+    }
+    bool was_server = false, was_client = false, was_wait = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        was_wait = g_pool_wait.load(std::memory_order_relaxed);
+        if (n) g_pool_wait.store(true, std::memory_order_release);
+        pool_edit_locked(key_of(world, e), [&](PoolEntry& pe) {
+            pe.ledger.assign(rows.data(), rows.size());
+            return true;
+        });
+    }
+    sync_shadow_hooks();
+    if (!g_level.load(std::memory_order_acquire)) return KILN_ERR_UNAVAILABLE;
+    {
+        std::lock_guard wait(g_wait_mu);
+        g_pool_given.insert(key_of(world, e));
+    }
+    refresh_activated_worlds(was_server, was_client, !was_wait && n > 0);
+    return KILN_OK;
+}
+
+KilnResult t_pool_wait(int32_t on) {
+    bool was_server = false, was_client = false, was_wait = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        was_wait = g_pool_wait.load(std::memory_order_relaxed);
+        g_pool_wait.store(on != 0, std::memory_order_release);
+        sync_shadow_active_locked();
+    }
+    refresh_activated_worlds(was_server, was_client, !was_wait && on != 0);
+    return KILN_OK;
+}
+
+KilnResult t_pool_forget(uint32_t world, KilnEntity e) {
+    if (!e) return KILN_ERR_INVALID_ARGUMENT;
+    const uint64_t key = key_of(world, e);
+    {
+        std::lock_guard lock(g_mu);
+        pool_edit_locked(
+            key,
+            [](PoolEntry& pe) {
+                if (pe.totals.empty() && pe.ledger.empty()) return false;
+                pe.totals.clear();
+                pe.ledger.clear();
+                return true;
+            },
+            /*bump_seq=*/false);
+    }
+    sync_shadow_hooks();
+    std::lock_guard wait(g_wait_mu);
+    g_pool_given.erase(key);
+    return KILN_OK;
+}
+
+KilnResult t_pool_client_set(const KilnSkillsClientPool* pools, uint32_t count, int32_t total_discount) {
+    if ((count && !pools) || count > 256 || total_discount < 0) return KILN_ERR_INVALID_ARGUMENT;
+    bool was_server = false, was_client = false;
+    {
+        std::lock_guard lock(g_mu);
+        was_server = g_shadow_active.server();
+        was_client = g_shadow_active.client();
+        auto next = std::make_unique<ClientPoolSnap>();
+        next->discount = total_discount;
+        for (uint32_t i = 0; i < count; ++i) {
+            const size_t id_len = strnlen(pools[i].pool_id, sizeof(pools[i].pool_id));
+            if (!id_len) continue;
+            const size_t name_len = strnlen(pools[i].display_name, sizeof(pools[i].display_name));
+            std::string id(pools[i].pool_id, id_len);
+            std::string name = name_len ? std::string(pools[i].display_name, name_len) : id;
+            next->pools[std::move(id)] = ClientPoolInfo{std::move(name), pools[i].total, pools[i].spent};
+        }
+        g_client_pools.publish(std::move(next));
+        // Clear any client-side predicted pool ledger rows when the authoritative server state arrives.
+        const uint64_t ck = g_client_key.load(std::memory_order_relaxed);
+        if (client_side(ck)) {
+            pool_edit_locked(
+                ck,
+                [](PoolEntry& pe) {
+                    if (pe.ledger.empty()) return false;
+                    pe.ledger.clear();
+                    return true;
+                },
+                /*bump_seq=*/false);
+        }
+        update_pool_any_locked();
+    }
+    sync_shadow_hooks();
+    refresh_activated_worlds(was_server, was_client);
+    return KILN_OK;
+}
+
+uint64_t t_pool_seq() { return g_pool_seq.load(std::memory_order_acquire); }
 
 }  // namespace kiln::skills::shadow
 #endif  // KILN_SKILLS_SHADOW_ACTIVE_ONLY

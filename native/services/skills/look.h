@@ -43,4 +43,8 @@ bool colors_on();
 // KILN_ERR_UNAVAILABLE: skills.labels is off here. KILN_ERR_NOT_FOUND: the game's UI is not loaded yet. Any thread.
 KilnResult labels(std::vector<KilnSkillsCanvasLabel>* out);
 
+// kiln#393: last hovered node id observed while the SKILLS page drew a node hover card (hk_tooltip), and its age in ms.
+// KILN_ERR_NOT_FOUND when no tooltip has been observed yet or tooltip hook is inactive. Any thread.
+KilnResult hovered_node(uint32_t* out_node, int64_t* out_age_ms);
+
 }  // namespace kiln::skills::look

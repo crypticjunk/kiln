@@ -494,6 +494,26 @@ void push_colors_locked(const Built& b) {
     look::set_colors(std::move(colors), std::move(link_colors));
 }
 
+// kiln#393: publishes file/boot/code-defined node -> pool assignments into shadow.cpp. Caller holds g_mu.
+void push_pools_locked() {
+    std::unordered_map<uint32_t, std::string> pools;
+    for (auto& d : g_defs) {
+        if (d->state == kOrphaned || d->node.pool.empty()) continue;
+        pools[d->node.id] = d->node.pool;
+    }
+    std::vector<const EditDef*> es;
+    for (auto& e : g_edits)
+        if (e->state != kOrphaned && e->has_pool) es.push_back(e.get());
+    std::stable_sort(es.begin(), es.end(), [](const EditDef* a, const EditDef* b) {
+        return a->owner_id != b->owner_id ? a->owner_id < b->owner_id : a->seq < b->seq;
+    });
+    for (const EditDef* e : es) {
+        if (e->pool.empty()) pools.erase(e->node);
+        else pools[e->node] = e->pool;
+    }
+    shadow::set_tree_pools(std::move(pools));
+}
+
 // `boot`: a boot generation's prepare. A required participant (kiln_boot_collector.hpp, entry_error) is refused for a file that
 // cannot be read or is not JSON and for a node that is refused; another mod's are logged and skipped as they always were.
 void load_file(KilnOwner owner, const std::string& owner_id, const fs::path& file, const fs::path& base,
@@ -857,6 +877,7 @@ void rebuild_locked(const char* why) {
         }
     }
     if (g_api->side() == KILN_SIDE_CLIENT) push_colors_locked(b);  // kiln#283: the page's node and link colours (look only)
+    push_pools_locked();  // kiln#393: node -> named pool assignments from skills/*.json and edits
     if (g_api->side() == KILN_SIDE_CLIENT) {
         if (!descriptions.empty()) SI("%zu node(s) of the SKILLS page have level-scaled descriptions", descriptions.size());
         look::set_descriptions(std::move(descriptions));
@@ -1539,6 +1560,7 @@ KilnResult KILN_CALL t_define(KilnOwner owner, KilnStr text, char* report, size_
         }
         n += load_nodes(owner, mod, "code", nodes, fs::path(widen(api_path(KILN_PATH_KILN))), &nodes_rep);
         if (edits.is_array()) n += load_edits(owner, mod, "code", edits, fs::path(widen(api_path(KILN_PATH_KILN))), &edits_rep);
+        push_pools_locked();
         live = !g_live.empty() || g_builds;
         if (live) {
             for (auto& d : g_defs)
@@ -1594,6 +1616,7 @@ uint32_t KILN_CALL t_undefine_owner(KilnOwner owner) {
     const size_t labels = g_labels.size();  // kiln#283: its labels of the SKILLS page (look only: gone from the next frame)
     std::erase_if(g_labels, [&](const LabelEntry& x) { return x.owner == owner; });
     if (g_labels.size() != labels) n += static_cast<uint32_t>(labels - g_labels.size()), push_labels_locked();
+    push_pools_locked();
     return n;
 }
 
@@ -1615,6 +1638,7 @@ KilnResult KILN_CALL t_definitions(char* buf, size_t cap, size_t* out_len) {
             if (d->node.entry) e["entry"] = true;
             if (d->node.type == kRoot) e["root"] = true;  // kiln#355: a mod's root (a section's start)
             if (!d->node.link_color.is_null()) e["linkColor"] = d->node.link_color;
+            if (!d->node.pool.empty()) e["pool"] = d->node.pool;
             a.push_back(e);
         }
         // kiln#236: the edits of game nodes, as {"edit": "0x<node>", ...}
@@ -1625,6 +1649,7 @@ KilnResult KILN_CALL t_definitions(char* buf, size_t cap, size_t* out_len) {
             if (x->hidden == 1) e["hidden"] = true;
             if (!x->color.is_null()) e["color"] = x->color;
             if (!x->link_color.is_null()) e["linkColor"] = x->link_color;
+            if (x->has_pool) e["pool"] = x->pool;
             a.push_back(e);
         }
         // kiln#283: the SKILLS page's labels, as {"label": "0x<game tag>" | "<name>", ...}
@@ -2220,6 +2245,33 @@ KilnResult KILN_CALL t_last_unlock_refusal(char* buf, size_t cap, size_t* out_le
 KilnResult KILN_CALL t_unlock_force_scope(int32_t on) {
     return shadow::t_unlock_force_scope(on);
 }
+KilnResult KILN_CALL t_pool_define(KilnStr id, KilnStr name) { return shadow::t_pool_define(id, name); }
+KilnResult KILN_CALL t_pool_remove(KilnStr id) { return shadow::t_pool_remove(id); }
+KilnResult KILN_CALL t_pool_set_node(uint32_t node, KilnStr id) { return shadow::t_pool_set_node(node, id); }
+KilnResult KILN_CALL t_pool_node_of(uint32_t node, char* buf, size_t cap, size_t* out_len) {
+    return shadow::t_pool_node_of(node, buf, cap, out_len);
+}
+KilnResult KILN_CALL t_pool_set_total(uint32_t w, KilnEntity e, KilnStr id, int32_t total) {
+    return shadow::t_pool_set_total(w, e, id, total);
+}
+KilnResult KILN_CALL t_pool_spent(uint32_t w, KilnEntity e, KilnStr id, int32_t* out) {
+    return shadow::t_pool_spent(w, e, id, out);
+}
+KilnResult KILN_CALL t_pool_paid(uint32_t w, KilnEntity e, KilnSkillsPoolPaid* out, uint32_t cap, uint32_t* n) {
+    return shadow::t_pool_paid(w, e, out, cap, n);
+}
+KilnResult KILN_CALL t_pool_paid_set(uint32_t w, KilnEntity e, const KilnSkillsPoolPaid* in, uint32_t n) {
+    return shadow::t_pool_paid_set(w, e, in, n);
+}
+KilnResult KILN_CALL t_pool_wait(int32_t on) { return shadow::t_pool_wait(on); }
+KilnResult KILN_CALL t_pool_forget(uint32_t w, KilnEntity e) { return shadow::t_pool_forget(w, e); }
+KilnResult KILN_CALL t_pool_client_set(const KilnSkillsClientPool* pools, uint32_t count, int32_t discount) {
+    return shadow::t_pool_client_set(pools, count, discount);
+}
+uint64_t KILN_CALL t_pool_seq() { return shadow::t_pool_seq(); }
+KilnResult KILN_CALL t_hovered_node(uint32_t* out_node, int64_t* out_age_ms) {
+    return look::hovered_node(out_node, out_age_ms);
+}
 
 // A node of the game's tree: its price (SkillNodeById + F::cost, the u16 the unlock handler compares; S 0xbbcd9), its
 // max level and its levelIndex (the byte PointsSpent reads, S 0x922367).
@@ -2238,6 +2290,8 @@ const KilnSkillsApi kTable = {
     &t_cost_set, &t_cost_paid, &t_cost_paid_set, &t_cost_discount, &t_cost_client, &t_cost_seq, &t_cost_wait, &t_cost_forget,
     &t_cost_unlock, &t_disconnected_native, &t_bridge_state, &t_base_tree, &t_set_prepare_callback,
     &t_set_unlock_guard, &t_unlock_refusals, &t_last_unlock_refusal, &t_unlock_force_scope,
+    &t_pool_define, &t_pool_remove, &t_pool_set_node, &t_pool_node_of, &t_pool_set_total, &t_pool_spent,
+    &t_pool_paid, &t_pool_paid_set, &t_pool_wait, &t_pool_forget, &t_pool_client_set, &t_pool_seq, &t_hovered_node,
 };
 
 // ------------------------------------------------------------------------------------------------ ticks ---------
@@ -2312,6 +2366,7 @@ void KILN_CALL destroy_boot(const void* p) {
         std::erase_if(g_edits, [&](const std::unique_ptr<EditDef>& e) { return mine.count(e->owner) != 0; });
         std::erase_if(g_labels, [&](const LabelEntry& x) { return mine.count(x.owner) != 0; });  // kiln#283
         push_labels_locked();
+        push_pools_locked();
         std::erase_if(g_mod_owner, [&](const auto& kv) { return mine.count(kv.second) != 0; });
         g_code_json.clear();
         g_dirty = true;

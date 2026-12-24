@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "kiln_api.h"
@@ -85,6 +86,21 @@ KilnResult t_set_unlock_guard(KilnOwner owner, KilnSkillsUnlockGuardFn cb, void*
 KilnResult t_unlock_refusals(uint64_t after_seq, KilnSkillsUnlockRefusal* out, uint32_t cap, uint32_t* n);
 KilnResult t_last_unlock_refusal(char* buf, size_t cap, size_t* out_len);
 KilnResult t_unlock_force_scope(int32_t on);
+
+// Named point pools (kiln#393): independent per-pool budgets and payment ledger built on cost_ledger.h.
+void set_tree_pools(std::unordered_map<uint32_t, std::string> node_pools);
+KilnResult t_pool_define(KilnStr pool_id, KilnStr display_name);
+KilnResult t_pool_remove(KilnStr pool_id);
+KilnResult t_pool_set_node(uint32_t node, KilnStr pool_id);
+KilnResult t_pool_node_of(uint32_t node, char* buf, size_t cap, size_t* out_len);
+KilnResult t_pool_set_total(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t total);
+KilnResult t_pool_spent(uint32_t world, KilnEntity e, KilnStr pool_id, int32_t* out_spent);
+KilnResult t_pool_paid(uint32_t world, KilnEntity e, KilnSkillsPoolPaid* out, uint32_t cap, uint32_t* n);
+KilnResult t_pool_paid_set(uint32_t world, KilnEntity e, const KilnSkillsPoolPaid* in, uint32_t n);
+KilnResult t_pool_wait(int32_t on);
+KilnResult t_pool_forget(uint32_t world, KilnEntity e);
+KilnResult t_pool_client_set(const KilnSkillsClientPool* pools, uint32_t count, int32_t total_discount);
+uint64_t t_pool_seq();
 
 // table
 KilnResult t_nodes(uint32_t* out, uint32_t cap, uint32_t* n);

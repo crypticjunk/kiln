@@ -44,11 +44,13 @@ internal static class TalentNet
                 .RegisterJson<TalentRequest>(OnRequest, NetDirection.ToServer)
                 .RegisterJson<TalentStateMessage>(OnState, NetDirection.ToClient)
                 .RegisterJson<GameShadowMessage>((m, _) => GameShadow.OnMessage(m), NetDirection.ToClient)
-                .RegisterJson<GameNodeRefusedMessage>((m, _) => GameNodeUnlockingHost.OnRefusedMessage(m), NetDirection.ToClient);
+                .RegisterJson<GameNodeRefusedMessage>((m, _) => GameNodeUnlockingHost.OnRefusedMessage(m), NetDirection.ToClient)
+                .RegisterJson<GamePoolsStateMessage>((m, _) => GameSkillPoolsRuntime.OnClientMessage(m), NetDirection.ToClient);
             Network.Disconnected += _ =>
             {
                 // a session's state doesn't outlive it: a stale table reads as unlocked on the next server's screen
                 GameShadow.ForgetClientSide();
+                GameSkillPoolsRuntime.ForgetClientSide();
                 Client.Clear();
             };
             if (Kiln.Client.Available && Kiln.Client.IsClient) Kiln.Client.Tick += static (in TickInfo _) => GameShadow.ClientTick();
@@ -150,7 +152,22 @@ internal static class TalentNet
         }
     }
 
+    internal static bool SendPools(EntityId player, GamePoolsStateMessage m)
+    {
+        try
+        {
+            return _channel?.SendTo(player, m) == true;
+        }
+        catch (Exception ex)
+        {
+            SkillsInternals.Warn($"pool state to {player}: {ex.Message}");
+            return false;
+        }
+    }
+
     internal static bool IsHostEntity(EntityId entity) => !entity.IsNone && HostPlayer() == entity;
+
+    internal static EntityId HostEntity() => HostPlayer();
 
     // ---- client ----
     private static void OnState(TalentStateMessage m, NetContext ctx)
