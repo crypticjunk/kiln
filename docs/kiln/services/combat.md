@@ -567,10 +567,31 @@ also holds the record the same swing made on the creature's body, and the engine
 would without a filter (held record by record, the body's record applied alone and the weak spot's was then skipped as
 a repeat: no event, and the smaller damage). The lab cannot aim a swing at a weak spot and Kiln's own hits always have
 the target as their root target, so `native/services/combat/tests/hold_test.cpp` is the proof of this. Repeat hits of an impact that already hit
-the target (which the engine skips) are not reported (`CombatStatus.RepeatHits`). A target in god mode
-(`SetInvulnerable`) is the exception: kiln.combat drops the hit before the game records that the impact touched it, so a
-swing that stays on it is reported again in each step (lab: one sword swing, impact `0x01000002`, four hurt events in
-steps 462 to 465 on an invulnerable Vukah, one event on the same Vukah out of god mode); count by `ImpactId` there.
+the target (which the engine skips) are not reported (`CombatStatus.RepeatHits`). A hit that does not land is the
+exception: the game records that an impact touched a target only when it applies the hit, so a canceled hit (or one on a
+target in god mode, `SetInvulnerable`) is offered again in each step the swing stays on it (lab: one sword swing, impact
+`0x01000002`, four hurt events in steps 462 to 465 on an invulnerable Vukah, one event on the same Vukah out of god mode).
+Since 0.2.0-dev.33.31 `EntityHurtEvent.IsRepeat` marks those offers.
+
+**One blow, offered again (`IsRepeat`, since 0.2.0-dev.33.31).** False the first time a blow (one `ImpactId` on one
+`Target`) is offered; true when Kiln offers it again because it did not land: a handler canceled it or set `Amount` to 0, or
+the target is in god mode. A repeat still applies unless you cancel it too:
+
+```csharp
+Events.On<EntityHurtEvent>(e =>
+{
+    if (e.Target != rider) return;
+    e.Cancel();                  // every time, or the repeat lands
+    if (e.IsRepeat) return;
+    Log.Info($"one bite of {e.Amount} on the rider");   // once for the blow
+});
+```
+
+- Kiln remembers the blow while the game goes on offering it, and forgets it 60 steps after the last offer.
+- An attack that strikes again on a timer from the same impact (a zone spell, a few creature attacks) is one blow while
+  its strikes are refused: the later strikes are marked too.
+- A hit Kiln drops for another rule (a sheltered player, a civilian villager, a pet's target rule) is not marked.
+- `Combat.Damage` hits are never marked. A creature's ordinary swing is one blow per strike.
 
 **Knockback, falls and regeneration.** A knockback event comes from the same one-step hold as the hurt
 event (subscribing to `EntityKnockbackEvent` alone turns the hold on). Fall damage never was a hit: the game's

@@ -253,6 +253,23 @@ target's health read inside the conclusion. Kill credit: `combat_experience_sour
 (player ids get XP; client checklist). live: `Kill(A, attacker B): hit 2542: 119 -> 0 (killing blow)`, then
 `EntityDeathEvent: victim 2542, killer 2543, source 2543, origin Kiln … 45 ms after the kill`.
 
+## Repeats of a blow (server 27410843, exe `8fbc801b…`) [static]
+
+**The game records that an impact hit a target only when it applies the hit.** The conclusion (`0x199050`) asks
+`alreadyHit(impactId, target / rootTarget)` (`0x9a6a50`) only for records with `ignoreConsecutive` (`+0x14D`), keeps one
+record per root target and impactId, and calls the per-hit apply (`0x1941d0`), which inserts `(impactId, target, time)`
+into the impact's hit set (`0x9ab040`, called at `0x194428`) at its start, whatever the health change.
+
+- A record that leaves the pending list before the conclusion (kiln.combat's canceled hit), or that is dropped before the
+  apply body runs (god mode, shelter, villager guard, pet rule), is never inserted. The program's next `applyDamage` on that
+  target is not filtered, so the blow is made again, in each step it lasts (lab: docs/kiln/services/combat.md, god mode).
+- A hit whose health change was set to 0 reaches the apply and, by this read, is inserted: no repeat. Not tested in a
+  running game. `EntityHurtEvent.IsRepeat` marks it either way.
+- **What one blow is** (vanilla programs, server): a creature's ordinary swing is one impact instance per strike (the
+  sequence spawns an impact for each). 14 impact programs call `clearConsecutiveHits`, on a timer: zone spells and a few
+  creature attacks, which strike again from the same instance. A canceled strike of those is offered every step anyway
+  (it never enters the hit set), so nothing in the record separates its next strike from a repeat of the last.
+
 ## Death
 
 | What | Value | Where | Tag |

@@ -49,3 +49,27 @@ private void OnHurt(EntityHurtEvent e)
 #line default
     }
 }
+
+namespace DocSnippets.docs_services_combat_12
+{
+    using static DocSnippets.docs_services_combat_12.Stubs;
+    internal static class Stubs
+    {
+        public static EntityId rider => default!;
+    }
+    public sealed partial class Snippet : Mod
+    {
+        public async Task Run()
+        {
+#line 581 "docs/kiln/services/combat.md"
+Events.On<EntityHurtEvent>(e =>
+{
+    if (e.Target != rider) return;
+    e.Cancel();                  // every time, or the repeat lands
+    if (e.IsRepeat) return;
+    Log.Info($"one bite of {e.Amount} on the rider");   // once for the blow
+});
+#line default
+        }
+    }
+}
