@@ -99,7 +99,7 @@ internal static unsafe partial class RiderViews
                 .Register<RiderSeated>(MsgSeated, static (m, w) => m.Encode(w), static (ref NetReader r) => RiderSeated.Decode(ref r),
                     static (m, _) => { SeatedRiders.Heard(m); RiderBlows.Heard(m); }, NetDirection.ToClient);
             // This game strikes as on the ground from a seat that asks for it (RiderBlows.cs): a server asks before it does.
-            Network.SetHandshakeProperty(RiderBlows.Property, static () => "1");
+            Network.SetHandshakeProperty(RiderBlows.Property, static () => RiderBlows.Able);
             SeatedRiders.Somebody += RiderSplash.Want;
             Network.Disconnected += static _ => SeatedRiders.Clear();
         }

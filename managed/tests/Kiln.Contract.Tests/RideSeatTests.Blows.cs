@@ -9,7 +9,7 @@ public sealed partial class RideSeatTests
 {
     // What somebody is in and the keys they hold, one bit each: standing on the ground; a blow with its tap, hold and release;
     // a weapon's own skill with its tap and hold.
-    private static readonly RiderBlows.Layout Blows = new(States: 8, Ground: 1, Keys: 16, Blow: 0b1111, Skill: 0b111UL << 9);
+    private static readonly RiderBlows.Layout Blows = new(States: 8, Ground: 1, Keys: 16, Blow: 0b1111, Skill: 0b111UL << 9, Count: 0);
     private const ulong Falling = 1UL << 32;
 
     [Theory]
@@ -43,7 +43,7 @@ public sealed partial class RideSeatTests
         var stance = new RiderBlows.Stance();
         var (actor, input) = Data(Falling, keys);
         Assert.False(stance.Owes(Sitter));  // the stage after the program has run once
-        stance.Before(Sitter, ref actor[0], in input[0], Blows);
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);
         Assert.Equal(stands, stance.Holds);
         Assert.Equal(stands ? Falling | 1 : Falling, BitConverter.ToUInt64(actor, 8));
         var owes = stance.Owes(Sitter);
@@ -59,7 +59,7 @@ public sealed partial class RideSeatTests
         var stance = new RiderBlows.Stance();
         var (actor, input) = Data(Falling | 1, 1);
         stance.Owes(Sitter);
-        stance.Before(Sitter, ref actor[0], in input[0], Blows);
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);
         Assert.False(stance.Owes(Sitter));
         Assert.Equal(Falling | 1, BitConverter.ToUInt64(actor, 8));
     }
@@ -69,16 +69,34 @@ public sealed partial class RideSeatTests
     {
         var stance = new RiderBlows.Stance();
         var (actor, input) = Data(Falling, 1);
-        stance.Before(Sitter, ref actor[0], in input[0], Blows);  // the stage after the program hasn't run
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);  // the stage after the program hasn't run
         Assert.Equal(Falling, BitConverter.ToUInt64(actor, 8));
 
         stance.Owes(Sitter);
-        stance.Before(Sitter, ref actor[0], in input[0], Blows);
-        stance.Before(Sitter, ref actor[0], in input[0], Blows);  // and then it stops running
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);
+        Assert.Equal(Falling | 1, BitConverter.ToUInt64(actor, 8));
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);  // and then it stops running
+        Assert.Equal(Falling, BitConverter.ToUInt64(actor, 8));  // taken off here, and not put again
+        Assert.False(stance.Holds);
         var (other, _) = Data(Falling, 1);
-        stance.Before(new(17), ref other[0], in input[0], Blows);
+        stance.Before(new(17), sits: true, ref other[0], in input[0], Blows);
         Assert.Equal(Falling, BitConverter.ToUInt64(other, 8));
-        Assert.True(stance.Holds);  // the one it has is still to be taken off
+
+        stance.Owes(Sitter);  // it runs again
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);
+        Assert.Equal(Falling | 1, BitConverter.ToUInt64(actor, 8));
+    }
+
+    [Fact]
+    public void WhoGotOffIsStillTakenOffWhereTheStageAfterTheProgramStopped()
+    {
+        var stance = new RiderBlows.Stance();
+        var (actor, input) = Data(Falling, 1);
+        stance.Owes(Sitter);
+        stance.Before(Sitter, sits: true, ref actor[0], in input[0], Blows);
+        stance.Before(Sitter, sits: false, ref actor[0], in input[0], Blows);
+        Assert.Equal(Falling, BitConverter.ToUInt64(actor, 8));
+        Assert.False(stance.Holds);
     }
 
     [Fact]
@@ -94,6 +112,11 @@ public sealed partial class RideSeatTests
             Assert.True(RiderBlows.Serves(Sitter));
             Assert.False(RiderBlows.Serves(new(17)));
             now += 5_000;  // told of no more
+            Assert.False(RiderBlows.Serves(Sitter));
+
+            RiderBlows.Serve(strikes with { Flags = RiderSeated.GroundBlows | 1 << 6 });  // with a bit of a later Kiln
+            Assert.True(RiderBlows.Serves(Sitter));
+            RiderBlows.Serve(strikes with { Flags = RiderSeated.GroundBlows | RiderSeated.Over });
             Assert.False(RiderBlows.Serves(Sitter));
 
             RiderBlows.Serve(strikes);
@@ -112,6 +135,16 @@ public sealed partial class RideSeatTests
             RiderBlows.Serve(new(Sitter, Mount, RiderSeated.Over));
             (RiderBlows.Plays, SeatedRiders.Now) = (plays, was);
         }
+    }
+
+    [Fact]
+    public void OnlyAGameThatSaysSoWorksOutItsBlowsLikeThat()
+    {
+        NetPeer Game(params (string, string)[] says) => new(5) { Properties = says.ToDictionary(p => p.Item1, p => p.Item2) };
+        Assert.True(RiderBlows.Does(Game((RiderBlows.Property, "1"))));
+        Assert.False(RiderBlows.Does(Game((RiderBlows.Property, ""))));  // a Kiln that knows it, on a game where it can't
+        Assert.False(RiderBlows.Does(Game()));                            // an older Kiln, or none
+        Assert.True(RiderBlows.Does(null));                               // a lab's bot: nobody's game
     }
 
     [Fact]
