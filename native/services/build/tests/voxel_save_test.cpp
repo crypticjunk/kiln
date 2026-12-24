@@ -98,6 +98,16 @@ int main() {
     std::memcpy(&check_word, p + sizeof edited, 2);
     check(check_word == static_cast<uint16_t>(XXH3_64bits(p, sizeof edited)), "kept compressed block check still valid");
     check(compact(expected, stock, reader).status == Status::Unchanged, "second pass stable");
+    // The last check before publication, on its own: a block that touches the original area is never dropped.
+    {
+        Bytes full = header(), dropped = header();
+        chunk(full, 32, {{1}, {1}, {1}});
+        chunk(dropped, 32, {{0}, {1}, {1}});
+        check(!validate(full, dropped, stock, {1}, reader), "a dropped block inside the original area vetoes publication");
+        dropped = header();
+        chunk(dropped, 32, {{1}, {1}, {0}});
+        check(validate(full, dropped, stock, {4}, reader), "a dropped block outside it does not");
+    }
     Cells fill_edit{};
     fill_edit[0] = 0x0100;
     src = header();

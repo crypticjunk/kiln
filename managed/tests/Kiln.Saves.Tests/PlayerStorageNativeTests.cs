@@ -189,6 +189,7 @@ public sealed unsafe class PlayerStorageNativeTests : IDisposable
         _fake.JoinApply(1, 2);
         _fake.Put(1, "mod:bag", new StorageFakeRecord(1, 1, 3));
         Dispatch(SavesNative.EvSaving, 10);
+        (_fake.SaveRevision, _fake.SavesSeq) = (1, 10);
         _fake.CaptureOf(1, 0x777);
         Capture(1, 0x456);
         for (var retry = 0ul; retry < 2; retry++)
