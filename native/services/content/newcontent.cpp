@@ -138,7 +138,7 @@ thread_local bool t_itemfind_bypass = false;
 thread_local bool t_loca_bypass = false;
 
 std::atomic<std::shared_ptr<const registry::Visibility>> g_visibility{std::make_shared<const registry::Visibility>()};
-registry::FilterIo filter_io() { return {&rd, &near_alloc}; }
+registry::FilterIo filter_io() { return {&rd, &near_alloc_between}; }
 // New item id -> its root base (the game item at the end of its BaseOn chain), recorded when a clone is built and read by the
 // client hooks on the game's shown-item swap (shown_self.h, "shown items" below).
 shown::Roots g_shown_roots;
@@ -1547,6 +1547,19 @@ bool rebase(uint8_t* dst, uintptr_t src, uint32_t o) {
     return true;
 }
 
+// Memory for a copy of the record at `from` whose offsets (at `relocs`) are rebased: it has to reach what each of them
+// points at. A record of Kiln's own (a clone, a definition's template) can point far from where it lies.
+void* near_alloc_copy(uintptr_t from, const std::vector<uint32_t>& relocs, size_t n) {
+    uintptr_t lo = from, hi = from;
+    for (const uint32_t o : relocs) {
+        int32_t off = 0;
+        if (!rdv(from + o, off) || !off) continue;
+        const uintptr_t target = from + o + static_cast<intptr_t>(off);
+        lo = std::min(lo, target), hi = std::max(hi, target);
+    }
+    return near_alloc_between(lo, hi, n);
+}
+
 void set_blob(uint8_t* base, uint32_t field, const void* data, uint32_t count) {
     const int32_t off = data ? static_cast<int32_t>(reinterpret_cast<intptr_t>(data) - reinterpret_cast<intptr_t>(base + field)) : 0;
     std::memcpy(base + field, &off, 4);
@@ -1698,7 +1711,7 @@ uintptr_t build_clone(Def& d, uintptr_t base, WorldState& ws, bool* retry, uint3
     *retry = false;
     const uint32_t size = L.item.size;
     const size_t total = size + d.name.size() + 1;
-    auto* p = static_cast<uint8_t*>(near_alloc(base, total));
+    auto* p = static_cast<uint8_t*>(near_alloc_copy(base, L.item_relocs, total));
     if (!p) {
         *why = "no memory near the base item";
         return 0;
@@ -2776,7 +2789,7 @@ uint32_t loot_sync(WorldState& ws, uintptr_t world) {
                 fail_once(ws, KILN_WORLD_SERVER, d, "loot: " + like + " has no random-loot entry (choose \"like\": an item that drops)");
                 continue;
             }
-            auto* p = static_cast<uint8_t*>(near_alloc(src, LL.size));
+            auto* p = static_cast<uint8_t*>(near_alloc_copy(src, LL.relocs, LL.size));
             if (!p || !rd(src, p, LL.size)) continue;
             bool ok = true;
             for (uint32_t o : LL.relocs) ok = ok && rebase(p, src, o);
@@ -4113,6 +4126,18 @@ void cm_reset_placements() {
     g_menu_done = 0;
 }
 
+// Kiln's copy of a menu tree is many pieces: rows that point at rows, id lists and the game's own data, all with 32-bit
+// offsets. Each piece is placed by everything that came before it and what `reach` was told of, so all reach each other.
+struct NearTogether {
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    void reach(uintptr_t at) { lo = std::min(lo, at), hi = std::max(hi, at); }
+    void* alloc(size_t n) {
+        void* p = near_alloc_between(lo, hi, n);
+        if (p) reach(reinterpret_cast<uintptr_t>(p)), reach(reinterpret_cast<uintptr_t>(p) + n);
+        return p;
+    }
+};
+
 // (Re)builds Kiln's tabs and subcategories from the original configuration. UI thread, UI pointer valid.
 void cm_build(uintptr_t cfg) {
     cm_layout();
@@ -4165,7 +4190,15 @@ void cm_build(uintptr_t cfg) {
         const CmPlan plan = cm_plan(wid, ocount, o.sets, max_groups, max_sets, list);
         for (const CmRefusal& r : plan.refused) cm_refusal(r.add, r.why);
         const uint32_t ng = ocount + static_cast<uint32_t>(plan.tabs.size());
-        auto* groups = static_cast<uint8_t*>(near_alloc(tree, size_t(ng) * gs));
+        NearTogether place;  // the tree's header and what the copies go on pointing at, then each piece
+        place.reach(tree), place.reach(ogroups);
+        for (uint32_t i = 0; i < ocount; ++i) {
+            const BlobRef os = blob_at(ogroups + i * uintptr_t(gs) + N.cat_subs);
+            if (os.data) place.reach(os.data);
+            for (uint32_t k = 0; k < os.count; ++k)
+                if (const BlobRef ids = blob_at(os.data + k * uintptr_t(ss) + N.sub_recipes); ids.data) place.reach(ids.data);
+        }
+        auto* groups = static_cast<uint8_t*>(place.alloc(size_t(ng) * gs));
         if (!groups) {
             LOGW("kiln.craftmenu: no memory near the menu configuration");
             continue;
@@ -4180,7 +4213,7 @@ void cm_build(uintptr_t cfg) {
                 std::memcpy(s + CL.s_label, a->label, 16);
                 std::memcpy(s + CL.s_id, a->id, 16);
             }
-            auto* ids = static_cast<uint32_t*>(near_alloc(tree, std::max<size_t>(4, a->recipes.size() * 4)));
+            auto* ids = static_cast<uint32_t*>(place.alloc(std::max<size_t>(4, a->recipes.size() * 4)));
             if (!ids) return false;
             if (!a->recipes.empty()) std::memcpy(ids, a->recipes.data(), a->recipes.size() * 4);
             const uintptr_t hdr = S + k * uintptr_t(ss) + N.sub_recipes;
@@ -4200,7 +4233,7 @@ void cm_build(uintptr_t cfg) {
             }
             const BlobRef os = blob_at(src + N.cat_subs);
             const uint32_t ns = os.count + static_cast<uint32_t>(mine.size());
-            auto* sets = static_cast<uint8_t*>(near_alloc(tree, size_t(ns) * ss));
+            auto* sets = static_cast<uint8_t*>(place.alloc(size_t(ns) * ss));
             if (!sets) {
                 ok = false;
                 break;
@@ -4230,7 +4263,7 @@ void cm_build(uintptr_t cfg) {
             const std::vector<const CmAdd*>& mine = plan.sets[i];
             const uint32_t own = plan.own[j] ? 1u : 0u;
             const uint32_t ns = own + static_cast<uint32_t>(mine.size());
-            auto* sets = static_cast<uint8_t*>(near_alloc(tree, size_t(ns) * ss));
+            auto* sets = static_cast<uint8_t*>(place.alloc(size_t(ns) * ss));
             if (!sets) {
                 ok = false;
                 break;
@@ -4279,13 +4312,17 @@ uintptr_t g_own_cfg = 0;
 ml::OwnState g_own;                 // the collection's original headers and trees, the pair Kiln shows, the layouts' trees
 std::string g_own_sig;              // what the copies list
 bool g_own_ok = true;
+NearTogether g_own_near;  // every piece of the trees built for this config: the lists point at kept trees of earlier builds
 
 struct OwnIo final : ml::MenuIo {
     // write_batch, set by own_build: named only there, so that the host tests compiling this file without game.cpp still link (a
     // sanitized build keeps this class's vtable even when own_build is dropped)
     size_t (*batch)(std::vector<Write>&, uintptr_t*) = nullptr;
     bool read(uintptr_t address, void* out, size_t n) override { return rd(address, out, n); }
-    void* alloc(uintptr_t anchor, size_t n) override { return near_alloc(anchor, n); }
+    void* alloc(uintptr_t anchor, size_t n) override {
+        g_own_near.reach(anchor);
+        return g_own_near.alloc(n);
+    }
     size_t write(std::vector<Write>& writes, uintptr_t* failed) override { return batch ? batch(writes, failed) : 0; }
     void guid(const std::string& key, uint8_t out[16]) override { cm_guid(key, out); }
     void texts(uint32_t tag, const ml::TextMap& texts) override { set_texts(tag, texts); }
@@ -4298,6 +4335,7 @@ bool own_build(uintptr_t cfg, const std::map<uint32_t, OwnMenu>& menus) {
         g_own_cfg = cfg, g_own_ok = true;
         g_own_sig.clear();
         g_own.new_config();
+        g_own_near = {};
         const BlobRef wss = blob_at(coll), trs = blob_at(coll + 8);
         if (!rdv(coll, g_own.orig[0]) || !rdv(coll + 8, g_own.orig[1]) || !wss.count || trs.count < wss.count) {
             g_own_cfg = 0;
@@ -4910,7 +4948,7 @@ uint8_t* make_copy(uint32_t id, uintptr_t source, const uint8_t* desc_tag) {
     if (!tmpl || !source) return nullptr;
     std::vector<uint8_t> t(L.item.size);
     if (!rd(tmpl, t.data(), t.size())) return nullptr;
-    auto* p = static_cast<uint8_t*>(near_alloc(source, L.item.size));
+    auto* p = static_cast<uint8_t*>(near_alloc_copy(source, L.item_relocs, L.item.size));
     if (!p || !rd(source, p, L.item.size)) return nullptr;
     for (uint32_t o : L.item_relocs)
         if (!rebase(p, source, o)) return nullptr;
