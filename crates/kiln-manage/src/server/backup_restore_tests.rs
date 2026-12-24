@@ -15,6 +15,12 @@ thread_local! {
     /// After the failure of [`FAIL_PLACING`] no rename works any more.
     static THEN_STUCK: Cell<bool> = const { Cell::new(false) };
     static STUCK: Cell<bool> = const { Cell::new(false) };
+    /// Runs after each tar of a backup, before what it read is looked at again.
+    static AFTER_TAR: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn after_tar() {
+    AFTER_TAR.with_borrow_mut(|f| if let Some(f) = f { f() });
 }
 
 pub(super) fn before_placing(live: &Path) -> Result<()> {
@@ -71,6 +77,7 @@ impl Drop for Server {
         CROSS_DISK.set(false);
         THEN_STUCK.set(false);
         STUCK.set(false);
+        AFTER_TAR.set(None);
         let _ = crate::util::make_tree_writable(&self.root);
         let _ = std::fs::remove_dir_all(&self.root);
     }
@@ -743,4 +750,89 @@ fn the_sizes_in_both_tars_listings_are_read() {
     assert_eq!(listed_bytes(bsd), Some(1234));
     assert_eq!(listed_bytes(b"-rw-r--r-- something else\n"), None);
     assert_eq!(listed_bytes(b""), Some(0));
+}
+
+#[test]
+fn tarball_excludes_before_restore_world_files() {
+    let s = Server::new();
+    s.put("kiln/data/kiln.build/transient/3ad85aea.bin", b"live-bin");
+    s.put("kiln/data/kiln.build/transient/3ad85aea.bin.before-restore-20261224T000000Z", b"aside-bin");
+    s.put("kiln/data/spawn/3ad85aea.json", b"live-spawn");
+    s.put("kiln/data/spawn/3ad85aea.json.before-restore-20261224T000000Z", b"aside-spawn");
+    let name = s.backup();
+    let out = crate::hostenv::command("tar")
+        .arg("-tzf")
+        .arg(s.backups().join(&name))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(listing.contains("3ad85aea.bin"), "{listing}");
+    assert!(listing.contains("3ad85aea.json"), "{listing}");
+    assert!(!listing.contains(".before-restore-"), "set-aside files piled into next tarball:\n{listing}");
+}
+
+#[test]
+fn tarball_succeeds_with_statically_torn_transient_pair() {
+    let s = Server::new();
+    let fnv64 = |bytes: &[u8]| {
+        let mut h: u64 = 1469598103934665603;
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(1099511628211);
+        }
+        h
+    };
+    let mut bin = Vec::new();
+    bin.extend_from_slice(b"KLNTRJ02");
+    bin.extend_from_slice(&2u32.to_le_bytes());
+    bin.extend_from_slice(&0u32.to_le_bytes());
+    bin.extend_from_slice(&1u64.to_le_bytes());
+    bin.extend_from_slice(&fnv64(&bin).to_le_bytes());
+
+    let mut log = Vec::new();
+    log.extend_from_slice(b"KLNTRL02");
+    log.extend_from_slice(&2u64.to_le_bytes());
+    log.extend_from_slice(&fnv64(&log).to_le_bytes());
+
+    s.put("kiln/data/kiln.build/transient/3ad85aea.bin", &bin);
+    s.put("kiln/data/kiln.build/transient/3ad85aea.log", &log);
+    // Statically torn pair on disk must not block scheduled server tarball backups or spin through 3 tar runs.
+    let name = s.backup();
+    assert!(s.backups().join(&name).is_file(), "tarball backup should succeed: {name}");
+}
+
+const JOURNAL: &str = "kiln/data/kiln.build/transient/3ad85aea.bin";
+
+/// The journal of temporary blocks replaces its files by rename, which tar does not notice.
+#[test]
+fn a_backup_made_while_the_journal_is_rewritten_is_made_again() {
+    let s = Server::new();
+    s.put(JOURNAL, b"generation 1");
+    let journal = s.dir.join(JOURNAL);
+    let mut once = true;
+    AFTER_TAR.set(Some(Box::new(move || if std::mem::take(&mut once) {
+        std::fs::write(&journal, b"generation 2").unwrap();
+    })));
+    let mut lines = Lines::default();
+    let made = create(&s.instance, &mut lines).unwrap();
+    assert!(lines.0.iter().any(|l| l.contains("retrying")), "{:?}", lines.0);
+    let out = crate::hostenv::command("tar").arg("-xzOf").arg(s.backups().join(&made.name)).arg(JOURNAL).output().unwrap();
+    assert_eq!(out.stdout, b"generation 2");
+}
+
+#[test]
+fn a_backup_is_given_up_while_the_journal_keeps_being_rewritten() {
+    let s = Server::new();
+    s.put(JOURNAL, b"generation 1");
+    let journal = s.dir.join(JOURNAL);
+    let mut n = 1;
+    AFTER_TAR.set(Some(Box::new(move || {
+        n += 1;
+        std::fs::write(&journal, format!("generation {n}")).unwrap();
+    })));
+    let failed = create(&s.instance, &mut crate::task::NoProgress).unwrap_err();
+    assert!(failed.message.contains("kept changing"), "{failed:?}");
+    let left = std::fs::read_dir(s.backups()).unwrap().flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tar.gz")).count();
+    assert_eq!(left, 0, "a backup with a journal in two states is not kept");
 }

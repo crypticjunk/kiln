@@ -850,6 +850,55 @@ pub(super) fn restore_path(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Snapshots active `kiln/data/kiln.build/transient/<world>.bin/.log` files under `server`. Callers wrapping `tar`
+/// compare before/after snapshots to catch concurrent transient compaction that `tar` itself does not detect when
+/// files are replaced atomically. Statically existing files on disk are never refused here; if a file disappears
+/// mid-scan, returns [`ErrorCode::HashMismatch`] so the caller can retry.
+pub fn snapshot_transient_files(server: &Path) -> Result<Vec<(String, u64, String)>> {
+    let dir = server.join("kiln").join("data").join("kiln.build").join("transient");
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in rd {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let low = name.to_ascii_lowercase();
+        if !low.ends_with(".bin") && !low.ends_with(".log") {
+            continue;
+        }
+        let path = entry.path();
+        let md = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::new(
+                    ErrorCode::HashMismatch,
+                    format!("{} disappeared while snapshotting transient journal files", path.display()),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !md.is_file() || crate::quick::import_is_link(&md) {
+            continue;
+        }
+        let (sha, size) = match hash::sha256_file(&path) {
+            Ok(v) => v,
+            Err(e) if e.code == ErrorCode::NotFound => {
+                return Err(Error::new(
+                    ErrorCode::HashMismatch,
+                    format!("{} disappeared while snapshotting transient journal files", path.display()),
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        out.push((name, size, sha));
+    }
+    out.sort();
+    Ok(out)
+}
+
 pub(super) fn kiln_restore_folder(label: &str) -> Option<&'static str> {
     match label {
         "kiln-worlds" => Some("kiln/data/worlds"),
