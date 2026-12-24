@@ -350,7 +350,10 @@ void test_make_noise_validation_and_emission() {
     // World stop clears pending noise queue (no cross-world leak)
     g_emitted.clear();
     CHECK(program_make_noise(&req) == KILN_OK);
-    KilnWorldEvent stop{sizeof stop, KILN_WORLD_SERVER, KILN_WORLD_STOPPING, 0, 0};
+    KilnWorldEvent stop{};
+    stop.size = sizeof stop;
+    stop.event = KILN_WORLD_STOPPING;
+    stop.kind = KILN_WORLD_SERVER;
     world_event(&stop, nullptr);
     run_step();
     CHECK(g_emitted.empty());
