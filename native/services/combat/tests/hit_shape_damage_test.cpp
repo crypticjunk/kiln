@@ -172,7 +172,7 @@ void test_abi_compat_both_ways() {
 
     const uint32_t stride = batch[0].size;
     check(stride == 224, "1.0 batch stride is 224");
-    const auto* base = reinterpret_cast<uint8_t*>(batch);
+    auto* base = reinterpret_cast<uint8_t*>(batch);
     // An older listener reads/writes only its 152-byte prefix via stride.
     auto* e0 = reinterpret_cast<KilnCombatEvent*>(base + 0 * stride);
     auto* e1 = reinterpret_cast<KilnCombatEvent*>(base + 1 * stride);
