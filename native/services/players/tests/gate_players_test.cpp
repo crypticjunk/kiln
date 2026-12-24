@@ -372,6 +372,29 @@ void test_keys() {
     check(!gp::list_op("[0]", {}, &add, &rem, &why), "id 0 is refused");
 }
 
+// R3-7: char_matches_player rejects non-simulated live records when player_handle == 0 (matching PlayerCharacter.cs),
+// while accepting simulated entries and exact live handle matches (including hosted world slot 0). A record with another
+// handle is the slot's previous connection, which kiln.characters still holds until its next step.
+void test_char_matches_player() {
+    uint8_t id[16]{};
+    id[0] = 1;
+    uint8_t zero[16]{};
+    constexpr uint32_t kLive = 0x01u, kSim = 0x02u;
+    check(gp::char_matches_player(kLive, 0x40u, id, 0x40u),
+          "R3-7: live hosted/dedicated player with matching handle matches");
+    check(!gp::char_matches_player(kLive, 0x40u, id, 0x80u),
+          "R3-7: live player with mismatched handle does not match stale slot");
+    check(!gp::char_matches_player(kLive, 0x40u, id, 0u),
+          "R3-7: log-only player (handle 0) must not adopt non-simulated live character record");
+    check(!gp::char_matches_player(kLive, 0u, id, 0u),
+          "R3-7: handle 0 live entry without simulated flag does not match");
+    check(gp::char_matches_player(kLive | kSim, 0u, id, 0u) && gp::char_matches_player(kLive | kSim, 0u, id, 0x40u),
+          "R3-7: simulated character matches regardless of player handle");
+    check(!gp::char_matches_player(kLive | kSim, 0x40u, zero, 0x40u),
+          "R3-7: all-zero character id never matches");
+    check(!gp::char_matches_player(0u, 0x40u, id, 0x40u), "a record that is only remembered (not LIVE) does not match");
+}
+
 void test_values() {
     Fixture f;
     const KilnOwner m = f.mod("m");
@@ -814,6 +837,7 @@ void test_rules_float_revert() {
 
 int main() {
     test_keys();
+    test_char_matches_player();
     test_values();
     test_lists_and_revert();
     test_rules_and_actions();
