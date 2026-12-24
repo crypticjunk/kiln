@@ -4,27 +4,27 @@
 
 namespace Kiln;
 
-internal enum TrialPage { None, Social, World, Journal, Crafting, Backpack, Character, Equipment, Skills }
+internal enum NavigationPage { None, Social, World, Journal, Crafting, Backpack, Character, Equipment, Skills }
 
-internal static class TrialOrder
+internal static class NavigationPages
 {
-    internal static ReadOnlySpan<TrialPage> Visible(bool social, bool equipment)
+    internal static ReadOnlySpan<NavigationPage> Visible(bool social, bool equipment)
     {
-        ReadOnlySpan<TrialPage> pages = equipment
-            ? [TrialPage.Social, TrialPage.World, TrialPage.Journal, TrialPage.Crafting,
-               TrialPage.Backpack, TrialPage.Character, TrialPage.Equipment, TrialPage.Skills]
-            : [TrialPage.Social, TrialPage.World, TrialPage.Journal, TrialPage.Crafting,
-               TrialPage.Backpack, TrialPage.Character, TrialPage.Skills];
+        ReadOnlySpan<NavigationPage> pages = equipment
+            ? [NavigationPage.Social, NavigationPage.World, NavigationPage.Journal, NavigationPage.Crafting,
+               NavigationPage.Backpack, NavigationPage.Character, NavigationPage.Equipment, NavigationPage.Skills]
+            : [NavigationPage.Social, NavigationPage.World, NavigationPage.Journal, NavigationPage.Crafting,
+               NavigationPage.Backpack, NavigationPage.Character, NavigationPage.Skills];
         return social ? pages : pages[1..];
     }
 
-    internal static TrialPage Step(TrialPage current, bool forward, bool social, bool equipment)
+    internal static NavigationPage Step(NavigationPage current, bool forward, bool social, bool equipment)
     {
         var pages = Visible(social, equipment);
         for (int i = 0; i < pages.Length; ++i)
             if (pages[i] == current)
                 return pages[(i + (forward ? 1 : pages.Length - 1)) % pages.Length];
-        return TrialPage.None;
+        return NavigationPage.None;
     }
 }
 
@@ -68,7 +68,7 @@ internal sealed class NavigationVisit(uint world, EquipmentSheet initial)
     internal void InterruptGestures()
     {
         Active = _armed = _held = false;
-        _pressed = TrialPage.None;
+        _pressed = NavigationPage.None;
         _layout = null;
         Interlocked.Exchange(ref _queued, 0);
         Body.ResetGesture();
@@ -87,7 +87,7 @@ internal sealed class NavigationVisit(uint world, EquipmentSheet initial)
         return start == 0 || now - start < 2000;
     }
     private bool _armed, _held;
-    private TrialPage _pressed;
+    private NavigationPage _pressed;
     private (UiInputDevice Device, float W, float H, float Scale)? _layout;
     private int _queued;
     internal bool Queued => Volatile.Read(ref _queued) != 0;
@@ -96,17 +96,17 @@ internal sealed class NavigationVisit(uint world, EquipmentSheet initial)
 
     // A release must belong to a press on the same control. Never arm on a
     // carried input or count the release frame as a new action.
-    internal TrialPage Input(TrialPage hover, bool held, bool right, PadButtons pad, UiInputDevice device,
-        float w, float h, float scale, TrialPage key, bool confirmed, bool openingHeld)
+    internal NavigationPage Input(NavigationPage hover, bool held, bool right, PadButtons pad, UiInputDevice device,
+        float w, float h, float scale, NavigationPage key, bool confirmed, bool openingHeld)
     {
         // Accept a fresh edge on a different device, never a release or a drag
         // carried across devices. KeyPressed does not repeat.
         var switchTap = _layout is { } old && old.Device != device && old.W == w && old.H == h &&
-            old.Scale == scale && _armed && !_held && !held && !right && key != TrialPage.None;
+            old.Scale == scale && _armed && !_held && !held && !right && key != NavigationPage.None;
         if ((_layout != (device, w, h, scale) && !switchTap) || !confirmed || openingHeld || Queued)
         {
             _armed = false;
-            _pressed = TrialPage.None;
+            _pressed = NavigationPage.None;
         }
         _layout = (device, w, h, scale);
         var wasHeld = _held;
@@ -114,17 +114,17 @@ internal sealed class NavigationVisit(uint world, EquipmentSheet initial)
         Active = _armed;
         if (!_armed)
         {
-            _armed = confirmed && !openingHeld && !Queued && !held && !right && pad == PadButtons.None && key == TrialPage.None;
-            return TrialPage.None;
+            _armed = confirmed && !openingHeld && !Queued && !held && !right && pad == PadButtons.None && key == NavigationPage.None;
+            return NavigationPage.None;
         }
         if (held && !wasHeld) _pressed = hover;
-        if (right) _pressed = TrialPage.None;
-        if (_pressed != TrialPage.None) Active = false;
-        if (held || right) return TrialPage.None;
-        var target = wasHeld ? (_pressed == hover ? hover : TrialPage.None) : key;
-        _pressed = TrialPage.None;
-        if (target is TrialPage.Equipment or TrialPage.Social) return TrialPage.None;
-        if (target != TrialPage.None) Active = false;
+        if (right) _pressed = NavigationPage.None;
+        if (_pressed != NavigationPage.None) Active = false;
+        if (held || right) return NavigationPage.None;
+        var target = wasHeld ? (_pressed == hover ? hover : NavigationPage.None) : key;
+        _pressed = NavigationPage.None;
+        if (target is NavigationPage.Equipment or NavigationPage.Social) return NavigationPage.None;
+        if (target != NavigationPage.None) Active = false;
         return target;
     }
 

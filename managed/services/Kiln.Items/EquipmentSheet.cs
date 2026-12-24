@@ -220,8 +220,8 @@ internal static partial class PlayerStorageMirror
         }
     }
 
-    // The integrated manager calls the normal authority directly during the current hosted step.
-    // Never put a render-thread intent in SheetPicks where it could wait indefinitely for unpause.
+    // The Equipment Manager's pick in a hosted world: checked as every other pick, on the tick thread in this step.
+    // Through SheetPicks it could wait for the end of a pause and run then.
     internal static bool PickHostedEquipment(EntityId player, EquipmentSheet shown, int slot, int choice) =>
         Game.IsTickThread && ReferenceEquals(Sheet, shown) &&
         Views.TryGetValue(player.Value, out var view) && view.Local && ReferenceEquals(view.Equipment.Sent, shown) &&

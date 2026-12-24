@@ -23,7 +23,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests : IStorageMi
     private readonly UiNative.TableDrag* _drag = (UiNative.TableDrag*)NativeMemory.AllocZeroed((nuint)sizeof(UiNative.TableDrag));
     private readonly EquipmentManager _manager;
     private readonly List<Action> _posted = [];
-    private readonly List<TrialPage> _routes = [];
+    private readonly List<NavigationPage> _routes = [];
     private readonly List<EquipmentPick> _picks = [];
     private readonly UiDraw _ui = new();
     private readonly long _before = EquipmentOverlay.RecognitionCount;

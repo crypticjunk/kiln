@@ -8,14 +8,14 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
 {
     private readonly List<MapNative.Request> _asked = [];
     private MapStateData? _state;
-    private static readonly (TrialPage Page, HudScreen Tab, MapMenuTab Native)[] Routes =
+    private static readonly (NavigationPage Page, HudScreen Tab, MapMenuTab Native)[] Routes =
     [
-        (TrialPage.Character, HudScreen.Character, MapMenuTab.Character),
-        (TrialPage.Backpack, HudScreen.Backpack, MapMenuTab.Inventory),
-        (TrialPage.World, HudScreen.Map, MapMenuTab.Map),
-        (TrialPage.Skills, HudScreen.SkillTree, MapMenuTab.Skills),
-        (TrialPage.Crafting, HudScreen.PlayerCrafting, MapMenuTab.Crafting),
-        (TrialPage.Journal, HudScreen.Journal, MapMenuTab.Journal)
+        (NavigationPage.Character, HudScreen.Character, MapMenuTab.Character),
+        (NavigationPage.Backpack, HudScreen.Backpack, MapMenuTab.Inventory),
+        (NavigationPage.World, HudScreen.Map, MapMenuTab.Map),
+        (NavigationPage.Skills, HudScreen.SkillTree, MapMenuTab.Skills),
+        (NavigationPage.Crafting, HudScreen.PlayerCrafting, MapMenuTab.Crafting),
+        (NavigationPage.Journal, HudScreen.Journal, MapMenuTab.Journal)
     ];
 
     public EquipmentMenuRouteTests()
@@ -35,7 +35,7 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
     [Fact]
     public void EveryOriginAndDestinationUseOnlyTheExistingMenuOrCollapseLocally()
     {
-        foreach (var (_, origin, native) in Routes.Append((TrialPage.Social, HudScreen.Social, MapMenuTab.Social)))
+        foreach (var (_, origin, native) in Routes.Append((NavigationPage.Social, HudScreen.Social, MapMenuTab.Social)))
         {
             _state = EquipmentRoutesTests.State(MapNative.StateMenu, tab: (uint)native);
             if (origin == HudScreen.Map)
@@ -59,7 +59,7 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
                     _asked.Clear();
                 }
             }
-            foreach (var target in new[] { TrialPage.None, TrialPage.Social, TrialPage.Equipment, (TrialPage)999 })
+            foreach (var target in new[] { NavigationPage.None, NavigationPage.Social, NavigationPage.Equipment, (NavigationPage)999 })
             {
                 Assert.False(EquipmentOverlayHost.IsOrigin(target, origin));
                 Assert.False(MenuRoutes.OverlayRoute(target, expected, false));
@@ -76,7 +76,7 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
         var good = EquipmentRoutesTests.State(MapNative.StateMenu, tab: (uint)MapMenuTab.Character);
         _state = good;
         var expected = MapRuntime.OverlayMenu();
-        const TrialPage to = TrialPage.World;
+        const NavigationPage to = NavigationPage.World;
         Assert.True(MenuRoutes.OverlayRoute(to, expected, false));
         foreach (var change in new[] { good with { Session = 4 }, good with { Generation = 13 },
             good with { Tab = (uint)MapMenuTab.Inventory }, good with { Frame = 40 }, good with { Frame = 42 },
@@ -104,12 +104,12 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
         Assert.Equal(HudScreen.Map, origin.Tab);
         MapPopup.Open(Click(), []);
         Assert.Equal(default, MapRuntime.OverlayMenu());
-        Assert.False(MenuRoutes.OverlayRoute(TrialPage.Backpack, origin, true));
+        Assert.False(MenuRoutes.OverlayRoute(NavigationPage.Backpack, origin, true));
         MapPopup.Close();
         Assert.Equal(origin, MapRuntime.OverlayMenu());
         MapRuntime.Press(MapButton.Left, KeyMods.None, new(600, 500));
         Assert.Equal(default, MapRuntime.OverlayMenu());
-        Assert.False(MenuRoutes.OverlayRoute(TrialPage.Backpack, origin, true));
+        Assert.False(MenuRoutes.OverlayRoute(NavigationPage.Backpack, origin, true));
         MapRuntime.Dispatch();
         Assert.Equal(origin, MapRuntime.OverlayMenu());
         Assert.Empty(_asked);
@@ -121,7 +121,7 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
         _state = EquipmentRoutesTests.State(MapNative.StateMenu, tab: (uint)MapMenuTab.Inventory);
         var origin = MapRuntime.OverlayMenu();
         MapControl.MainThreadOverride = () => false;
-        Assert.False(MenuRoutes.OverlayRoute(TrialPage.Character, origin, true));
+        Assert.False(MenuRoutes.OverlayRoute(NavigationPage.Character, origin, true));
         Assert.Empty(_asked);
         MapControl.MainThreadOverride = () => true;
         MapControl.RequestOverride = (_, request, _) =>
@@ -129,7 +129,7 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
             _asked.Add(request);
             return (MapNative.BufferTooSmall, 0);
         };
-        Assert.False(MenuRoutes.OverlayRoute(TrialPage.Character, origin, true));
+        Assert.False(MenuRoutes.OverlayRoute(NavigationPage.Character, origin, true));
         Assert.Equal(MapNative.OpSwitchTab, Assert.Single(_asked).Op);
         Assert.Equal(0, MapControl.Open);
         Assert.Contains(Logs, s => s.Contains("WrongThread"));
@@ -156,8 +156,8 @@ public sealed class EquipmentMenuRouteTests : MapTestBase, IDisposable
             finish = done;
             return (MapNative.Ok, 1);
         };
-        Assert.True(MenuRoutes.OverlayRoute(TrialPage.Backpack, origin, true));
-        Assert.False(MenuRoutes.OverlayRoute(TrialPage.Backpack, origin, true));
+        Assert.True(MenuRoutes.OverlayRoute(NavigationPage.Backpack, origin, true));
+        Assert.False(MenuRoutes.OverlayRoute(NavigationPage.Backpack, origin, true));
         Assert.Equal(1, MapControl.Open);
         Assert.False(completion.Task.IsCompleted);
         _state = _state with { Session = 4, Generation = 13 };

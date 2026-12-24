@@ -47,7 +47,7 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
         {
             StateData = s;
             Assert.Equal(0ul, MenuRoutes.HudFrame(3));
-            var request = MenuRoutes.Request(TrialPage.Character, 3);
+            var request = MenuRoutes.Request(NavigationPage.Character, 3);
             Assert.Empty(Asked);
             await request;
         }
@@ -63,7 +63,7 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
                 ? State(MapNative.StateMenu | MapNative.StateOpen, screen: MapNative.ScreenMenuTab, tab: (uint)tab)
                 : State(MapNative.StateMenu, tab: (uint)tab);
             Assert.Equal(0ul, MenuRoutes.HudFrame(3));
-            var request = MenuRoutes.Request(TrialPage.Backpack, 3);
+            var request = MenuRoutes.Request(NavigationPage.Backpack, 3);
             Assert.Empty(Asked);
             await request;
         }
@@ -131,9 +131,9 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
     public async Task EquipmentRoutesOnlySixUnchangedDestinationsThroughOpenMenu()
     {
         StateData = State(MapNative.StateInGame);
-        foreach (var (page, stock) in new[] { (TrialPage.World, MapMenuTab.Map), (TrialPage.Journal, MapMenuTab.Journal),
-            (TrialPage.Crafting, MapMenuTab.Crafting), (TrialPage.Backpack, MapMenuTab.Inventory),
-            (TrialPage.Character, MapMenuTab.Character), (TrialPage.Skills, MapMenuTab.Skills) })
+        foreach (var (page, stock) in new[] { (NavigationPage.World, MapMenuTab.Map), (NavigationPage.Journal, MapMenuTab.Journal),
+            (NavigationPage.Crafting, MapMenuTab.Crafting), (NavigationPage.Backpack, MapMenuTab.Inventory),
+            (NavigationPage.Character, MapMenuTab.Character), (NavigationPage.Skills, MapMenuTab.Skills) })
         {
             var result = MenuRoutes.Request(page, 3);
             var r = Assert.Single(Asked);
@@ -148,11 +148,11 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
             Asked.Clear();
             Dones.Clear();
         }
-        foreach (var page in new[] { TrialPage.None, TrialPage.Social, TrialPage.Equipment, (TrialPage)100 })
+        foreach (var page in new[] { NavigationPage.None, NavigationPage.Social, NavigationPage.Equipment, (NavigationPage)100 })
             await MenuRoutes.Request(page, 3);
         Assert.Empty(Asked);
         StateData = null;
-        await MenuRoutes.Request(TrialPage.Character, 3);
+        await MenuRoutes.Request(NavigationPage.Character, 3);
         Assert.Empty(Asked);
     }
 
@@ -160,7 +160,7 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
     public async Task SessionChangeAfterRequestNeverRetriesInReplacementWorld()
     {
         StateData = State(MapNative.StateInGame, session: 15);
-        var result = MenuRoutes.Request(TrialPage.Backpack, 15);
+        var result = MenuRoutes.Request(NavigationPage.Backpack, 15);
         Assert.Equal(15ul, Assert.Single(Asked).Session);
         StateData = State(MapNative.StateInGame, session: 16);
         Assert.Single(Dones)(Result(MapNative.Refused, (uint)MapControlRefusal.StaleSession, "world changed"));
@@ -174,7 +174,7 @@ public sealed class EquipmentRoutesTests : MapTestBase, IDisposable
     {
         StateData = State(MapNative.StateInGame, session: 19);
         Assert.Equal(0ul, MenuRoutes.HudFrame(18));
-        await MenuRoutes.Request(TrialPage.Character, 18);
+        await MenuRoutes.Request(NavigationPage.Character, 18);
         Assert.Empty(Asked);
         Assert.Equal(41ul, MenuRoutes.HudFrame(19));
     }

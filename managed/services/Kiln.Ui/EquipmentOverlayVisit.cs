@@ -15,11 +15,11 @@ internal sealed class EquipmentOverlayVisit
     private int _generation, _closing;
     private string _closeReason = "Back";
     private (float Width, float Height, float Scale) _size;
-    private TrialPage _target;
+    private NavigationPage _target;
     private long _requested;
     private bool _dispatched;
     private int _lastSlot = -1, _lastChoice = -2;
-    private readonly Func<TrialPage, bool> _canRoute;
+    private readonly Func<NavigationPage, bool> _canRoute;
     private volatile bool _armed;
     private int _epoch;
     private bool _suspended;
@@ -45,7 +45,7 @@ internal sealed class EquipmentOverlayVisit
     {
         _owner = owner;
         _inputs = new EquipmentInputMonitor();
-        _canRoute = page => (_target == TrialPage.None || _target == page) &&
+        _canRoute = page => (_target == NavigationPage.None || _target == page) &&
             EquipmentOverlayHost.CanSwitch(page, _origin);
         _origin = live;
         _epoch = EquipmentManager.OverlayEpoch;
@@ -230,7 +230,7 @@ internal sealed class EquipmentOverlayVisit
         _armed = false;
         _visit!.InterruptGestures();
         Interlocked.Increment(ref _generation);
-        _target = TrialPage.None;
+        _target = NavigationPage.None;
         _dispatched = false;
         EquipmentMoves.Cancel();
     }
@@ -246,7 +246,7 @@ internal sealed class EquipmentOverlayVisit
             Valid(EquipmentPanel.CurrentScreen(), out var frame) && frame;
     }
 
-    private void FinishRoute(TrialPage page, int generation, EquipmentSheet sheet)
+    private void FinishRoute(NavigationPage page, int generation, EquipmentSheet sheet)
     {
         if (Volatile.Read(ref _current) != this || generation != Volatile.Read(ref _generation)) return;
         try
@@ -310,7 +310,7 @@ internal sealed class EquipmentOverlayVisit
         // Keep the backing opaque through refresh, disarm and return to focus.
         Backing(ui);
         bool neutral = focus && ui.Capturing && _inputs.Sample(ui);
-        // Never arm a functional visit when we cannot observe held keys or
+        // Never take input when we cannot observe held keys or
         // invalidate a pending handoff on a new edge.
         if (_inputs.ObservationFailed)
         {
@@ -328,7 +328,7 @@ internal sealed class EquipmentOverlayVisit
         if (changed || _size != size || _inputs.Changed || _inputs.Interrupted ||
             !input.Live || !current || !_captured || !focus)
         {
-            if (_armed || _target != TrialPage.None || (changed && sheet != null) || _size != size) Disarm();
+            if (_armed || _target != NavigationPage.None || (changed && sheet != null) || _size != size) Disarm();
             _size = size;
         }
         if (sheet != null && sheet.View == visit.View && sheet.Slots.Length > 0 && sheet.Seq != 0)
@@ -338,7 +338,7 @@ internal sealed class EquipmentOverlayVisit
         {
             if (neutral && _inputs.Neutral) { End(_closeReason); return; }
             _armed = false;
-            _target = TrialPage.None;
+            _target = NavigationPage.None;
             visit.InterruptGestures();
         }
         else if (!_armed && focus && neutral && current && !_inputs.Interrupted)
@@ -352,14 +352,14 @@ internal sealed class EquipmentOverlayVisit
         }
 
         var hover = NavigationHeader.Draw(ui, pad, canRoute: _canRoute);
-        if (UiNative.IsWindowHovered() != true) hover = TrialPage.None;
+        if (UiNative.IsWindowHovered() != true) hover = NavigationPage.None;
         int token = Volatile.Read(ref _generation);
-        if (sheet != null && _target == TrialPage.None && _armed)
+        if (sheet != null && _target == NavigationPage.None && _armed)
         {
             var request = visit.Input(hover, ui.ButtonHeld(), ui.ButtonHeld(UiMouseButton.Right), input.PadHeld,
-                input.Device, ui.Width, ui.Height, ui.Scale, NavigationHeader.Pressed(ui, TrialPage.Equipment, false),
+                input.Device, ui.Width, ui.Height, ui.Scale, NavigationHeader.Pressed(ui, NavigationPage.Equipment, false),
                 current && !_suspended, false);
-            if (request != TrialPage.None && _canRoute(request) && visit.TryQueue())
+            if (request != NavigationPage.None && _canRoute(request) && visit.TryQueue())
             {
                 _target = request;
                 _requested = now;
@@ -367,7 +367,7 @@ internal sealed class EquipmentOverlayVisit
                 EquipmentMoves.Cancel();
             }
         }
-        if (_target != TrialPage.None)
+        if (_target != NavigationPage.None)
         {
             if (!_dispatched && neutral && _inputs.Neutral && current && sheet != null)
             {

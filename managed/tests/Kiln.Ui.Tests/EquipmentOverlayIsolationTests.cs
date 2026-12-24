@@ -69,7 +69,7 @@ public sealed unsafe class EquipmentOverlayIsolationTests
                 [new("test:light", "Lantern", "Accessories", new(11), default, 0, 0)],
                 [new(new(42), 1, 1, 1)], ItemsStatus.Done);
             var queue = new Queue<Action>();
-            var sent = new List<TrialPage>();
+            var sent = new List<NavigationPage>();
             Func<bool>? guard = null;
             using var manager = new EquipmentManager(() => hud.Frame, sent.Add)
             {

@@ -534,9 +534,9 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
         NoTransaction();
     }
 
-    private List<TrialPage> EnableSwitching(bool accept = true)
+    private List<NavigationPage> EnableSwitching(bool accept = true)
     {
-        var switched = new List<TrialPage>();
+        var switched = new List<NavigationPage>();
         EquipmentOverlayHost.Shutdown();
         EquipmentOverlayHost.Install(() => _menu, route: (page, expected, dispatch) =>
         {
@@ -553,11 +553,11 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
     {
         Functional();
         var switched = EnableSwitching();
-        foreach (var page in new[] { TrialPage.Character, TrialPage.Backpack, TrialPage.World,
-                     TrialPage.Journal, TrialPage.Crafting, TrialPage.Skills })
+        foreach (var page in new[] { NavigationPage.Character, NavigationPage.Backpack, NavigationPage.World,
+                     NavigationPage.Journal, NavigationPage.Crafting, NavigationPage.Skills })
         {
             var shortcut = NavigationHeader.Shortcuts[(int)page - 1];
-            OpenFunctional(page == TrialPage.Character ? HudScreen.Backpack : HudScreen.Character);
+            OpenFunctional(page == NavigationPage.Character ? HudScreen.Backpack : HudScreen.Character);
             Frame(key: shortcut);
             var commit = Assert.Single(_posted);
             _posted.Clear();
@@ -571,7 +571,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
             NoTransaction();
         }
         OpenFunctional(HudScreen.Character);
-        Frame(key: NavigationHeader.Shortcuts[(int)TrialPage.Character - 1]);
+        Frame(key: NavigationHeader.Shortcuts[(int)NavigationPage.Character - 1]);
         Collapsed();
         Assert.Empty(switched);
         NoTransaction();
@@ -604,7 +604,7 @@ public sealed unsafe partial class EquipmentOverlayIntegrationTests
         commit();
         commit();
         Frame();
-        if (reason == "refused") Assert.Equal(TrialPage.Skills, Assert.Single(switched));
+        if (reason == "refused") Assert.Equal(NavigationPage.Skills, Assert.Single(switched));
         else Assert.Empty(switched);
         if (EquipmentOverlayVisit.Active) BackToMenu();
         Collapsed();

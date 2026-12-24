@@ -2,7 +2,7 @@
 namespace Kiln;
 
 // One launcher for all selected Play tabs. A visible target never performs a move.
-// Capture, release and fresh-input checks belong to the expanded manager.
+// Capture, release and fresh-input checks belong to EquipmentOverlayVisit.
 internal static class EquipmentOverlay
 {
     private static string Label => KilnText.T("equipment_manager.heading_equipment");

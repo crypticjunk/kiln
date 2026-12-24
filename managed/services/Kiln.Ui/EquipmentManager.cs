@@ -5,9 +5,9 @@ using System.Runtime.InteropServices;
 
 namespace Kiln;
 
-internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<TrialPage, uint> openStock) : IDisposable
+internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<NavigationPage, uint> openStock) : IDisposable
 {
-    internal EquipmentManager(Func<ulong> hudFrame, Action<TrialPage> openStock)
+    internal EquipmentManager(Func<ulong> hudFrame, Action<NavigationPage> openStock)
         : this(hudFrame, (page, _) => openStock(page)) { }
 
     internal Func<uint> World = static () => Client.InGame ? Client.ClientWorldSession : 0;
@@ -372,11 +372,11 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<TrialPage, u
             if (sheet != null && (sheet.View != visit.View || sheet.Slots.Length == 0)) { Leave(visit); return; }
             var pad = input.Device == UiInputDevice.Gamepad;
             var hover = NavigationHeader.Draw(ui, pad);
-            if (UiNative.IsWindowHovered() == false) hover = TrialPage.None;
+            if (UiNative.IsWindowHovered() == false) hover = NavigationPage.None;
             var target = visit.Input(hover, ui.ButtonHeld(), ui.ButtonHeld(UiMouseButton.Right), input.PadHeld,
-                input.Device, ui.Width, ui.Height, ui.Scale, NavigationHeader.Pressed(ui, TrialPage.Equipment, false),
+                input.Device, ui.Width, ui.Height, ui.Scale, NavigationHeader.Pressed(ui, NavigationPage.Equipment, false),
                 state == NavigationVisit.State.Ready && sheet != null && visit.Interruption == null, _binding?.IsDown == true);
-            if (target != TrialPage.None && visit.TryQueue())
+            if (target != NavigationPage.None && visit.TryQueue())
             {
                 var at = Environment.TickCount64;
                 Dispatch(() => Commit(visit, target, at, generation));
@@ -409,9 +409,9 @@ internal sealed class EquipmentManager(Func<ulong> hudFrame, Action<TrialPage, u
         !ui.ButtonHeld() && !ui.ButtonHeld(UiMouseButton.Right) &&
         !ui.KeyPressed(UiKey.Escape) && !ui.KeyPressed(UiKey.GamepadB) &&
         !ui.KeyPressed(UiKey.GamepadBack) && !ui.MouseBackPressed() &&
-        !ui.KeyPressed(UiKey.Enter) && NavigationHeader.Pressed(ui, TrialPage.Equipment, false) == TrialPage.None;
+        !ui.KeyPressed(UiKey.Enter) && NavigationHeader.Pressed(ui, NavigationPage.Equipment, false) == NavigationPage.None;
 
-    private void Commit(NavigationVisit visit, TrialPage target, long at, int generation)
+    private void Commit(NavigationVisit visit, NavigationPage target, long at, int generation)
     {
         if (Visit != visit) return;
         try

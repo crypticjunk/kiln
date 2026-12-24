@@ -12,16 +12,16 @@ internal static class NavigationHeader
 
     // These are local accelerators only while the manager owns keyboard input.
     // The stock game retains its own bindings everywhere else.
-    internal static TrialPage Pressed(UiDraw ui, TrialPage selected, bool social)
+    internal static NavigationPage Pressed(UiDraw ui, NavigationPage selected, bool social)
     {
-        if (ui.KeyPressed(UiKey.GamepadLB, claim: true)) return TrialOrder.Step(selected, false, social, true);
-        if (ui.KeyPressed(UiKey.GamepadRB, claim: true)) return TrialOrder.Step(selected, true, social, true);
-        if (ui.HeldMods != KeyMods.None) return TrialPage.None;
-        if (ui.KeyPressed(UiKey.Q, claim: true)) return TrialOrder.Step(selected, false, social, true);
-        if (ui.KeyPressed(UiKey.E, claim: true)) return TrialOrder.Step(selected, true, social, true);
+        if (ui.KeyPressed(UiKey.GamepadLB, claim: true)) return NavigationPages.Step(selected, false, social, true);
+        if (ui.KeyPressed(UiKey.GamepadRB, claim: true)) return NavigationPages.Step(selected, true, social, true);
+        if (ui.HeldMods != KeyMods.None) return NavigationPage.None;
+        if (ui.KeyPressed(UiKey.Q, claim: true)) return NavigationPages.Step(selected, false, social, true);
+        if (ui.KeyPressed(UiKey.E, claim: true)) return NavigationPages.Step(selected, true, social, true);
         for (var i = social ? 0 : 1; i < Shortcuts.Length; ++i)
-            if (Shortcuts[i] != default && ui.KeyPressed(Shortcuts[i], claim: true)) return (TrialPage)(i + 1);
-        return TrialPage.None;
+            if (Shortcuts[i] != default && ui.KeyPressed(Shortcuts[i], claim: true)) return (NavigationPage)(i + 1);
+        return NavigationPage.None;
     }
 
     private static readonly string[] Keys = ["O", "M", "J", "V", "B", "N", "", "H"];
@@ -99,11 +99,11 @@ internal static class NavigationHeader
     internal static float BodyFont(UiDraw ui) =>
         Math.Clamp(Math.Max(18 * ui.Scale, ui.Cursor.FontSize), 15, Math.Max(20, ui.Height / 36f));
 
-    internal static TrialPage Draw(UiDraw ui, bool pad, string[]? labels = null,
+    internal static NavigationPage Draw(UiDraw ui, bool pad, string[]? labels = null,
         string? previewKey = null, string? previewPad = null,
-        Func<TrialPage, bool>? canRoute = null)
+        Func<NavigationPage, bool>? canRoute = null)
     {
-        var pages = TrialOrder.Visible(social: false, equipment: true);
+        var pages = NavigationPages.Visible(social: false, equipment: true);
         labels ??= English;
         var mappedKey = previewKey ?? EquipmentManager.Prompt(false);
         var mappedPad = previewPad ?? EquipmentManager.Prompt(true);
@@ -126,7 +126,7 @@ internal static class NavigationHeader
             int index = (int)pages[i] - 1;
             var t = Measure(ui, labels[index], font);
             var k = Measure(ui, Keys[index], keySize);
-            if (pages[i] == TrialPage.Equipment)
+            if (pages[i] == NavigationPage.Equipment)
             {
                 // Reserve both prompts even on a device change. Wide bindings are
                 // omitted if the active device would need another header row.
@@ -146,13 +146,13 @@ internal static class NavigationHeader
         Bottom = cellH * (last + 1);
         if (Bottom > h * .4f) throw new InvalidOperationException("Equipment header needs more room");
         Band(ui, w, fit);
-        var hover = TrialPage.None;
+        var hover = NavigationPage.None;
         var pointer = ui.Pointer;
         // Wide falloff can reach a neighbouring cell. Paint every highlight
         // first so neither a label nor a disabled heading gets tinted.
         Span<float> starts = stackalloc float[8];
         Span<bool> enabled = stackalloc bool[8];
-        const TrialPage current = TrialPage.Equipment;
+        const NavigationPage current = NavigationPage.Equipment;
         float x = 0;
         for (int i = 0; i < pages.Length; ++i)
         {
@@ -160,7 +160,7 @@ internal static class NavigationHeader
             var y = line[i] * cellH;
             if (i == 0 || line[i] != line[i - 1]) x = (w - rows[line[i]]) / 2;
             starts[i] = x;
-            enabled[i] = p == TrialPage.Equipment || canRoute == null || canRoute(p);
+            enabled[i] = p == NavigationPage.Equipment || canRoute == null || canRoute(p);
             bool hot = enabled[i] && !pad && pointer is { } pt && Inside(pt.X, pt.Y, x, y, widths[i], cellH);
             if (hot) hover = p;
             if (p == current || hot) Bloom(ui, UiLayer.Window, x + widths[i] / 2, y + cellH, widths[i], cellH, p == current);
@@ -174,7 +174,7 @@ internal static class NavigationHeader
             float y = line[i] * cellH, cx = starts[i] + widths[i] / 2;
             bool availableHere = enabled[i];
             float center = y + cellH * (55.5f / DividerY);
-            var key = p == TrialPage.Equipment ? (pad ? mappedPad : mappedKey) : pad ? "" : Keys[idx];
+            var key = p == NavigationPage.Equipment ? (pad ? mappedPad : mappedKey) : pad ? "" : Keys[idx];
             bool fits = availableHere && key.Length > 0 && Measure(ui, key, keySize).Width + KeyPadding * s <= widths[i];
             if (fits)
             {
@@ -211,7 +211,7 @@ internal static class NavigationHeader
         {
             var cx = x0 + button / 2;
             if (!pad && pointer is { } q && Inside(q.X, q.Y, x0, next ? Bottom - cellH : 0, button, cellH))
-                hover = next ? TrialPage.Skills : TrialPage.Character;
+                hover = next ? NavigationPage.Skills : NavigationPage.Character;
             if (!pad) { Cap(cx, cy, next ? "E" : "Q"); return; }
             var glyph = UiGameLook.PadGlyph(UiPadFamily.Current, next ? UiPadButton.ShoulderRight : UiPadButton.ShoulderLeft);
             float r = Math.Min(.85f * font, cellH * .26f);

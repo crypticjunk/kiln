@@ -8,7 +8,7 @@ internal static class EquipmentOverlayHost
     internal readonly record struct Menu(HudScreen Tab, ulong Frame, uint World, ulong Generation);
     internal readonly record struct Snapshot(HudScreen Tab, ulong Frame, uint World, ulong Generation, EquipmentSheet Sheet);
     private sealed record Reader(Func<Menu> Menu, Func<(uint World, ulong PopupFrame)>? Context,
-        Func<TrialPage, Menu, bool, bool>? Route);
+        Func<NavigationPage, Menu, bool, bool>? Route);
     private sealed record Visit(Reader Owner, uint World, uint View);
     private static Reader? _reader;
     private static Visit? _visit;
@@ -16,7 +16,7 @@ internal static class EquipmentOverlayHost
     internal static uint Demand => Volatile.Read(ref _visit) is { } v && Current(v) ? 1u : 0u;
 
     internal static void Install(Func<Menu> menu, Func<(uint World, ulong PopupFrame)>? context = null,
-        Func<TrialPage, Menu, bool, bool>? route = null)
+        Func<NavigationPage, Menu, bool, bool>? route = null)
     {
         Interlocked.CompareExchange(ref _reader, new Reader(menu, context, route), null);
         EquipmentPanel.SheetChanged(); // retire a pre-existing Classic visit, including focus
@@ -30,7 +30,7 @@ internal static class EquipmentOverlayHost
         if (Interlocked.Exchange(ref _visit, null) != null) UiEngine.Recount();
     }
 
-    // Observe the selected tab under the expanded manager's own capture.
+    // Observe the selected tab while the Equipment Manager is open over the menu.
     internal static Menu ObserveMenu() => Volatile.Read(ref _reader)?.Menu() ?? default;
 
     // The native HUD may still name the original opener. It can disqualify
@@ -72,10 +72,10 @@ internal static class EquipmentOverlayHost
         return true;
     }
 
-    private static (uint World, ulong PopupFrame) ReadContext(bool tick, bool expanded = false)
+    private static (uint World, ulong PopupFrame) ReadContext(bool tick, bool open = false)
     {
-        if (EquipmentOverlayVisit.Active != expanded || !EquipmentManager.Recent || !UiEngine.HudReady || !UiNative.HasGameUi || !UiWidgets.Available ||
-            UiEngine.CaptureWanted() != (expanded ? 1u : 0u) || (!expanded && UiNative.ReadStatus() is not { Capturing: 0 }) ||
+        if (EquipmentOverlayVisit.Active != open || !EquipmentManager.Recent || !UiEngine.HudReady || !UiNative.HasGameUi || !UiWidgets.Available ||
+            UiEngine.CaptureWanted() != (open ? 1u : 0u) || (!open && UiNative.ReadStatus() is not { Capturing: 0 }) ||
             !EquipmentManager.NoWheel || UiNative.DrawingOffReason != null ||
             Ui.MenuOpen || KilnShell.Visible || UiEngine.WaitsForKey || ConfirmPanel.Demand != 0 ||
             UiNative.ModKeysBlocked() || UiNative.ChatInput() != null ||
@@ -87,21 +87,21 @@ internal static class EquipmentOverlayHost
         return (EquipmentManager.OverlayWorld, popupFrame);
     }
 
-    internal static bool IsOrigin(TrialPage target, HudScreen origin) => (target, origin) is
-        (TrialPage.Character, HudScreen.Character) or (TrialPage.Backpack, HudScreen.Backpack) or
-        (TrialPage.Skills, HudScreen.SkillTree) or (TrialPage.World, HudScreen.Map) or
-        (TrialPage.Journal, HudScreen.Journal) or (TrialPage.Crafting, HudScreen.PlayerCrafting);
+    internal static bool IsOrigin(NavigationPage target, HudScreen origin) => (target, origin) is
+        (NavigationPage.Character, HudScreen.Character) or (NavigationPage.Backpack, HudScreen.Backpack) or
+        (NavigationPage.Skills, HudScreen.SkillTree) or (NavigationPage.World, HudScreen.Map) or
+        (NavigationPage.Journal, HudScreen.Journal) or (NavigationPage.Crafting, HudScreen.PlayerCrafting);
 
-    internal static bool CanSwitch(TrialPage target, Snapshot origin) => Route(target, origin, false);
-    internal static bool TrySwitch(TrialPage target, Snapshot origin) => Route(target, origin, true);
+    internal static bool CanSwitch(NavigationPage target, Snapshot origin) => Route(target, origin, false);
+    internal static bool TrySwitch(NavigationPage target, Snapshot origin) => Route(target, origin, true);
 
     // An original-tab selection is a local collapse only. The caller owns
     // gestures, dispatch, and cancellation. Recheck observations at dispatch,
     // while the manager is still the sole capture owner. Never post a retry.
-    private static bool Route(TrialPage target, Snapshot origin, bool dispatch)
+    private static bool Route(NavigationPage target, Snapshot origin, bool dispatch)
     {
-        if (target is not (TrialPage.Character or TrialPage.Backpack or TrialPage.Skills or TrialPage.World or
-                TrialPage.Journal or TrialPage.Crafting) || origin is { World: 0 } or { Generation: 0 } or { Frame: 0 } ||
+        if (target is not (NavigationPage.Character or NavigationPage.Backpack or NavigationPage.Skills or NavigationPage.World or
+                NavigationPage.Journal or NavigationPage.Crafting) || origin is { World: 0 } or { Generation: 0 } or { Frame: 0 } ||
             Volatile.Read(ref _reader) is not { } reader) return false;
         try
         {
@@ -111,7 +111,7 @@ internal static class EquipmentOverlayHost
                 origin.Sheet?.View != live.View) return false;
             if (dispatch)
             {
-                if (ReadContext(false, expanded: true) != (origin.World, screen.Frame)) return false;
+                if (ReadContext(false, open: true) != (origin.World, screen.Frame)) return false;
             }
             else if (EquipmentManager.OverlayWorld != origin.World) return false;
             var expected = new Menu(origin.Tab, screen.Frame, origin.World, origin.Generation);

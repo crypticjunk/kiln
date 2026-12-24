@@ -110,7 +110,7 @@ public sealed unsafe class EquipmentManagerTests
             UiEngine.HudReady = true;
             var ui = new UiDraw { Frame = new UiNative.Frame { Width = 3840, Height = 2160, Capturing = 1, DpiScale = 1.6f } };
             var queue = new Queue<Action>();
-            var sent = new List<TrialPage>();
+            var sent = new List<NavigationPage>();
             var screen = Hud;
             uint world = 2;
             ulong observation = 41;
@@ -350,10 +350,10 @@ public sealed unsafe class EquipmentManagerTests
             Assert.True(UiEngine.Key(new UiNative.Key { Vk = PadKeys.B, Down = 1, Captured = 1 }, 1));
             Idle();
 
-            foreach (var (key, page) in new[] { (UiKey.N, TrialPage.Character), (UiKey.H, TrialPage.Skills),
-                (UiKey.B, TrialPage.Backpack), (UiKey.M, TrialPage.World), (UiKey.J, TrialPage.Journal),
-                (UiKey.V, TrialPage.Crafting), (UiKey.Q, TrialPage.Character), (UiKey.E, TrialPage.Skills),
-                (UiKey.GamepadLB, TrialPage.Character), (UiKey.GamepadRB, TrialPage.Skills) })
+            foreach (var (key, page) in new[] { (UiKey.N, NavigationPage.Character), (UiKey.H, NavigationPage.Skills),
+                (UiKey.B, NavigationPage.Backpack), (UiKey.M, NavigationPage.World), (UiKey.J, NavigationPage.Journal),
+                (UiKey.V, NavigationPage.Crafting), (UiKey.Q, NavigationPage.Character), (UiKey.E, NavigationPage.Skills),
+                (UiKey.GamepadLB, NavigationPage.Character), (UiKey.GamepadRB, NavigationPage.Skills) })
             {
                 Start();
                 Press(key);
@@ -589,26 +589,26 @@ public sealed unsafe class EquipmentManagerTests
     public void StablePressCannotCrossViewsDevicesOrBounds()
     {
         var visit = new NavigationVisit(7, Sample());
-        TrialPage SampleInput(bool down, TrialPage target = TrialPage.Character, float width = 1920, bool confirmed = true,
+        NavigationPage SampleInput(bool down, NavigationPage target = NavigationPage.Character, float width = 1920, bool confirmed = true,
             UiInputDevice device = UiInputDevice.KeyboardMouse) =>
-            visit.Input(target, down, false, PadButtons.None, device, width, 1080, 1, TrialPage.None, confirmed, false);
-        Assert.Equal(TrialPage.None, SampleInput(true));
-        Assert.Equal(TrialPage.None, SampleInput(false));
+            visit.Input(target, down, false, PadButtons.None, device, width, 1080, 1, NavigationPage.None, confirmed, false);
+        Assert.Equal(NavigationPage.None, SampleInput(true));
+        Assert.Equal(NavigationPage.None, SampleInput(false));
         SampleInput(true);
-        Assert.Equal(TrialPage.None, SampleInput(false, TrialPage.Skills));
+        Assert.Equal(NavigationPage.None, SampleInput(false, NavigationPage.Skills));
         SampleInput(true);
-        Assert.Equal(TrialPage.None, SampleInput(false, width: 1280));
+        Assert.Equal(NavigationPage.None, SampleInput(false, width: 1280));
         SampleInput(false);
         SampleInput(true);
-        Assert.Equal(TrialPage.None, SampleInput(false, device: UiInputDevice.Gamepad));
+        Assert.Equal(NavigationPage.None, SampleInput(false, device: UiInputDevice.Gamepad));
         SampleInput(false);
         SampleInput(true);
-        Assert.Equal(TrialPage.None, SampleInput(false, confirmed: false));
+        Assert.Equal(NavigationPage.None, SampleInput(false, confirmed: false));
         SampleInput(false);
         SampleInput(true);
-        Assert.Equal(TrialPage.Character, SampleInput(false));
-        Assert.Equal(TrialPage.Skills, visit.Input(TrialPage.None, false, false, PadButtons.RB, UiInputDevice.Gamepad,
-            1920, 1080, 1, TrialPage.Skills, true, false));
+        Assert.Equal(NavigationPage.Character, SampleInput(false));
+        Assert.Equal(NavigationPage.Skills, visit.Input(NavigationPage.None, false, false, PadButtons.RB, UiInputDevice.Gamepad,
+            1920, 1080, 1, NavigationPage.Skills, true, false));
         Assert.True(visit.WaitingForSheet(120, true));
         Assert.True(visit.WaitingForSheet(2119, true));
         Assert.False(visit.WaitingForSheet(2120, true));

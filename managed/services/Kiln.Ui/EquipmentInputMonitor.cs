@@ -62,7 +62,7 @@ internal sealed class EquipmentInputMonitor : IDisposable
                     _wheel |= 1u << (int)(vk - MouseKeys.WheelUp);
                     return false;
                 }
-                // In the functional visit count all non-text holds, including
+                // Count all non-text holds, including
                 // remapped shortcuts. Never print or keep their key history.
                 if (!_keys.Add(vk)) return false;
             }

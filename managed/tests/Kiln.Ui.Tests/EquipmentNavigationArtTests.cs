@@ -103,14 +103,14 @@ public sealed unsafe class EquipmentNavigationArtTests : IDisposable
         UiNative.DragOverride = &drag;
         try
         {
-            TrialPage Draw(bool pad)
+            NavigationPage Draw(bool pad)
             {
                 Runs.Clear();
                 Fills.Clear();
                 return NavigationHeader.Draw(ui, pad, previewKey: "Shift+F8", previewPad: "RS+X");
             }
             _pointer = (-1, -1);
-            Assert.Equal(TrialPage.None, Draw(false));
+            Assert.Equal(NavigationPage.None, Draw(false));
             var bottom = NavigationHeader.Bottom;
             Assert.InRange(bottom, 0.06f * height, .08f * height);
             Assert.All(Fills, f => Assert.True(f.Bottom <= bottom + height * .004f));
@@ -118,7 +118,7 @@ public sealed unsafe class EquipmentNavigationArtTests : IDisposable
             Assert.Contains(Runs, r => r.Label == "Shift+F8");
             Assert.Equal(Color.White, Assert.Single(Runs, r => r.Label == "EQUIPMENT").Ink);
             var keyboard = Runs.ToArray();
-            foreach (var page in TrialOrder.Visible(false, true))
+            foreach (var page in NavigationPages.Visible(false, true))
             {
                 string name = NavigationHeader.English[(int)page - 1];
                 var caption = Assert.Single(keyboard, r => r.Label == name);
@@ -126,7 +126,7 @@ public sealed unsafe class EquipmentNavigationArtTests : IDisposable
                 _pointer = (caption.X + name.Length * 4, caption.Y + 8);
                 Assert.Equal(page, Draw(false));
                 Assert.Equal(Color.White, Assert.Single(Runs, r => r.Label == name).Ink);
-                Assert.Equal(TrialPage.None, Draw(true));
+                Assert.Equal(NavigationPage.None, Draw(true));
                 Assert.Equal(bottom, NavigationHeader.Bottom);
                 Assert.Contains(Runs, r => r.Label == name && r.X == caption.X && r.Y == caption.Y);
                 Assert.Contains(Runs, r => r.Label == "RS+X");

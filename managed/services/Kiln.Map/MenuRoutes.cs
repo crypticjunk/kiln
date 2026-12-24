@@ -48,7 +48,7 @@ internal static class MenuRoutes
     }
 
     // This method is called on the game thread. The completion only logs.
-    internal static async Task Request(TrialPage page, uint world)
+    internal static async Task Request(NavigationPage page, uint world)
     {
         var target = Target(page);
         if (target == MapMenuTab.None) return;
@@ -64,21 +64,21 @@ internal static class MenuRoutes
         catch (Exception e) { MapCalls.Log(LogLevel.Warn, $"Equipment handoff failed: {e.Message}"); }
     }
 
-    internal static MapMenuTab Target(TrialPage page) => page switch
+    internal static MapMenuTab Target(NavigationPage page) => page switch
     {
-        TrialPage.World => MapMenuTab.Map,
-        TrialPage.Journal => MapMenuTab.Journal,
-        TrialPage.Crafting => MapMenuTab.Crafting,
-        TrialPage.Backpack => MapMenuTab.Inventory,
-        TrialPage.Character => MapMenuTab.Character,
-        TrialPage.Skills => MapMenuTab.Skills,
+        NavigationPage.World => MapMenuTab.Map,
+        NavigationPage.Journal => MapMenuTab.Journal,
+        NavigationPage.Crafting => MapMenuTab.Crafting,
+        NavigationPage.Backpack => MapMenuTab.Inventory,
+        NavigationPage.Character => MapMenuTab.Character,
+        NavigationPage.Skills => MapMenuTab.Skills,
         _ => MapMenuTab.None
     };
 
     // A query is draw-safe. For a dispatch the caller has revalidated focus,
     // capture, the HUD, popup and world on the client thread. Match the exact
     // selected tab and publication once more before handing off to kiln.map.
-    internal static bool OverlayRoute(TrialPage page, EquipmentOverlayHost.Menu expected, bool dispatch)
+    internal static bool OverlayRoute(NavigationPage page, EquipmentOverlayHost.Menu expected, bool dispatch)
     {
         var target = Target(page);
         if (target == MapMenuTab.None || expected.World == 0 || expected.Generation == 0 || expected.Frame == 0 ||
