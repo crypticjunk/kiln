@@ -467,7 +467,10 @@ internal static class CharacterSync
     {
         s.LastSent = revision;
         if (changes.GetValueOrDefault(PlayerStorageStore.Mod)?.GetValueOrDefault(PlayerStorageStore.Key) is { } storage)
+        {
             CharacterStore.SetStorageSent(s.Key, PlayerStorageDocument.PairId(storage));
+            CharacterStore.SetStorageHeld(s.Key, PlayerStorageDocument.HeldId(storage));
+        }
         if (s.Local) s.Confirmed = revision;  // written here, no acknowledgement comes
         else if (!s.Waiting.Contains(revision))
         {

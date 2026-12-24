@@ -491,6 +491,13 @@ internal static class CharacterStore
 
     internal static void SetStorageSent(CharacterKey c, long pair) => SetMeta(c, "storageSent", pair);
 
+    /// <summary>What that pair held (<see cref="PlayerStorageDocument.HeldId(System.Text.Json.Nodes.JsonObject)"/>).
+    /// <see cref="PlayerStorageDocument.NothingSent"/>: none was sent since the character's first visit. 0: not known, the
+    /// world is from an older Kiln.</summary>
+    internal static long StorageHeldOf(CharacterKey c) => Meta(c, "storageHeld");
+
+    internal static void SetStorageHeld(CharacterKey c, long held) => SetMeta(c, "storageHeld", held);
+
     /// <summary>The storage revision of a player's own copy that is left as it is, since it holds what this server has not
     /// had (0: none). Kept over visits and restarts: this server's numbers can pass it.</summary>
     internal static long KeptOf(CharacterKey c) => Meta(c, "kept");

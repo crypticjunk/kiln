@@ -1444,7 +1444,7 @@ public sealed class CarriedDeliveryTests : IDisposable
         AskedLate(b, link);
         Assert.Equal((CarriedVerdict.Parked, false, false), (v.Verdict, v.Participates, v.TimedOut));
         Assert.Equal(1, Travels(_h.World.At(b, 3)));
-        Assert.Equal(s1.Id, Assert.Single(RecordHere().Parked).Id);  // both are kept
+        Assert.Equal(s1.Id, Assert.Single(RecordHere().Parked).Snapshot);  // both are kept
         SetTravels(_h.World.At(b, 3), 2);
         Save(b, 2);
         Assert.Empty(link.Of<CarriedUpdate>());

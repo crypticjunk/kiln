@@ -171,7 +171,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         /// <summary>The player's own copy, offered in time, stays as they brought it (<see cref="StaysApart"/>).</summary>
         internal bool Apart;
         internal JsonArray? LastQuarantine;
-        internal string HeldReason = "changed elsewhere since this server's copy";
+        internal string HeldReason = PlayerStorageDocument.StaleReason;
         internal CharacterKey Character;
         internal Dictionary<string, int> Bands = new(StringComparer.Ordinal);
         internal string Registration = "";
@@ -401,6 +401,14 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         }
         foreach (var copy in servers) document.MergeReturns(copy);
         document.MergeReturns(client); // Evidence can withhold an untrusted copy, never add its item records or counter.
+        // The player's copy counts from here on. What only this server had is not lost with that: an admin can give it back.
+        var held = new List<(string Key, JsonObject Bag)>();
+        if (choice?.Source == "client" && servers.MaxBy(d => d.Revision) is { } replaced)
+        {
+            held = replaced.OnlyHere(client!, CharacterStore.StorageHeldOf(character), CharacterStore.KeptOf(character) > 0);
+            if (held.Count != 0) document.Hold(held, player.Value);
+            document.MergeQuarantine(replaced);
+        }
         foreach (var old in _visits.Where(v => v.Key != character && v.Value.Player == player).Select(v => v.Key).ToArray()) _visits.Remove(old);
         var visit = _visits[character] = new Visit(player, document) { Local = local, Character = character, Name = name,
             Notice = choice is { Paired: false } ? "Storage restored without a matching character save (newest revision). See kiln.log for the source." : null,
@@ -424,9 +432,15 @@ internal sealed class PlayerStorageStore(WorldStore owner)
             SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy (revision {client!.Revision}) was not chosen and holds storage this server has not had; the player keeps it and gets no storage from here this visit");
         if (choice?.Source == "client")
         {
-            // Two copies went separate ways, and the player's is the one that counts now: what only this server had goes.
-            if (!local && (client!.FromHome || CharacterStore.KeptOf(character) > 0) && server is not null && server.Held() is { Count: > 0 } lost)
-                SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy is loaded in place of the storage this server had kept apart from it ({lost.Count} stack(s), revision {server.Revision}); only older saves of this world have that");
+            if (held.Count != 0)
+            {
+                visit.Notice = $"The extra storage you brought is used here now. What only this server had for you ({held.Sum(h => h.Bag["records"]!.AsArray().Count)} stack(s)) is held: an admin can look at it with /playerstorage list {visit.Token} and give it back with /playerstorage release {visit.Token} <key>.";
+                SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy (revision {client!.Revision}) replaces this server's (revision {servers.Max(d => d.Revision)}), and the two went separate ways: what only this server had is held for an admin. Before a release, look at what the player carries: after a crash the same items can be there too");
+                foreach (var (key, bag) in held)
+                    SavesRuntime.Log(LogLevel.Warn, $"player-storage: player {name ?? "(name unknown)"}, character {character}, key {key}: {bag["records"]!.AsArray().Count} stacks held ({PlayerStorageDocument.StaleReason}); admin release: /playerstorage release {visit.Token} {key}");
+            }
+            else if (!local && client!.FromHome && CharacterStore.StorageHeldOf(character) == 0 && server?.Held() is { Count: > 0 } had)
+                SavesRuntime.Log(LogLevel.Warn, $"player-storage: {character}: the player's own copy is loaded in place of this server's ({had.Count} stack(s), revision {server.Revision}), which an older Kiln saved: whether the player's copy ever had these is not known; older saves of this world have them");
             CharacterStore.SetKept(character, 0);
         }
         if (visit.Withheld)
@@ -529,7 +543,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         string? clientJson = null;
         if (!ServerCharacters.Enabled)
         {
-            try { clientJson = next.Write(8); }
+            try { clientJson = next.Write(PlayerStorageDocument.CarriedPairs); }
             catch (InvalidDataException e)
             {
                 _carriedBlocked[generation] = $"character {character}: carried storage unchanged: {e.Message}";
@@ -539,6 +553,7 @@ internal sealed class PlayerStorageStore(WorldStore owner)
         var bundle = owner.GetBundleRaw(Scope(character), Mod);
         // Seed once, including a missing durable copy; a later failed stage must never seed itself as committed.
         _committedServer.TryAdd(character, bundle.Keys.GetValueOrDefault(Key)?.Json);
+        if (!bundle.Keys.ContainsKey(Key)) CharacterStore.SetStorageHeld(character, PlayerStorageDocument.NothingSent);
         bundle.Keys[Key] = new WorldStore.Slot { Json = serverJson };
         if (!_pendingServer.TryGetValue(generation, out var serverPending)) _pendingServer[generation] = serverPending = [];
         serverPending[character] = serverJson;
