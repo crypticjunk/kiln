@@ -23,7 +23,7 @@ public enum VisibilityRangeSource
 }
 
 /// <summary>Live effective visibility range of an entity on the server world (<see cref="World.GetEntityVisibilityRange"/>,
-/// <see cref="CreatureRef.VisibilityRangeInfo"/>). Since 1.0.</summary>
+/// <c>CreatureRef.VisibilityRangeInfo</c>). Since 1.0.</summary>
 /// <param name="EffectiveMeters">Effective horizontal replication distance in metres (100, 200, custom metres, or
 /// <see cref="float.PositiveInfinity"/> for <see cref="VisibilityRangeSource.AlwaysRelevant"/>), before each player's
 /// adaptive send factor and ±2 m hysteresis.</param>

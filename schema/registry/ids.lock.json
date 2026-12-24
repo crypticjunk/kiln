@@ -36880,7 +36880,7 @@
           "sret": false
         },
         "world.relevanceScalar": {
-          "id": 675,
+          "id": 677,
           "since": "1.0.0",
           "kind": "function",
           "side": "both",
@@ -36910,7 +36910,7 @@
           "sret": false
         },
         "world.relevanceAvx2": {
-          "id": 676,
+          "id": 678,
           "since": "1.0.0",
           "kind": "function",
           "side": "both",
