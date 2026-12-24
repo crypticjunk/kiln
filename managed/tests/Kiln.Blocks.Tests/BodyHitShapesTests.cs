@@ -25,6 +25,7 @@ public sealed class BodyHitShapesTests : IDisposable
     {
         HitShapesRuntime.BackendOverride = null;
         HitShapesRuntime.OpsOverride = null;
+        HitShapesRuntime.Reset();
         _npc.Dispose();
         if (Directory.Exists(_root)) Directory.Delete(_root, true);
     }
@@ -405,10 +406,26 @@ public sealed class BodyHitShapesTests : IDisposable
             HitShapeGroups = reloadedGroups,
         };
         NpcRuntime.Register(reloaded);
-        Assert.Contains(parent1, ops.Unbound);
         Assert.True(ops.Destroyed.Count >= 3);
         Assert.True(HitShapesRuntime.IsAttached(parent1));
         Assert.Equal(1, ops.BoundCount(parent1));
+
+        // 6. Native prune on recycled parent EntityId (Exists && !IsDead, but native hit_shapes_pre pruned it -> IsBound false):
+        //    Prune must evict stale Bound entry and destroy old parts so re-attach succeeds cleanly.
+        ops.BoundParts.Remove(parent1.Value);  // simulate native prune when old entity despawned and ID recycled
+        ops.Destroyed.Clear();
+        HitShapesRuntime.Prune();
+        Assert.False(HitShapesRuntime.IsAttached(parent1));
+        Assert.Single(ops.Destroyed);
+        HitShapesRuntime.Attach(reloaded, parent1);
+        Assert.True(HitShapesRuntime.IsAttached(parent1));
+        Assert.Equal(1, ops.BoundCount(parent1));
+
+        // 7. Hosted world stop (ClearWorld) clears Bound without wiping persistent profiles for the next world.
+        HitShapesRuntime.ClearWorld();
+        Assert.False(HitShapesRuntime.IsAttached(parent1));
+        Assert.True(HitShapesRuntime.HasProfiles);
+        Assert.NotNull(HitShapesRuntime.TryGetProfile("hs-test:boss", tplGuid));
     }
 
     [Fact]
@@ -580,6 +597,7 @@ public sealed class BodyHitShapesTests : IDisposable
         public bool IsAvailable(out string? reason) { reason = null; return true; }
         public bool Exists(EntityId entity) => Alive.Contains(entity);
         public bool IsDead(EntityId entity) => false;
+        public bool IsBound(EntityId parent) => BoundParts.TryGetValue(parent.Value, out var n) && n > 0;
         public bool TryGetPosition(EntityId entity, out WorldPosition pos) { pos = new WorldPosition(1, 2, 3); return true; }
         public byte[]? ReadFaction(EntityId entity) => [2];
 

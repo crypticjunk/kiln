@@ -796,7 +796,8 @@ internal static class NpcRuntime
     internal static void Register(NpcCreature c)
     {
         lock (Gate) ByVariant[c.Variant] = c;
-        if (c.HitShapeGroups.Count > 0) HitShapesRuntime.Register(c);
+        if (c.HitShapeGroups.Count > 0 || HitShapesRuntime.TryGetProfile(c.Variant, c.TemplateGuid) != null)
+            HitShapesRuntime.Register(c);
         if (c.Brain == null && c.HitShapeGroups.Count == 0) return;
         EnsureTick();
         if (c.Brain != null) PetsRuntime.Brains ??= PetBrainHost.Instance;   // a creature with a brain may be a brain pet (PetMovementMode.Brain)
@@ -1009,7 +1010,7 @@ internal static class NpcRuntime
     /// <summary>The hosted world stopped, its creatures with it: their brains are let go without a Stop (nothing of that world is left to touch).</summary>
     private static void Drop()
     {
-        HitShapesRuntime.Reset();
+        HitShapesRuntime.ClearWorld();
         int n;
         lock (Gate)
         {
@@ -1150,7 +1151,11 @@ internal static class NpcRuntime
             if (c == null && tpl != Guid.Empty) c = tracked.FirstOrDefault(x => x.TemplateGuid == tpl && x.TemplateGuid != Guid.Empty);
             if (c != null)
             {
-                if (c.HitShapeGroups.Count > 0 && !attached) HitShapesRuntime.Attach(c, e);
+                if (!attached)
+                {
+                    if (c.HitShapeGroups.Count > 0) HitShapesRuntime.Attach(c, e);
+                    else if (HitShapesRuntime.TryGetProfile(v?.Id, tpl) is { } bootProfile) HitShapesRuntime.AttachProfile(bootProfile, e);
+                }
                 if (c.Brain != null && !driven) Spawned(c, e);
             }
             else if (!attached && HitShapesRuntime.TryGetProfile(v?.Id, tpl) is { } persistentProfile)

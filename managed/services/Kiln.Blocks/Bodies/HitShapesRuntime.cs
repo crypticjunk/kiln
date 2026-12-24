@@ -86,6 +86,7 @@ internal interface IHitShapesRuntimeOps
     bool IsAvailable(out string? reason);
     bool Exists(EntityId entity);
     bool IsDead(EntityId entity);
+    bool IsBound(EntityId parent);
     bool TryGetPosition(EntityId entity, out WorldPosition pos);
     byte[]? ReadFaction(EntityId entity);
     (bool Ok, EntityRef Entity, string? Reason) TrySpawn(string templateName, WorldPosition pos, SpawnOptions options);
@@ -131,7 +132,9 @@ internal static unsafe class HitShapesRuntime
     private static readonly ConcurrentDictionary<Guid, HitShapeProfile> ProfilesByTemplate = new();
     private static readonly ConcurrentDictionary<string, HitShapeProfile> ProfilesByVariant = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<uint, string> WarnedAttachFailures = new();
+    private static readonly ConcurrentDictionary<string, byte> WarnedRemovedOnReload = new(StringComparer.Ordinal);
     private static bool _warnedUnavailable;
+    private static bool _bindUnavailable;
 
     /// <summary>Tests: replaces the native kiln.creatures backend for <see cref="CreatureHitShapes"/>.</summary>
     internal static IHitShapesBackend? BackendOverride;
@@ -150,18 +153,35 @@ internal static unsafe class HitShapesRuntime
         return null;
     }
 
-    internal static void Reset()
+    /// <summary>Clears world-scoped runtime bindings when a hosted world stops, while retaining process-scoped
+    /// pure-data profiles for templates whose root Combat colliders remain stripped until process exit.</summary>
+    internal static void ClearWorld()
     {
         Bound.Clear();
+        WarnedAttachFailures.Clear();
+        _bindUnavailable = false;
+    }
+
+    internal static void Reset()
+    {
+        ClearWorld();
         ProfilesByTemplate.Clear();
         ProfilesByVariant.Clear();
-        WarnedAttachFailures.Clear();
+        WarnedRemovedOnReload.Clear();
         _warnedUnavailable = false;
     }
 
     internal static void Register(NpcCreature c)
     {
-        if (c.HitShapeGroups.Count == 0) return;
+        if (c.HitShapeGroups.Count == 0)
+        {
+            if (TryGetProfile(c.Variant, c.TemplateGuid) != null && WarnedRemovedOnReload.TryAdd(c.Variant, 0))
+            {
+                BlocksBridge.Log(LogLevel.Warn,
+                    $"blocks: creature {c.Name}: removing hitShapes on reload takes effect after restart; keeping existing shapes so stripped creatures stay hittable");
+            }
+            return;
+        }
         var profile = HitShapeProfile.From(c);
         ProfilesByVariant[profile.Variant] = profile;
         if (profile.TemplateGuid != Guid.Empty) ProfilesByTemplate[profile.TemplateGuid] = profile;
@@ -189,7 +209,9 @@ internal static unsafe class HitShapesRuntime
             var id = kv.Key;
             var att = kv.Value;
             var e = new EntityId(id);
-            if (!ops.Exists(e) || ops.IsDead(e))
+            // Also check ops.IsBound(e) so a parent that despawned and had its EntityId recycled within the 40-tick
+            // poll window (already pruned natively by hit_shapes_pre) is evicted and re-attached on the same poll.
+            if (!ops.Exists(e) || ops.IsDead(e) || !ops.IsBound(e))
             {
                 if (Bound.TryRemove(id, out var old))
                 {
@@ -242,7 +264,7 @@ internal static unsafe class HitShapesRuntime
     internal static void AttachProfile(HitShapeProfile profile, EntityId parent)
     {
         var ops = Ops;
-        if (profile.Groups.Count == 0 || parent.IsNone || !ops.OnServerTick) return;
+        if (profile.Groups.Count == 0 || parent.IsNone || !ops.OnServerTick || _bindUnavailable) return;
         if (Bound.ContainsKey(parent.Value)) return;
         if (!ops.Exists(parent) || ops.IsDead(parent)) return;
 
@@ -251,12 +273,42 @@ internal static unsafe class HitShapesRuntime
             if (!_warnedUnavailable)
             {
                 _warnedUnavailable = true;
-                BlocksBridge.Log(LogLevel.Warn, $"blocks: creature {profile.Name}: {unavailableReason}; using parent colliders");
+                BlocksBridge.Log(LogLevel.Warn, $"blocks: creature {profile.Name}: {unavailableReason}; hit shapes will not attach");
             }
             return;
         }
         if (!ops.TryGetPosition(parent, out var pos)) return;
 
+        var (spawned, descs, firstFailTpl, firstFailReason) = SpawnParts(ops, profile, parent, pos);
+        if (descs.Count == 0)
+        {
+            WarnAttachOnce(parent.Value, $"{firstFailTpl}:{firstFailReason}",
+                $"blocks: creature {profile.Name}: could not spawn hit shape {firstFailTpl} for {parent}: {firstFailReason} (will retry on next poll)");
+            return;
+        }
+        if (descs.Count < profile.Groups.Count)
+        {
+            BlocksBridge.Log(LogLevel.Warn,
+                $"blocks: creature {profile.Name}: spawned only {descs.Count} of {profile.Groups.Count} hit shape(s) for {parent} (failed at {firstFailTpl}: {firstFailReason}); binding the spawned shape(s) so creature stays hittable");
+        }
+
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(descs);
+        var rc = ops.Bind(BlocksHitShapesOwner.Native, parent, span);
+        if (rc != HitShapesNative.Ok)
+        {
+            DestroyParts(ops, spawned);
+            if (rc == HitShapesNative.Unavailable) _bindUnavailable = true;
+            WarnAttachOnce(parent.Value, $"bind:{rc}",
+                $"blocks: creature {profile.Name}: could not bind {descs.Count} hit shape(s) on {parent} (rc {rc})");
+            return;
+        }
+        WarnedAttachFailures.TryRemove(parent.Value, out _);
+        Bound[parent.Value] = new Attached(profile, spawned);
+    }
+
+    private static (List<EntityRef> Spawned, List<HitShapesNative.PartDesc> Descs, string? FailTemplate, string? FailReason)
+        SpawnParts(IHitShapesRuntimeOps ops, HitShapeProfile profile, EntityId parent, WorldPosition pos)
+    {
         var id = parent.Value;
         var comps = new List<SpawnComponent>(4)
         {
@@ -277,68 +329,90 @@ internal static unsafe class HitShapesRuntime
 
         string? firstFailReason = null;
         string? firstFailTpl = null;
-        for (var i = 0; i < profile.Groups.Count; i++)
+        try
         {
-            var g = profile.Groups[i];
-            var (ok, ent, reason) = ops.TrySpawn(g.TemplateName, pos, opts);
-            if (!ok)
+            // Spawn initially-enabled shapes before initially-disabled ones so a partial spawn when the entity pool
+            // is nearly full still yields at least one active hittable collider.
+            for (var pass = 0; pass < 2; pass++)
             {
-                firstFailReason ??= reason ?? "spawn refused";
-                firstFailTpl ??= g.TemplateName;
-                break;
+                var wantEnabled = pass == 0;
+                for (var i = 0; i < profile.Groups.Count; i++)
+                {
+                    var g = profile.Groups[i];
+                    if (g.InitialEnabled != wantEnabled) continue;
+                    var (ok, ent, reason) = ops.TrySpawn(g.TemplateName, pos, opts);
+                    if (!ok)
+                    {
+                        firstFailReason ??= reason ?? "spawn refused";
+                        firstFailTpl ??= g.TemplateName;
+                        return (spawned, descs, firstFailTpl, firstFailReason);
+                    }
+                    spawned.Add(ent);
+
+                    var d = new HitShapesNative.PartDesc
+                    {
+                        Size = (uint)sizeof(HitShapesNative.PartDesc),
+                        PartEntity = ent.Id.Value,
+                        JointIndex = (ushort)g.JointIndex,
+                        Enabled = g.InitialEnabled ? (byte)1 : (byte)0,
+                        DamageFactor = g.DamageFactor,
+                        RestPosX = g.RestPos.X,
+                        RestPosY = g.RestPos.Y,
+                        RestPosZ = g.RestPos.Z,
+                        RestRotX = g.RestRot.X,
+                        RestRotY = g.RestRot.Y,
+                        RestRotZ = g.RestRot.Z,
+                        RestRotW = g.RestRot.W,
+                    };
+                    HitShapesNative.WriteName(d.Name, g.Name);
+                    descs.Add(d);
+                }
             }
-            spawned.Add(ent);
-
-            var d = new HitShapesNative.PartDesc
-            {
-                Size = (uint)sizeof(HitShapesNative.PartDesc),
-                PartEntity = ent.Id.Value,
-                JointIndex = (ushort)g.JointIndex,
-                Enabled = g.InitialEnabled ? (byte)1 : (byte)0,
-                DamageFactor = g.DamageFactor,
-                RestPosX = g.RestPos.X,
-                RestPosY = g.RestPos.Y,
-                RestPosZ = g.RestPos.Z,
-                RestRotX = g.RestRot.X,
-                RestRotY = g.RestRot.Y,
-                RestRotZ = g.RestRot.Z,
-                RestRotW = g.RestRot.W,
-            };
-            HitShapesNative.WriteName(d.Name, g.Name);
-            descs.Add(d);
         }
-
-        if (descs.Count == 0)
-        {
-            WarnAttachOnce(parent.Value, $"{firstFailTpl}:{firstFailReason}",
-                $"blocks: creature {profile.Name}: could not spawn hit shape {firstFailTpl} for {parent}: {firstFailReason} (will retry on next poll)");
-            return;
-        }
-        if (descs.Count < profile.Groups.Count)
-        {
-            BlocksBridge.Log(LogLevel.Warn,
-                $"blocks: creature {profile.Name}: spawned only {descs.Count} of {profile.Groups.Count} hit shape(s) for {parent} (failed at {firstFailTpl}: {firstFailReason}); binding the spawned shape(s) so creature stays hittable");
-        }
-
-        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(descs);
-        var rc = ops.Bind(BlocksHitShapesOwner.Native, parent, span);
-        if (rc != HitShapesNative.Ok)
+        catch
         {
             DestroyParts(ops, spawned);
-            WarnAttachOnce(parent.Value, $"bind:{rc}",
-                $"blocks: creature {profile.Name}: could not bind {descs.Count} hit shape(s) on {parent} (rc {rc})");
-            return;
+            throw;
         }
-        WarnedAttachFailures.TryRemove(parent.Value, out _);
-        Bound[parent.Value] = new Attached(profile, spawned);
+        return (spawned, descs, firstFailTpl, firstFailReason);
     }
 
     private static void ReattachNow(IHitShapesRuntimeOps ops, EntityId parent, Attached att, HitShapeProfile profile)
     {
-        if (!Bound.TryRemove(parent.Value, out var old)) return;
-        ops.Unbind(parent);
-        DestroyParts(ops, old.Parts);
-        AttachProfile(profile, parent);
+        if (!ops.Exists(parent) || ops.IsDead(parent))
+        {
+            if (Bound.TryRemove(parent.Value, out var gone))
+            {
+                ops.Unbind(parent);
+                DestroyParts(ops, gone.Parts);
+            }
+            return;
+        }
+        if (_bindUnavailable || !ops.IsAvailable(out _) || !ops.TryGetPosition(parent, out var pos)) return;
+
+        // Spawn and bind the replacement shapes BEFORE destroying the old ones so a failed reload (e.g. pool full or
+        // new templates not registered until restart) never turns a living creature unhittable.
+        var (newSpawned, newDescs, firstFailTpl, firstFailReason) = SpawnParts(ops, profile, parent, pos);
+        if (newDescs.Count == 0)
+        {
+            BlocksBridge.Log(LogLevel.Warn,
+                $"blocks: creature {profile.Name}: reload could not spawn replacement hit shape {firstFailTpl} for {parent} ({firstFailReason}); keeping existing shapes");
+            return;
+        }
+
+        var span = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(newDescs);
+        var rc = ops.Bind(BlocksHitShapesOwner.Native, parent, span);
+        if (rc != HitShapesNative.Ok)
+        {
+            DestroyParts(ops, newSpawned);
+            BlocksBridge.Log(LogLevel.Warn,
+                $"blocks: creature {profile.Name}: reload could not bind replacement hit shapes on {parent} (rc {rc}); keeping existing shapes");
+            return;
+        }
+
+        var oldParts = att.Parts;
+        Bound[parent.Value] = new Attached(profile, newSpawned);
+        DestroyParts(ops, oldParts);
     }
 
     private static void ReenableAllShapes(IHitShapesRuntimeOps ops, EntityId parent, HitShapeProfile profile)
@@ -415,13 +489,29 @@ internal static unsafe class HitShapesRuntime
             }
         }
 
+        public bool IsBound(EntityId parent)
+        {
+            var table = HitShapesNative.Get();
+            if (table == null) return true;
+            uint total = 0;
+            var rc = table->Get(parent.Value, null, 0, &total);
+            return rc == HitShapesNative.NotFound ? false : rc != HitShapesNative.Ok || total > 0;
+        }
+
         public bool TryGetPosition(EntityId entity, out WorldPosition pos) => World.TryGetPosition(entity, out pos);
         public byte[]? ReadFaction(EntityId entity) => World.ReadBytes(entity, "Faction");
 
         public (bool Ok, EntityRef Entity, string? Reason) TrySpawn(string templateName, WorldPosition pos, SpawnOptions options)
         {
-            var res = Spawn.TryEntity(templateName, pos, 0f, options);
-            return (res.Ok, res.Entity, res.Reason);
+            try
+            {
+                var res = Spawn.TryEntity(templateName, pos, 0f, options);
+                return (res.Ok, res.Entity, res.Reason);
+            }
+            catch (Exception e) when (e is ArgumentException or KilnUnavailableException or InvalidOperationException)
+            {
+                return (false, EntityRef.None, e.Message);
+            }
         }
 
         public void DestroyIfAlive(EntityRef entity)
