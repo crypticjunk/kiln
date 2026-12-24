@@ -2,7 +2,8 @@
 // kiln-vfx's carry-over index (cook/carry.cpp, CookOptions::carried_material): a start whose mods did not change takes every material's
 // maps from the texture cache instead of decoding its textures, and gives bit for bit what a start without the index gives: every blob
 // and resource handed to kiln.assets, the report, the GUIDs, the budget. Each invalidation builds what it must in full (counted), and a
-// bad index is never used.
+// bad index is never used. The index survives a Kiln update (the old format 1 included), the number of threads changes nothing, and a
+// stored hash fails when the code that makes maps changes without its version number.
 //   native/services/vfx/tests/run_carry.sh [mod folder]   (a mod folder: the owner's shape, cold and warm, timed; else a small mod)
 #include <unistd.h>
 
@@ -16,16 +17,19 @@
 #include <set>
 #include <atomic>
 #include <new>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "../cook/tasks.h"
 #include "../cook/vfxcook.h"
 
-// Every operator new fails while armed: the lookup arms it before it throws, the progress callback (the first thing after the carry decision)
-// disarms it, so whatever the failure path allocates fails too.
-static std::atomic<bool> g_fail_alloc{false};
+// Every operator new of the arming thread fails while armed: the lookup arms it before it throws, the progress callback (the first thing
+// that thread does after the carry decision) disarms it, so whatever the failure path allocates fails too.
+static thread_local bool g_fail_alloc = false;
 void* operator new(std::size_t n) {
-    if (g_fail_alloc.load(std::memory_order_relaxed)) throw std::bad_alloc();
+    if (g_fail_alloc) throw std::bad_alloc();
     if (void* p = std::malloc(n ? n : 1)) return p;
     throw std::bad_alloc();
 }
@@ -98,8 +102,6 @@ static kvb::ModInput read_mod(const std::string& id, const fs::path& dir) {
     return m;
 }
 
-static const kvb::CarryHeader kHeader{"0.2.0-dev.27+20261113.test", "5d9ef2f1", "client"};
-
 // One start as build_on_ready runs it: the index (if any) in, the cook, the merged index out.
 struct Start {
     kvb::CookResult r;
@@ -109,9 +111,10 @@ struct Start {
 };
 static bool g_throw_in_lookup = false;  // the index's lookup throws (out of memory while using it)
 
-static Start start(const kvb::ModInput& mod, const fs::path& cache, const std::string* index_in, const kvb::CarryHeader& header = kHeader) {
+static Start start(const kvb::ModInput& mod, const fs::path& cache, const std::string* index_in, unsigned threads = 0) {
     Start s;
     kvb::CookOptions opt;
+    opt.threads = threads;
     opt.cache = disk_cache(cache);
     opt.read_file = read_file;
     opt.game_has_blob = [](const kvb::ContentHash&) { return true; };
@@ -120,7 +123,7 @@ static Start start(const kvb::ModInput& mod, const fs::path& cache, const std::s
     opt.record_material = [&records](const kvb::MaterialRecord& r) { records.push_back(r); };
     opt.progress = [](const std::string&, size_t, size_t, const char*, const std::string&, size_t, size_t) { g_fail_alloc = false; };
     if (index_in) {
-        if (kvb::read_carry_index(*index_in, header, &carried, &s.index_why)) {
+        if (kvb::read_carry_index(*index_in, &carried, &s.index_why)) {
             for (size_t i = 0; i < carried.size(); ++i) at[{carried[i].mod, carried[i].name}] = i;
             opt.carried_material = [&](const std::string& m, const std::string& n, const std::string& def) -> const kvb::MaterialRecord* {
                 if (g_throw_in_lookup) {
@@ -135,7 +138,7 @@ static Start start(const kvb::ModInput& mod, const fs::path& cache, const std::s
     const auto a = Clock::now();
     s.r = kvb::cook_mods({mod}, opt);
     s.ms = ms(Clock::now() - a);
-    s.index_out = kvb::carry_index_json(header, kvb::carry_merge(records, carried));
+    s.index_out = kvb::carry_index_json(kvb::carry_merge(records, carried));
     return s;
 }
 
@@ -269,7 +272,7 @@ static void write_mod(const fs::path& dir, ojson* mats) {
 static std::vector<kvb::MaterialRecord> records_of(const std::string& index) {
     std::vector<kvb::MaterialRecord> r;
     std::string why;
-    CHECK(kvb::read_carry_index(index, kHeader, &r, &why));
+    CHECK(kvb::read_carry_index(index, &r, &why));
     return r;
 }
 
@@ -283,7 +286,7 @@ static kvb::MaterialRecord& rec(std::vector<kvb::MaterialRecord>& rs, const char
 static std::string expected_index(const Start& without, const std::string& input) {
     std::vector<kvb::MaterialRecord> now = records_of(without.index_out), before, history;
     std::string why;
-    if (!kvb::read_carry_index(input, kHeader, &before, &why)) before.clear();
+    if (!kvb::read_carry_index(input, &before, &why)) before.clear();
     std::stable_sort(before.begin(), before.end(), [](const auto& a, const auto& b) { return a.age < b.age; });
     for (const auto& r : before) {
         if (r.age + 1 > kvb::kCarryIndexMaxAge || std::any_of(now.begin(), now.end(), [&](const auto& n) { return n.mod == r.mod && n.name == r.name; })) continue;
@@ -291,7 +294,7 @@ static std::string expected_index(const Start& without, const std::string& input
         history.back().age = r.age + 1;
     }
     now.insert(now.end(), history.begin(), history.end());
-    return kvb::carry_index_json(kHeader, now);
+    return kvb::carry_index_json(now);
 }
 
 // Which check decided about an index (the reader's reason, else the cook's notes), for the counts.
@@ -394,7 +397,7 @@ static void review_cases(const fs::path& root) {
     {
         std::vector<kvb::MaterialRecord> out;
         std::string why;
-        CHECK(!kvb::read_carry_index(std::string(kvb::kCarryIndexMaxBytes + 1, ' '), kHeader, &out, &why) && out.empty());
+        CHECK(!kvb::read_carry_index(std::string(kvb::kCarryIndexMaxBytes + 1, ' '), &out, &why) && out.empty());
     }
     // 3. bounded parsing: a worst-case file of the limit's size
     {
@@ -404,11 +407,11 @@ static void review_cases(const fs::path& root) {
         std::vector<kvb::MaterialRecord> out;
         std::string why;
         auto a = Clock::now();
-        CHECK(!kvb::read_carry_index(huge, kHeader, &out, &why));
+        CHECK(!kvb::read_carry_index(huge, &out, &why));
         const double members = ms(Clock::now() - a);
         std::string deep(kvb::kCarryIndexMaxBytes / 2, '[');
         a = Clock::now();
-        CHECK(!kvb::read_carry_index(deep, kHeader, &out, &why));
+        CHECK(!kvb::read_carry_index(deep, &out, &why));
         const double depth = ms(Clock::now() - a);
         // the largest index the writer makes: records with 60 KiB definitions up to the byte budget
         std::vector<kvb::MaterialRecord> big = records_of(index);
@@ -419,9 +422,9 @@ static void review_cases(const fs::path& root) {
             r.definition_text = "{\"comment\":\"" + std::string(60 << 10, 'x') + "\"}";
             many.push_back(r);
         }
-        const std::string full = kvb::carry_index_json(kHeader, many);
+        const std::string full = kvb::carry_index_json(many);
         a = Clock::now();
-        const bool ok = kvb::read_carry_index(full, kHeader, &out, &why);
+        const bool ok = kvb::read_carry_index(full, &out, &why);
         const double valid = ms(Clock::now() - a);
         std::printf("bounded parsing: 16 MiB of one object's members refused in %.0f ms, 8 MiB of nesting in %.0f ms; the largest index the writer "
                     "makes (%zu bytes, %zu of 300 records of 60 KiB) read in %.0f ms\n",
@@ -431,7 +434,7 @@ static void review_cases(const fs::path& root) {
         // 7. one definition over the reader's limit: left out, the rest readable
         std::vector<kvb::MaterialRecord> one = records_of(index);
         one[0].definition_text = "{\"comment\":\"" + std::string(70 << 10, 'x') + "\"}";
-        CHECK(kvb::read_carry_index(kvb::carry_index_json(kHeader, one), kHeader, &out, &why) && out.size() == 3);
+        CHECK(kvb::read_carry_index(kvb::carry_index_json(one), &out, &why) && out.size() == 3);
     }
     // 4. keys and paths that would leave their folders, 5. a file list that does not cover the inputs, 6. metadata that disagrees: each
     //    written straight into the index's JSON with the record's checksum written again (no writer in between), so that the check meant
@@ -490,7 +493,7 @@ static void review_cases(const fs::path& root) {
         gone.name = "gone";
         gone.age = 2;
         rs.push_back(gone);
-        const std::string input = kvb::carry_index_json(kHeader, rs);
+        const std::string input = kvb::carry_index_json(rs);
         const Start with = start(mod, cache, &input);
         const auto out = records_of(with.index_out);
         const auto g = std::find_if(out.begin(), out.end(), [](const auto& r) { return r.name == "gone"; });
@@ -584,6 +587,134 @@ static void review_cases(const fs::path& root) {
     }
 }
 
+// The records of fixed inputs, as this maps version and encoder make them. A change that moves this hash changes what a map is for the
+// same definition and files, so an index written before it must not be taken: raise kMapsVersion (or kEncoderVersion for the encoder's
+// bytes) in cook/vfxcook.h, then store the new numbers and hash here.
+static constexpr uint32_t kStoredMaps = 1;
+static constexpr const char* kStoredEncoder = "bc7-1";
+static constexpr const char* kStoredHash = "bbf-22b637ab-cf2c2121-3d57988d";
+
+static void stored_hash(const fs::path& root) {
+    const fs::path dir = root / "golden", cache = root / "golden-cache";
+    fs::create_directories(dir / "blocks");
+    fs::create_directories(dir / "tex");
+    write_png(dir / "tex/a.png", 64, 64, 1);
+    write_png(dir / "tex/b.png", 32, 32, 2);
+    write_png(dir / "tex/c.png", 64, 64, 3);
+    write_png(dir / "tex/d.png", 16, 16, 4);
+    ojson mats = ojson::object();  // each way a map is made, and the defaults of what a definition leaves out
+    mats["plain"] = kvb::parse_relaxed(R"({"albedo": "tex/a.png"})");
+    mats["tinted"] = kvb::parse_relaxed(R"({"albedo": "tex/a.png", "tint": "#8040c0", "alphaTest": 0.75, "roughness": 0.25, "metallic": 1, "reflectance": 0.8})");
+    mats["untextured"] = kvb::parse_relaxed(R"({"tint": "#336699"})");
+    mats["bumps"] = kvb::parse_relaxed(R"({"albedo": "tex/c.png", "normal": {"map": "tex/d.png", "strength": 2.5, "yDown": true}})");
+    mats["packed"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "metallicRoughness": "tex/c.png", "occlusion": "tex/d.png", "roughness": 0.5})");
+    mats["rough"] = kvb::parse_relaxed(R"({"metallicRoughness": "tex/a.png"})");
+    mats["params"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "params": "tex/c.png", "reflectance": "params", "metallic": 0.5})");
+    mats["glow"] = kvb::parse_relaxed(R"({"albedo": "tex/c.png", "kind": "emissive", "tint": "#ff8000"})");
+    mats["lamp"] = kvb::parse_relaxed(R"({"albedo": "tex/b.png", "emissive": {"color": "#40ff40", "strength": 3}})");
+    write_blocks(dir, mats);
+    fs::remove_all(cache);
+    std::string all;
+    kvb::CookOptions opt;
+    opt.cache = disk_cache(cache);
+    opt.read_file = read_file;
+    opt.record_material = [&all](const kvb::MaterialRecord& r) {
+        all += r.name + " " + std::to_string(r.render_flags) + " " + std::to_string(r.block_flags) + "\n";
+        for (size_t i = 0; i < r.maps.size(); ++i)
+            all += std::to_string(r.maps[i].slot) + " " + r.maps[i].what + " " + std::to_string(r.maps[i].width) + "x" + std::to_string(r.maps[i].height) + " " +
+                   std::to_string(r.maps[i].format) + " " + r.maps[i].key + " " + (i < r.chains.size() ? kvb::content_hash_text(r.chains[i]) : "none") + "\n";
+    };
+    const kvb::CookResult r = kvb::cook_mods({read_mod("golden", dir)}, opt);
+    CHECK(r.errors.empty() && r.materials_built == mats.size());
+    const std::string hash = kvb::content_hash_text(kvb::content_hash(all.data(), all.size()));
+    std::printf("%-58s %s (maps %u, encoder %s)\n", "the records of fixed inputs", hash.c_str(), kvb::kMapsVersion, kvb::kEncoderVersion);
+    const bool stored = kvb::kMapsVersion == kStoredMaps && std::string(kvb::kEncoderVersion) == kStoredEncoder && hash == kStoredHash;
+    if (!stored)
+        std::fprintf(stderr, "what fixed inputs give is not what is stored here: a change to the code that makes maps raises kMapsVersion (cook/vfxcook.h; "
+                             "kEncoderVersion for the encoder's bytes), then store the new numbers and hash in test_carry.cpp\n");
+    CHECK(stored);
+}
+
+// The number of threads changes nothing: the same output, the same index, and the progress counts to the number of materials.
+static void threads(const fs::path& root) {
+    const fs::path dir = root / "many";
+    ojson mats;
+    write_mod(dir, &mats);
+    for (int i = 0; i < 48; ++i) {
+        ojson m = ojson::object();  // textures shared between materials, tints that make maps of their own, some shared again
+        m["albedo"] = std::string("tex/") + "abc"[i % 3] + ".png";
+        char tint[8];
+        std::snprintf(tint, sizeof tint, "#%02x8040", 40 + 4 * (i % 16));
+        m["tint"] = tint;
+        if (i % 2) m["normal"] = "tex/d.png";
+        if (i % 5 == 0) m["metallicRoughness"] = "tex/a.png";
+        mats["n" + std::to_string(i)] = m;
+    }
+    mats["gone"] = kvb::parse_relaxed(R"({"albedo": "tex/a.png", "normal": "tex/missing.png"})");  // an error stays where it was
+    write_blocks(dir, mats);
+    const kvb::ModInput mod = read_mod("many-mod", dir);
+    const Start one = start(mod, root / "many-cache-1", nullptr, 1);
+    std::string where;
+    for (int i = 0; i < 3; ++i) {
+        const fs::path cache = root / ("many-cache-8-" + std::to_string(i));
+        const Start eight = start(mod, cache, nullptr, 8);
+        CHECK(same_output(one.r, eight.r, &where) && one.index_out == eight.index_out);
+        CHECK(eight.r.materials_built == mats.size() - 1);
+        const Start again = start(mod, cache, &eight.index_out, 8);
+        CHECK(same_output(one.r, again.r, &where) && again.r.materials_carried == mats.size() - 1);
+    }
+    CHECK(!one.r.errors.empty());
+    size_t last = 0, total = 0;
+    bool climbs = true;
+    kvb::CookOptions opt;
+    opt.read_file = read_file;
+    opt.threads = 8;
+    opt.progress = [&](const std::string&, size_t, size_t, const char*, const std::string&, size_t done, size_t of) {
+        climbs = climbs && done >= last && done <= of;
+        last = done;
+        total = of;
+    };
+    kvb::cook_mods({mod}, opt);
+    CHECK(climbs && total == mats.size() && last == total);
+    std::printf("%-58s %zu materials, 1 and 8 threads: the same output and index; the count climbs to %zu of %zu\n", "the number of threads", mats.size(), last, total);
+}
+
+// cook/tasks.h: what is held at once stays within the budget (one larger than it goes alone), and a throwing task ends the run with its
+// exception, not with a thread left waiting.
+static void tasks() {
+    {
+        kvb::Tasks t(8);
+        kvb::ByteBudget budget(100, t.spare());
+        std::atomic<size_t> held{0}, over{0}, ran{0};
+        for (size_t i = 0; i < 200; ++i)
+            t.add([&, i] {
+                const size_t bytes = i % 50 == 0 ? 250 : 10 + i % 37;
+                const kvb::ByteBudget::Share share(budget, bytes);
+                const size_t now = held += bytes;
+                if (now > 100 && now != bytes) ++over;
+                std::this_thread::yield();
+                held -= bytes;
+                ++ran;
+            });
+        t.run(std::chrono::milliseconds(1000), {});
+        CHECK(ran == 200 && over == 0);
+    }
+    {
+        kvb::Tasks t(4);
+        for (int i = 0; i < 100; ++i)
+            t.add([i] {
+                if (i == 3) throw std::runtime_error("three");
+            });
+        std::string what;
+        try {
+            t.run(std::chrono::milliseconds(1000), {});
+        } catch (const std::exception& e) {
+            what = e.what();
+        }
+        CHECK(what == "three");
+    }
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     const char* tmp = std::getenv("TMPDIR");
@@ -619,17 +750,29 @@ int main(int argc, char** argv) {
     const std::string garbage = "\x01\x02 not json";
     case_("index not JSON", mod, cache, &garbage, 0, 4);
     std::string other = index;
-    other.replace(other.find("\"format\":1"), 10, "\"format\":2");
+    other.replace(other.find("\"format\":2"), 10, "\"format\":3");
     case_("index of another format", mod, cache, &other, 0, 4);
     {
-        const Start s = start(mod, cache, &index, kvb::CarryHeader{"0.2.0-dev.28+20261120.abc", kHeader.game, kHeader.side});
-        std::printf("%-58s carried %u, built %u (index not used: %s)\n", "the first start after a Kiln update", s.r.materials_carried, s.r.materials_built, s.index_why.c_str());
-        CHECK(s.r.materials_carried == 0 && s.r.materials_built == 4);
-        const Start g = start(mod, cache, &index, kvb::CarryHeader{kHeader.kiln, "0000", kHeader.side});
-        const Start sd = start(mod, cache, &index, kvb::CarryHeader{kHeader.kiln, kHeader.game, "server"});
-        CHECK(g.r.materials_carried == 0 && sd.r.materials_carried == 0);
-        std::printf("%-58s carried %u / %u (index not used: %s / %s)\n", "another game build / the other side", g.r.materials_carried, sd.r.materials_carried,
-                    g.index_why.c_str(), sd.index_why.c_str());
+        // What Kiln 0.2.0-dev.33.31 and older wrote: format 1, with the Kiln build, the game build and the side in the head and the same
+        // records. Its bindings are those of maps code 1, so this update takes it over; a number raised later does not.
+        ojson old = ojson::object();
+        old["format"] = 1;
+        old["encoder"] = kvb::kEncoderVersion;
+        old["kiln"] = "0.2.0-dev.33.31+20261224.abc";
+        old["game"] = "5d9ef2f1";
+        old["side"] = "client";
+        old["materials"] = ojson::parse(index)["materials"];
+        const std::string format1 = old.dump();
+        case_("an index of Kiln 33.31 and older (format 1)", mod, cache, &format1, kvb::kMapsVersion == 1 ? 4 : 0, kvb::kMapsVersion == 1 ? 0 : 4);
+        old["encoder"] = "bc7-0";
+        const std::string other_encoder = old.dump();
+        case_("an index of another texture encoder", mod, cache, &other_encoder, 0, 4);
+        ojson newer = ojson::parse(index);
+        newer["maps"] = kvb::kMapsVersion + 1;
+        const std::string other_maps = newer.dump();
+        case_("an index of other map code", mod, cache, &other_maps, 0, 4);
+        const Start s = start(mod, cache, &other_maps);
+        CHECK(s.index_why == "maps made by another version of the code");
     }
     std::string wrong_shape = index;
     wrong_shape.replace(wrong_shape.find("\"slot\":"), 7, "\"slot\":\"x\",\"_\":");
@@ -639,7 +782,7 @@ int main(int argc, char** argv) {
     {
         std::vector<kvb::MaterialRecord> recs;
         std::string why;
-        CHECK(kvb::read_carry_index(index, kHeader, &recs, &why));
+        CHECK(kvb::read_carry_index(index, &recs, &why));
         const auto found = std::find_if(recs.begin(), recs.end(), [](const auto& r) { return r.name == "m1"; });
         if (found == recs.end()) return 1;
         const auto& m1 = *found;
@@ -665,7 +808,7 @@ int main(int argc, char** argv) {
     {
         std::vector<kvb::MaterialRecord> recs;
         std::string why;
-        CHECK(kvb::read_carry_index(after_update, kHeader, &recs, &why));
+        CHECK(kvb::read_carry_index(after_update, &recs, &why));
         const auto m4 = std::find_if(recs.begin(), recs.end(), [](const auto& r) { return r.name == "m4"; });
         CHECK(recs.size() == 5 && m4 != recs.end() && m4->age == 1);  // a removed material stays a few starts (a mod switched off for one)
         std::vector<kvb::MaterialRecord> aged = recs;
@@ -680,6 +823,9 @@ int main(int argc, char** argv) {
     fs::remove(dir / "tex/b.png");
     case_("a PNG gone (m2 and m5 read it: today's errors)", mod, cache, &after_update, 2, 0);
 
+    stored_hash(root);
+    threads(root);
+    tasks();
     review_cases(root);
 
     fs::remove_all(root);

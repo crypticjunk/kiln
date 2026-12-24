@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -85,14 +86,19 @@ struct Records {
 };
 
 static kvb::TextureCache memory_cache(std::map<std::string, kvb::Bytes>* store) {
+    static std::mutex mu;  // the cook calls from several threads
     kvb::TextureCache c;
     c.get = [store](const std::string& k, kvb::Bytes* out) {
+        std::lock_guard lk(mu);
         const auto it = store->find(k);
         if (it == store->end()) return false;
         *out = it->second;
         return true;
     };
-    c.put = [store](const std::string& k, const kvb::Bytes& d) { (*store)[k] = d; };
+    c.put = [store](const std::string& k, const kvb::Bytes& d) {
+        std::lock_guard lk(mu);
+        (*store)[k] = d;
+    };
     return c;
 }
 
