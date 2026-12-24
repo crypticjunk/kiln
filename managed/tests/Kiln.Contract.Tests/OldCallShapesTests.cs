@@ -391,6 +391,49 @@ public sealed class OldCallShapesTests
         Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
     }
 
+    [Fact]
+    public void Player_HoldActions_keeps_its_legacy_method_group_and_adds_HoldActionsWith()
+    {
+        var errors = Errors("""
+            using System;
+            using Kiln;
+
+            static class PlayerActionHoldCallShapes
+            {
+                static void Shapes(Player player)
+                {
+                    // Shipped HoldActions keeps its single overload and natural delegate type.
+                    var legacyHold = player.HoldActions;
+                    Func<PlayerActions, PlayerActionHold> typedLegacy = player.HoldActions;
+                    PlayerActionHold h1 = legacyHold(PlayerActions.Movement | PlayerActions.Glider);
+                    _ = typedLegacy(PlayerActions.Attack | PlayerActions.Cast | PlayerActions.Block | PlayerActions.UseItem);
+
+                    // New HoldActionsWith has its own distinct method group and natural delegate type.
+                    var holdWith = player.HoldActionsWith;
+                    Func<PlayerActions, PlayerActionHoldOptions?, PlayerActionHold> typedWith = player.HoldActionsWith;
+                    PlayerActionHold h2 = holdWith(PlayerActions.All, new PlayerActionHoldOptions { InProgress = PlayerActionHoldInProgress.Cut });
+                    PlayerActionHold h3 = player.HoldActionsWith(PlayerActions.Attack);
+                    PlayerActions held = h2.Actions;
+                    PlayerActionHoldInProgress mode = h2.InProgress;
+                    _ = (h1, h2, h3, typedWith, held, mode);
+                }
+            }
+            """);
+        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors));
+
+        var legacyOverloads = typeof(Player)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            .Where(m => m.Name == nameof(Player.HoldActions))
+            .ToArray();
+        Assert.Single(legacyOverloads);
+
+        var withOverloads = typeof(Player)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            .Where(m => m.Name == nameof(Player.HoldActionsWith))
+            .ToArray();
+        Assert.Single(withOverloads);
+    }
+
     [Theory]
     [MemberData(nameof(Adopted.Names), MemberType = typeof(Adopted))]
     public void A_method_group_released_in_dev26_gains_no_overload(string service)
