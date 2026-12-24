@@ -443,7 +443,7 @@ export function useMods(game: GameInstall | null, opts?: UseModsOptions) {
   };
   /** "Restore the mod set from before …": the profile as `set` had it (restorePlan), as a bulk switch of its own. */
   const restoreSet = (set: ModSet): { plan: BulkPlan & { gone: number }; undo: BulkUndo | null } | null => {
-    if (!profile) return null;
+    if (!profile || !paired) return null;
     const plan = restorePlan(profile, set);
     // (kiln#317) never an opt-out key for a companion found in the game folder
     const optOuts = restoreOptOuts(visibleRows, profile, set);
