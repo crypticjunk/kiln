@@ -265,8 +265,12 @@ pub fn create(instance: &ServerInstance, progress: &mut dyn Progress) -> Result<
             Err(e) => return Err(e),
         }
     }
-    let b = backup_dir(instance)?;
-    let _lock = crate::saves::server_lock(&b, mods_off_id(instance))?;
+    // No restore or reset moves the world while it is read. A running server's world is not moved, and the lock would keep
+    // the server from starting again after a crash.
+    let _lock = match super::run::pid(instance) {
+        Some(_) => None,
+        None => Some(crate::saves::server_lock(&backup_dir(instance)?, mods_off_id(instance))?),
+    };
     tarball(instance, &super::run::save_dir(instance)?, false, progress)
 }
 
@@ -923,25 +927,49 @@ fn hash_save_dir(dir: &Path) -> Result<Vec<KnownSaveFile>> {
 
 /// When the newest file in the save folder `dir` was written (Unix time).
 fn newest(dir: &Path) -> Option<i64> {
+    written(dir).map(|(_, last)| last)
+}
+
+/// When the oldest and the newest file in the save folder `dir` were written (Unix time).
+fn written(dir: &Path) -> Option<(i64, i64)> {
     std::fs::read_dir(dir).ok()?.flatten().filter(|e| !e.file_name().to_string_lossy().ends_with(PARTIAL))
         .filter_map(|e| match e.metadata() {
-            Ok(m) if m.is_dir() => newest(&e.path()),
-            Ok(m) if m.is_file() => m.modified().ok().map(crate::util::unix),
+            Ok(m) if m.is_dir() => written(&e.path()),
+            Ok(m) if m.is_file() => m.modified().ok().map(crate::util::unix).map(|at| (at, at)),
             _ => None,
-        }).max()
+        }).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// A new world that was saved for longer than this was played. (The server saves every 30 seconds.)
+const PLAYED_S: i64 = 10 * 60;
+
+/// Whether `save` is a new world the game just made because the cut had left none: the old one is in `aside`, the
+/// backup's still in its staging folder, and every file is from the folder's first [`PLAYED_S`]. A file that is older than
+/// its folder was put there by somebody. A linked save folder is exchanged file by file, so this cannot be told there.
+fn just_made(server: &Path, save: &Path, aside: &Path) -> bool {
+    let staged = || entries(server).into_iter().flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(STAGING) && real_dir(&e.path()))
+        .any(|e| entries(&e.path()).into_iter().flatten().any(|part| part.file_name() != "kiln" && real_dir(&part.path())));
+    if is_link(save) || !real_dir(&aside.join("savegame")) || !staged() {
+        return false;
+    }
+    let made = save.metadata().and_then(|m| m.created()).map(crate::util::unix);
+    // (some file systems keep times to 2 seconds)
+    made.is_ok_and(|made| written(save).is_some_and(|(first, last)| first >= made - 2 && last <= made + PLAYED_S))
 }
 
 /// Whether `save` holds files written or replaced after the restore began (or cannot be proven unchanged).
 /// Never puts an old world over a newer one: when unsure, returns `true` so the live world stays and what the restore
-/// put aside stays on the Backups list.
-fn save_changed_since_cut(save: &Path, aside: &Path, marker: &Marker) -> bool {
+/// put aside stays on the Backups list. A new world the game just made ([`just_made`]) is no reason to keep the old one
+/// away: `false`.
+fn save_changed_since_cut(server: &Path, save: &Path, aside: &Path, marker: &Marker) -> bool {
     if !there(save) || (is_link(save) && !save.is_dir()) {
         return false;
     }
     let Ok(live) = hash_save_dir(save) else {
         return true;
     };
-    if live.is_empty() {
+    if live.is_empty() || just_made(server, save, aside) {
         return false;
     }
     if let Some(known) = &marker.known_save_files {
@@ -992,8 +1020,8 @@ pub(super) fn check_no_native_restore_active(server: &Path) -> Result<()> {
         return Err(Error::new(
             ErrorCode::Conflict,
             format!(
-                "Kiln.Saves has an interrupted staged restore pending ({}): start the server once so Kiln.Saves can \
-                 finish rolling it back before restoring or resetting the world",
+                "a restore by Kiln.Saves was cut short ({}): start the server once, and Kiln puts the world back as it was \
+                 before it; then try again. If the server does not run with Kiln any more, delete that file",
                 active.display()
             ),
         ));
@@ -1015,9 +1043,10 @@ fn dir_stopped(server: &Path) -> Result<()> {
 
 /// Takes back a restore of the stopped server in `server` that was cut short (a power cut, a Kiln that was killed) and
 /// says so; None when there was none. What the restore had put aside goes back to its place. What is there now (the
-/// backup's copy) moves to a `before-restore-<stamp>` folder of its own first: nothing is deleted. A world that changed
-/// since the cut ([`save_changed_since_cut`]) stays instead, and what the restore had put aside stays on the Backups
-/// list. An error: not everything is back, the marker stays, and the next call goes on.
+/// backup's copy, a new world the game made because it found none) moves to a `before-restore-<stamp>` folder of its own
+/// first: nothing is deleted. A world that changed since the cut ([`save_changed_since_cut`]) stays instead, and what the
+/// restore had put aside stays on the Backups list. An error: not everything is back, the marker stays, and the next call
+/// goes on.
 pub fn settle_restore(server: &Path, backups: &Path, id: &str) -> Result<Option<String>> {
     settle_restore_checked(server, backups, id, &|| dir_stopped(server))
 }
@@ -1092,7 +1121,7 @@ fn take_back(server: &Path, backups: &Path, marker: &Marker, aside: &Path) -> Re
     let missing = paths.iter().find(|(at, was, live)| *was && !there(live) && !there(&aside.join(at)));
     // what was there leaves first: with none of it gone the restore had not begun, and all there is now is the server's own
     let begun = paths.iter().any(|(at, was, _)| *was && there(&aside.join(at))) || !paths.iter().any(|(_, was, _)| *was);
-    if (begun || missing.is_some()) && save_changed_since_cut(&save, aside, marker) {
+    if (begun || missing.is_some()) && save_changed_since_cut(server, &save, aside, marker) {
         return keep_played(server, marker, aside, &paths);
     }
     if let Some((at, _, live)) = missing {
