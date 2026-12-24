@@ -1721,16 +1721,25 @@ void test_game_functions_live() {
         }, nullptr, &h_iso_t) == KILN_OK, "gf-live: subscribe trusted TYPED_ISOLATED tap on gpr_only mid-hook");
         KilnGameFuncTapDesc itd_adv = itd;
         itd_adv.flags = KILN_GF_SUB_TYPED_ISOLATED | KILN_GF_SUB_ADVANCED_MOD;
+        itd_adv.priority = -10;
         KilnHandle h_iso_adv = 0;
-        // live.tapTarget is SERVICE stability so adv_mod is denied; test direct call with trusted tap + xmm6 check!
-        check(api->subscribe_tap(adv_mod, &itd_adv, [](KilnRegisters*, uintptr_t, void*) {}, nullptr, &h_iso_adv) ==
-                  KILN_GF_ERR_STABILITY_DENIED,
-              "gf-live: advanced mod denied on SERVICE tap even with TYPED_ISOLATED");
+        // live.tapTarget is SERVICE stability: mods are allowed now, but KILN_GF_SUB_TYPED_ISOLATED is still ignored
+        // for external mods, so writes outside write_mask (e.g. R10) are restored while allowed writes (RAX) apply.
+        static bool adv_tap_ran = false;
+        adv_tap_ran = false;
+        check(api->subscribe_tap(adv_mod, &itd_adv, [](KilnRegisters* r, uintptr_t, void*) {
+            adv_tap_ran = true;
+            r->rax += 1000;
+            r->r10 = 0xDEADBEEFull;  // outside write_mask (only RAX is writable) -> must be restored!
+        }, nullptr, &h_iso_adv) == KILN_OK,
+              "gf-live: advanced mod allowed on SERVICE tap (stability informational)");
         uint64_t xmm6_out[2] = {0, 0};
         const int64_t r_xmm = gf_asm_tap_check_xmm6(5, xmm6_out);
-        check(r_xmm == 371 && xmm6_out[0] == 0x1122334455667788ull && xmm6_out[1] == 0x99AABBCCDDEEFF00ull,
-              "gf-live: kiln_hk_mid_gpr preserved hardware XMM6 sentinel across TYPED_ISOLATED tap (5+100+10+256=371)");
+        check(adv_tap_ran && r_xmm == 1371 && xmm6_out[0] == 0x1122334455667788ull &&
+                  xmm6_out[1] == 0x99AABBCCDDEEFF00ull,
+              "gf-live: kiln_hk_mid_gpr preserved hardware XMM6 and restored R10 outside write_mask across mod tap (5+100+1000+10+256=1371)");
         check(xmm6_read_zero, "gf-live: a gpr_only tap reads xmm6..xmm15 as zero, not the stub frame's stale stack");
+        api->unsubscribe(h_iso_adv);
         api->unsubscribe(h_iso_t);
 
         // 6c'. The EBR mode: never the asymmetric barrier under Wine/Proton (NtFlushProcessWriteBuffers is a stub).

@@ -10,6 +10,15 @@
  *    canonical id ("<area>.<name>"), sigdb symbol, side (server, client, or both), expected thread, stability tier
  *    (internal, service, or advanced), allowed entry modes (call, observe, before, after, cancel, override), and zero
  *    or more mid-function taps (observe or modify, with explicit register read_mask and write_mask).
+ *  - Stability tiers are informational; mods (native, hosted, and C#) may call, subscribe to, and tap any listed
+ *    function whose modes, side, thread, and capability allow it:
+ *      - advanced: kept through 1.x like the rest of the API.
+ *      - service: Kiln's own services sit on it; its order, arguments or its entry may change in any release, and
+ *        cancelling or overriding it can break the Kiln feature that uses it.
+ *      - internal: a scope anchor or a function nobody has tried from a mod; may change or go in any release.
+ *    The 1.0 promise covers only advanced. Kiln logs one information line per mod and function on first use of a
+ *    service or internal entry and records it in state/hooks.json. Only the host's community library catalog
+ *    projection keeps the narrower advanced-only rule (KILN_GF_ERR_STABILITY_DENIED).
  *  - Community functions use a provider-qualified id and a derived stable_id in the dynamic range below. Check
  *    KILN_GF_INFO_NATIVE_CALLABLE before calling or subscribing. Community entries require the provider's edit
  *    permission for argument changes. AFTER receives a copy of the final result and cannot change the reply.
@@ -90,7 +99,11 @@ extern "C" {
 #define KILN_GF_THREAD_RENDER 3u
 #define KILN_GF_THREAD_JOB_WORKER 4u
 
-/* Stability / access tier (KilnGameFuncInfo.stability). */
+/* Informational stability tier (KilnGameFuncInfo.stability); the 1.0 promise covers only ADVANCED.
+ *  - INTERNAL: a scope anchor or a function nobody has tried from a mod; may change or go in any release.
+ *  - SERVICE: Kiln's own services sit on it; its order, arguments or entry may change in any release, and
+ *    cancelling or overriding it can break the Kiln feature that uses it.
+ *  - ADVANCED: kept through 1.x like the rest of the API. */
 #define KILN_GF_STABILITY_INTERNAL 1u
 #define KILN_GF_STABILITY_SERVICE 2u
 #define KILN_GF_STABILITY_ADVANCED 3u
@@ -124,7 +137,7 @@ extern "C" {
 #define KILN_GF_ERR_FAULTED 200
 #define KILN_GF_ERR_MODE_DENIED 201
 #define KILN_GF_ERR_WRONG_SIDE 202
-#define KILN_GF_ERR_STABILITY_DENIED 203
+#define KILN_GF_ERR_STABILITY_DENIED 203       /* ABI-retained; only the community projection answers it now */
 #define KILN_GF_ERR_USE_SLOW_CALL 204          /* prepare_call: fake, downstream subs or links behind; use call/call_ex */
 #define KILN_GF_ERR_INCOMPATIBLE_SIGNATURE 205 /* call/subscribe: dynamic entry shape is not native-callable */
 
@@ -186,7 +199,7 @@ extern "C" {
 
 /* KilnGameFuncSubDesc.flags and KilnGameFuncTapDesc.flags */
 #define KILN_GF_SUB_CHECKED (1u << 0)      /* require checked hook installation */
-#define KILN_GF_SUB_ADVANCED_MOD (1u << 1) /* caller is an external advanced mod (requires stability == ADVANCED) */
+#define KILN_GF_SUB_ADVANCED_MOD (1u << 1) /* caller is an external mod (outside Kiln's boundary, no TYPED_ISOLATED) */
 #define KILN_GF_SUB_TYPED_ISOLATED (1u << 2) /* tap only, trusted Kiln owner: direct regs without 408B shadow copy */
 #define KILN_GF_SUB_NO_CALLER (1u << 3)    /* subscriber never inspects call->caller / caller arg (skip caller lookup) */
 
@@ -334,7 +347,7 @@ typedef struct KilnGateFunctionsApi {
     /* Fast address and direct-call preparation (v1 tail append; check header.size >= offsetof(member) + sizeof(member)):
      *  - address / tap_address: lock-free live address lookup; the address whenever state() / tap_state() is RESOLVED or
      *    HOOKED (as is_resolved() + address_of()), else 0 (unresolved, wrong side, or capability-disabled and not hooked).
-     *  - prepare_call: validates owner, stable_id, KILN_GF_MODE_CALL, side, stability, thread, and capability. Returns
+     *  - prepare_call: validates owner, stable_id, KILN_GF_MODE_CALL, side, thread, and capability. Returns
      *    KILN_GF_ERR_USE_SLOW_CALL when a fake is active, KILN_GF_CALL_EX_DOWNSTREAM has live downstream subscribers, or
      *    (BYPASS_ALL / empty DOWNSTREAM) other links run behind the entry continuation (call_ex sets their caller to 0).
      *    Otherwise writes the direct target (or entry continuation for BYPASS_ALL / empty DOWNSTREAM) to *out_target,

@@ -5933,7 +5933,19 @@ def render_gate_functions_doc(reg, lock, public=True):
         f"- C ABI service: {q}kiln.gate.functions{q} ({q}kiln_gate_functions.h{q})",
         f"- C++20 typed bindings: {q}game_functions/<area>.g.h{q} or {q}game_functions.g.h{q} ({q}namespace kiln::gate::functions{q})",
         f"- C#: {q}Kiln.GameFunctions{q} (Kiln.Hooks) and {q}Registries.GameFunctions{q} (Kiln.Registry)",
-        f"- Listed: the service and advanced tiers ({len(rows)} functions). Internal-tier functions are Kiln's own and are not listed.",
+        f"- Listed: the service and advanced tiers ({len(rows)} functions). Internal-tier functions are not listed on this page, though mods can still reach them by name through {q}kiln.gate.functions{q} and {q}Kiln.GameFunctions{q}.",
+        "",
+        "**Stability tiers (information only):** mods (native, hosted, and C#) may call, subscribe to and tap any listed "
+        "function whose **Stages**, side, thread and capability allow it, regardless of tier. Kiln logs one information "
+        "line per mod and function on first use of a **service** or **internal** entry and records it in "
+        f"{q}state/hooks.json{q}:",
+        "- **advanced**: kept through 1.x like the rest of the API.",
+        "- **service**: Kiln's own services sit on it; its order, arguments or its entry may change in any release, and "
+        "cancelling or overriding it can break the Kiln feature that uses it.",
+        "- **internal**: a scope anchor or a function nobody has tried from a mod; may change or go in any release.",
+        "",
+        "The 1.0 compatibility promise covers only **advanced**. Only the host's community library catalog projection "
+        "keeps the narrower advanced-only rule.",
         "",
         "How to read it: **Stages** are the ways a mod may use a function (call it; observe, before, after, cancel or "
         "override its entry). **Thread** is the game thread it runs on. **Arguments** give each argument's zero-based "

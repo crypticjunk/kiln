@@ -1861,10 +1861,10 @@
         "Kiln.GameFunctionTapDescriptor"
       ],
       "evidence": [
-        "native/core/abi/services/kiln_gate_functions.h:78",
+        "native/core/abi/services/kiln_gate_functions.h:87",
         "native/core/src/services/game_functions_service.cpp:200-258",
-        "native/core/src/services/game_functions_service.cpp:565-597",
-        "native/core/src/services/game_functions_service.cpp:667"
+        "native/core/src/services/game_functions_service.cpp:573-605",
+        "native/core/src/services/game_functions_service.cpp:676"
       ],
       "confidence": "checked",
       "note": "canonical single-hook multiplexer and SEH call gateway for cataloged game functions (schema/registry/gameFunctions.json); each function and tap checks its own sigdb symbol and capability row before resolving or subscribing"

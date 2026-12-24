@@ -1046,11 +1046,22 @@ struct GameFunctionsCore::Impl {
         std::atomic<uint64_t> fault_count{0};
         // feature_version at the last failed resolve (0: none). HotFunc is full, so the negative cache lives here.
         std::atomic<uint64_t> resolve_miss_epoch{0};
+        // Lock-free single-mod fast filter for first-use reporting of non-ADVANCED functions (0 = none recorded yet).
+        std::atomic<KilnOwner> fast_mod_user{0};
+        std::vector<std::string> non_adv_users;  // under mu: mod owner names that used this non-ADVANCED function
         std::vector<std::shared_ptr<SubRecord>> subs;
         std::shared_ptr<const EntryPlan> plan = std::make_shared<EntryPlan>();
         std::shared_ptr<FakeRecord> fake;
     };
 
+    static uint64_t next_instance_id() noexcept {
+        static std::atomic<uint64_t> seq{1};
+        return seq.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    static constexpr size_t kMaxNonAdvUsersPerFunc = 64;
+
+    uint64_t instance_id = next_instance_id();
     GameFunctionsCore* owner_core = nullptr;
     Env env;
     size_t num_funcs = 0;
@@ -1395,6 +1406,73 @@ struct GameFunctionsCore::Impl {
             if (!n.empty()) return n;
         }
         return o == 0 ? std::string("kiln") : ("owner:" + std::to_string(o));
+    }
+
+    struct ModUseTlsEntry {
+        uint64_t inst = 0;
+        KilnOwner owner = 0;
+        uint32_t func_idx = 0;
+    };
+    struct ModUseTlsCache {
+        static constexpr size_t kCap = 16;
+        ModUseTlsEntry entries[kCap]{};
+        uint32_t next = 0;
+    };
+
+    static ModUseTlsCache& mod_use_tls() noexcept {
+        thread_local ModUseTlsCache cache{};
+        return cache;
+    }
+
+    KILN_GF_NOINLINE void note_mod_use_slow(uint32_t func_idx, KilnOwner owner, std::string_view known_name,
+                                            bool notify_hooks) noexcept {
+        try {
+            ColdFunc& cf = cold_funcs[func_idx];
+            if (cf.desc.stability == KILN_GF_STABILITY_ADVANCED) return;
+            const std::string owner_label =
+                known_name.empty() ? name_of_owner(owner) : std::string(known_name);
+            bool first = false;
+            {
+                std::lock_guard l(mu);
+                const bool seen =
+                    std::find(cf.non_adv_users.begin(), cf.non_adv_users.end(), owner_label) != cf.non_adv_users.end();
+                if (!seen) {
+                    if (cf.non_adv_users.size() < kMaxNonAdvUsersPerFunc) {
+                        cf.non_adv_users.push_back(owner_label);
+                        first = true;
+                    }
+                }
+            }
+            if (owner != 0) {
+                KilnOwner expected = 0;
+                (void)cf.fast_mod_user.compare_exchange_strong(expected, owner, std::memory_order_relaxed,
+                                                               std::memory_order_relaxed);
+                ModUseTlsCache& tls = mod_use_tls();
+                const uint32_t slot = tls.next++ % ModUseTlsCache::kCap;
+                tls.entries[slot] = ModUseTlsEntry{instance_id, owner, func_idx};
+            }
+            if (first) {
+                if (env.report_non_advanced_use) {
+                    env.report_non_advanced_use(env.ctx, owner, owner_label, cf.id, cf.desc.stability);
+                }
+                if (notify_hooks && env.notify_changed) {
+                    env.notify_changed(env.ctx);
+                }
+            }
+        } catch (...) {
+        }
+    }
+
+    inline void note_mod_use_hot(uint32_t func_idx, KilnOwner owner) noexcept {
+        if (owner != 0) {
+            if (cold_funcs[func_idx].fast_mod_user.load(std::memory_order_relaxed) == owner) [[likely]] return;
+            ModUseTlsCache& tls = mod_use_tls();
+            for (size_t i = 0; i < ModUseTlsCache::kCap; ++i) {
+                const auto& e = tls.entries[i];
+                if (e.inst == instance_id && e.owner == owner && e.func_idx == func_idx) [[likely]] return;
+            }
+        }
+        note_mod_use_slow(func_idx, owner, std::string_view{}, true);
     }
 
     KILN_GF_NOINLINE bool func_capability_miss(uint32_t func_idx, uint64_t g, uint64_t packed) const noexcept {
@@ -3714,8 +3792,10 @@ KilnResult GameFunctionsCore::subscribe_impl(KilnOwner owner, const KilnGameFunc
 
     // A host projection always observes the catalog stability and priority
     // restrictions. This is independent of any field on the subscribing mod.
+    // Mod subscriptions keep adv_mod for engine-boundary ordering and link aliases,
+    // while stability is informational for mods (logged once on first use below).
     const bool adv_mod = catalog || ((desc->flags & KILN_GF_SUB_ADVANCED_MOD) != 0) || oa.advanced_mod;
-    if (adv_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
+    if (catalog && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
 
     if ((hf.modes & req_mode) == 0) return KILN_GF_ERR_MODE_DENIED;
 
@@ -3728,6 +3808,7 @@ KilnResult GameFunctionsCore::subscribe_impl(KilnOwner owner, const KilnGameFunc
         std::lock_guard ilock(impl_->install_mu);
 
         if (catalog && !observer_available(desc->func_id)) return KILN_ERR_UNAVAILABLE;
+        if (!impl_->func_capability_enabled(func_idx)) return KILN_ERR_UNAVAILABLE;
         bool first_on_func = false;
         bool need_install = false;
         {
@@ -3747,7 +3828,6 @@ KilnResult GameFunctionsCore::subscribe_impl(KilnOwner owner, const KilnGameFunc
         }
 
         if (need_install) {
-            if (!impl_->func_capability_enabled(func_idx)) return KILN_ERR_UNAVAILABLE;
             if (target == 0) return KILN_ERR_UNAVAILABLE;
             const bool checked = (desc->flags & KILN_GF_SUB_CHECKED) != 0;
             const uint32_t sret_size = cf.desc.sret ? cf.desc.ret_size : 0u;
@@ -3812,6 +3892,9 @@ KilnResult GameFunctionsCore::subscribe_impl(KilnOwner owner, const KilnGameFunc
     if (catalog) *out = handle;
     ebr::retire(std::move(old_plan));
     impl_->alias_link(hf.hook_handle.load(std::memory_order_acquire), owner);
+    if (!catalog && adv_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) {
+        impl_->note_mod_use_slow(func_idx, owner, owner_label, false);
+    }
     if (out) *out = handle;
     if (impl_->env.notify_changed) impl_->env.notify_changed(impl_->env.ctx);
     return KILN_OK;
@@ -3842,7 +3925,6 @@ KilnResult GameFunctionsCore::subscribe_tap(KilnOwner owner, const KilnGameFuncT
     if (!hf.side_ok) return KILN_GF_ERR_WRONG_SIDE;
 
     const bool adv_mod = ((desc->flags & KILN_GF_SUB_ADVANCED_MOD) != 0) || oa.advanced_mod;
-    if (adv_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
 
     if (desc->mode == KILN_GF_TAP_MODIFY && ct.desc.mode != KILN_GF_TAP_MODIFY) return KILN_GF_ERR_MODE_DENIED;
 
@@ -3862,6 +3944,7 @@ KilnResult GameFunctionsCore::subscribe_tap(KilnOwner owner, const KilnGameFuncT
     {
         std::lock_guard ilock(impl_->install_mu);
 
+        if (!impl_->tap_capability_enabled(flat)) return KILN_ERR_UNAVAILABLE;
         bool first_on_tap = false;
         bool need_install = false;
         {
@@ -3882,7 +3965,6 @@ KilnResult GameFunctionsCore::subscribe_tap(KilnOwner owner, const KilnGameFuncT
         }
 
         if (need_install) {
-            if (!impl_->tap_capability_enabled(flat)) return KILN_ERR_UNAVAILABLE;
             if (target == 0) return KILN_ERR_UNAVAILABLE;
             const bool checked = ct.desc.checked || ((desc->flags & KILN_GF_SUB_CHECKED) != 0);
             KilnHandle link_h = 0;
@@ -3939,6 +4021,9 @@ KilnResult GameFunctionsCore::subscribe_tap(KilnOwner owner, const KilnGameFuncT
     }
     ebr::retire(std::move(old_plan));
     impl_->alias_link(ht.hook_handle.load(std::memory_order_acquire), owner);
+    if (adv_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) {
+        impl_->note_mod_use_slow(func_idx, owner, owner_label, false);
+    }
     if (out) *out = handle;
     if (impl_->env.notify_changed) impl_->env.notify_changed(impl_->env.ctx);
     return KILN_OK;
@@ -4563,13 +4648,17 @@ KilnResult GameFunctionsCore::call(KilnOwner owner, uint32_t stable_id, KilnCall
 
     if ((hf.modes & KILN_GF_MODE_CALL) == 0) return KILN_GF_ERR_MODE_DENIED;
     if (!hf.side_ok) return KILN_GF_ERR_WRONG_SIDE;
-    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
     if (hf.thread != 0 && !impl_->env.on_thread(impl_->env.ctx, hf.thread)) return KILN_ERR_WRONG_THREAD;
 
     if (hf.fake_raw.load(std::memory_order_acquire) != nullptr) [[unlikely]] {
         bool ran = false;
         const KilnResult frc = impl_->call_with_fake_slow(func_idx, frame, &ran);
-        if (ran) return frc;
+        if (ran) {
+            if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+                impl_->note_mod_use_hot(func_idx, owner);
+            }
+            return frc;
+        }
     }
 
     if (!impl_->func_capability_enabled(func_idx)) return KILN_ERR_UNAVAILABLE;
@@ -4582,6 +4671,9 @@ KilnResult GameFunctionsCore::call(KilnOwner owner, uint32_t stable_id, KilnCall
     if (hf.stack_args > 0 && !frame->stack) return KILN_ERR_INVALID_ARGUMENT;
     if (!impl_->env.call_with_frame) return KILN_ERR_UNAVAILABLE;
 
+    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+        impl_->note_mod_use_hot(func_idx, owner);
+    }
     impl_->count_call(func_idx);
     if (!impl_->env.call_with_frame(impl_->env.ctx, target, frame, hf.stack_args)) [[unlikely]] {
         impl_->cold_funcs[func_idx].fault_count.fetch_add(1, std::memory_order_relaxed);
@@ -4614,7 +4706,6 @@ KilnResult GameFunctionsCore::call_ex(KilnOwner owner, uint32_t stable_id, KilnC
 
     if ((hf.modes & KILN_GF_MODE_CALL) == 0) return KILN_GF_ERR_MODE_DENIED;
     if (!hf.side_ok) return KILN_GF_ERR_WRONG_SIDE;
-    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
     if (hf.thread != 0 && !impl_->env.on_thread(impl_->env.ctx, hf.thread)) return KILN_ERR_WRONG_THREAD;
     if (hf.stack_args > 0 && !frame->stack) return KILN_ERR_INVALID_ARGUMENT;
 
@@ -4644,6 +4735,9 @@ KilnResult GameFunctionsCore::call_ex(KilnOwner owner, uint32_t stable_id, KilnC
                 fake = pinned.get();
             }
             if (fake && fake->fn) {
+                if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+                    impl_->note_mod_use_hot(func_idx, owner);
+                }
                 impl_->count_call(func_idx);
                 return fake->fn(frame, fake->user);
             }
@@ -4652,6 +4746,9 @@ KilnResult GameFunctionsCore::call_ex(KilnOwner owner, uint32_t stable_id, KilnC
         const uintptr_t fn_addr = resolve_continuation_or_target(&cont_link);
         if (fn_addr == 0) return KILN_ERR_UNAVAILABLE;
 
+        if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+            impl_->note_mod_use_hot(func_idx, owner);
+        }
         impl_->count_call(func_idx);
         Impl::CallerScope caller_scope(impl_->env, cont_link);
         if (!impl_->env.call_with_frame(impl_->env.ctx, fn_addr, frame, hf.stack_args)) [[unlikely]] {
@@ -4680,6 +4777,9 @@ KilnResult GameFunctionsCore::call_ex(KilnOwner owner, uint32_t stable_id, KilnC
         if (fn_addr == 0) return KILN_ERR_UNAVAILABLE;
     }
 
+    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+        impl_->note_mod_use_hot(func_idx, owner);
+    }
     impl_->count_call(func_idx);
     return impl_->dispatch_entry_impl(func_idx, frame, 0, OrigMode::DirectTarget, fn_addr, true, below_priority, fake);
 }
@@ -4726,7 +4826,6 @@ KilnResult GameFunctionsCore::prepare_call(KilnOwner owner, uint32_t stable_id, 
 
     if ((hf.modes & KILN_GF_MODE_CALL) == 0) return KILN_GF_ERR_MODE_DENIED;
     if (!hf.side_ok) return KILN_GF_ERR_WRONG_SIDE;
-    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) return KILN_GF_ERR_STABILITY_DENIED;
     if (hf.thread != 0 && !impl_->env.on_thread(impl_->env.ctx, hf.thread)) return KILN_ERR_WRONG_THREAD;
 
     if (hf.fake_raw.load(std::memory_order_acquire) != nullptr) [[unlikely]] {
@@ -4741,6 +4840,9 @@ KilnResult GameFunctionsCore::prepare_call(KilnOwner owner, uint32_t stable_id, 
     }
 
     if (flags == 0) [[likely]] {
+        if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+            impl_->note_mod_use_hot(func_idx, owner);
+        }
         impl_->count_call(func_idx);
         *out_target = target;
         return KILN_OK;
@@ -4766,6 +4868,9 @@ KilnResult GameFunctionsCore::prepare_call(KilnOwner owner, uint32_t stable_id, 
             }
             call_addr = cont;
         }
+    }
+    if (oa.advanced_mod && hf.stability != KILN_GF_STABILITY_ADVANCED) [[unlikely]] {
+        impl_->note_mod_use_hot(func_idx, owner);
     }
     impl_->count_call(func_idx);
     *out_target = call_addr;
@@ -5003,11 +5108,24 @@ std::string GameFunctionsCore::report_json_string() {
 
     ojson jfuncs = ojson::array();
     ojson jconflicts = ojson::array();
+    ojson jnonadv = ojson::array();
 
     {
         std::lock_guard l(impl_->mu);
         for (uint32_t i = 0; i < impl_->num_funcs; ++i) {
             const auto& cf = impl_->cold_funcs[i];
+            if (!cf.non_adv_users.empty()) {
+                const char* tier = stability_name_of(cf.desc.stability);
+                for (const std::string& who : cf.non_adv_users) {
+                    jnonadv.push_back({
+                        {"mod", who},
+                        {"function", cf.id},
+                        {"tier", tier},
+                        {"message",
+                         who + " uses " + cf.id + ", which is " + tier + ": it may change in any Kiln release."},
+                    });
+                }
+            }
             if (cf.address != 0) ++cnt_resolved;
             if (cf.hooked) ++cnt_hooked;
 
@@ -5191,6 +5309,7 @@ std::string GameFunctionsCore::report_json_string() {
     };
     doc["functions"] = std::move(jfuncs);
     doc["conflicts"] = std::move(jconflicts);
+    if (!jnonadv.empty()) doc["nonAdvancedUses"] = std::move(jnonadv);
     return doc.dump(-1, ' ', false, ojson::error_handler_t::replace);
 }
 

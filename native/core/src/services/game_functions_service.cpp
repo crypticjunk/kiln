@@ -144,7 +144,7 @@ __declspec(noinline) OwnerAccess env_owner_access_miss(OwnerCache& cache, KilnOw
     try {
         if (kiln::service_owner(owner) || kiln::trusted_plugin_owner(owner)) {
             advanced = false;
-        } else if (reg::owner_name(owner).starts_with("kiln.")) {
+        } else if (!reg::owner_external(owner) && reg::owner_name(owner).starts_with("kiln.")) {
             advanced = false;
         }
     } catch (...) {
@@ -191,7 +191,7 @@ bool env_owner_is_advanced_mod(void* ctx, KilnOwner owner) {
     bool advanced = true;
     if (kiln::service_owner(owner) || kiln::trusted_plugin_owner(owner)) {
         advanced = false;
-    } else if (reg::owner_name(owner).starts_with("kiln.")) {
+    } else if (!reg::owner_external(owner) && reg::owner_name(owner).starts_with("kiln.")) {
         advanced = false;
     }
     return advanced;
@@ -243,9 +243,9 @@ void env_add_link_alias(void*, KilnHandle link, std::string_view owner_name) {
     hooks::chain::add_alias(link, owner_name);
 }
 
-// Review-Z F1: a "kiln."-named owner counts as Kiln-side (env_owner_is_advanced_mod) but claims an alias only when Kiln
-// made it: an owner from the public KilnApi's owner_create (a plugin's or native mod's, reg::owner_external) never does.
-// Service and trusted plugin owners are the loader's (reg::owner_create), never external.
+// Review-Z F1: an owner from the public KilnApi's owner_create (a plugin's or native mod's, reg::owner_external) never
+// counts as Kiln-side or claims a link alias, whatever its name. Service and trusted plugin owners are the loader's
+// (reg::owner_create), never external.
 bool env_owner_may_alias(void*, KilnOwner owner) { return owner == 0 || !reg::owner_external(owner); }
 
 bool env_owner_managed_host(void*, KilnOwner owner) { return owner != 0 && reg::owner_managed_host(owner); }
@@ -355,6 +355,14 @@ void env_report_fault(void*, const GameFunctionFault& f) {
            static_cast<int>(f.where.size()), f.where.data(), static_cast<int>(f.label.size()), f.label.data(),
            static_cast<unsigned long long>(f.handle), static_cast<int>(f.owner_name.size()), f.owner_name.data(),
            static_cast<int>(f.func_id.size()), f.func_id.data(), hooks::seh::last_gf_fault_code(), also.c_str());
+}
+
+void env_report_non_advanced_use(void*, KilnOwner, std::string_view owner_name, std::string_view func_id,
+                                 uint32_t stability) {
+    const char* tier = stability == KILN_GF_STABILITY_INTERNAL ? "internal" : "service";
+    KLOG_I("game_functions: %.*s uses %.*s, which is %s: it may change in any Kiln release.",
+           static_cast<int>(owner_name.size()), owner_name.data(), static_cast<int>(func_id.size()), func_id.data(),
+           tier);
 }
 
 void KILN_CALL on_retiring(KilnOwner retiring, void*) {
@@ -600,6 +608,7 @@ bool init() {
     env.account_is_timing_counter = true;
     env.notify_changed = &env_notify_changed;
     env.report_fault = &env_report_fault;
+    env.report_non_advanced_use = &env_report_non_advanced_use;
     env.owner_is_managed_host = &env_owner_managed_host;
     env.ctx = nullptr;
 

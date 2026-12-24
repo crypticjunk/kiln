@@ -30,6 +30,27 @@ typed contract for richer values. When a name exceeds 95 UTF-8 bytes, the v1 inf
 `KILN_GF_INFO_ID_OMITTED` and leaves its fixed-size name field empty. Keep the full name for
 lookup. Reacquire subscriptions after reload.
 
+## Cataloged game functions and stability tiers (`kiln.gate.functions`)
+
+`kiln.gate.functions` (`native/core/abi/services/kiln_gate_functions.h`, managed `Kiln.GameFunctions`) is the ordered,
+owner-scoped, fault-guarded registry of cataloged game functions and mid-function taps. Native mods, hosted packages
+(`bind_foreign` sub-owners) and C# mods may call, subscribe to and tap every listed function whose `modes`, side,
+thread and capability allow it; stability does not block a mod's call or subscription.
+
+Stability tiers are informational:
+
+- **advanced**: kept through 1.x like the rest of the API.
+- **service**: Kiln's own services sit on it; its order, arguments or its entry may change in any release, and
+  cancelling or overriding it can break the Kiln feature that uses it.
+- **internal**: a scope anchor or a function nobody has tried from a mod; may change or go in any release.
+
+The 1.0 promise covers only **advanced**. On a mod's first use of a **service** or **internal** entry, Kiln logs one
+information line per mod and function (`<mod> uses <function>, which is <tier>: it may change in any Kiln release.`)
+and records the same entry in `state/hooks.json` under `gameFunctions.nonAdvancedUses`. Priority ranges, the engine
+boundary (`INT32_MIN`), `KILN_GF_SUB_TYPED_ISOLATED`, and link aliases remain reserved for Kiln's own services.
+`KILN_GF_ERR_STABILITY_DENIED` remains defined in the ABI; only the host's community library catalog projection
+answers it now.
+
 ## Hook ownership
 
 Why this matters:

@@ -988,10 +988,13 @@ void test_call_and_validation() {
     check(rep["counts"].value("calls", 0) == 2 && rep["counts"].value("faults", 0) == 1,
           "call: report_json counts calls=2 and faults=1");
 
-    // Stability denied on subscribe with KILN_GF_SUB_ADVANCED_MOD (client host for ui.gameUiFrame which is SERVICE)
+    // Stability is informational: mods may subscribe to and call SERVICE functions (modes/side/thread/cap still apply)
     MockHost chost;
     chost.side = KILN_SIDE_CLIENT;
+    chost.symbols["ui/GameUiFrame"] = chost.image_base + 0x10000;
+    chost.symbols["clientitems/UiDispatch"] = chost.image_base + 0x20000;
     chost.advanced_mod_owners.insert(50);
+    chost.owner_names[50] = "native:sample-mod";
     GameFunctionsCore ccore(chost.make_env(false));
     const KilnGateFunctionsApi* capi = ccore.table();
     KilnGameFuncSubDesc d{};
@@ -999,19 +1002,20 @@ void test_call_and_validation() {
     d.func_id = 0x00360001u;  // ui.gameUiFrame (SERVICE)
     d.phase = KILN_GF_PHASE_OBSERVE;
     d.flags = KILN_GF_SUB_ADVANCED_MOD;
-    KilnHandle h = 0;
-    check(capi->subscribe(1, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h) == KILN_GF_ERR_STABILITY_DENIED,
-          "stability: KILN_GF_SUB_ADVANCED_MOD denied on SERVICE function");
+    KilnHandle h = 0, h2 = 0, h3 = 0;
+    check(capi->subscribe(1, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h) == KILN_OK,
+          "stability: KILN_GF_SUB_ADVANCED_MOD allowed on SERVICE function");
     d.flags = 0;
-    check(capi->subscribe(50, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h) == KILN_GF_ERR_STABILITY_DENIED,
-          "stability: owner_is_advanced_mod denied on SERVICE function even when flag 0");
-    check(capi->call(50, 0x00360003u, &frame) == KILN_GF_ERR_STABILITY_DENIED,
-          "stability: owner_is_advanced_mod denied call() on SERVICE function");
+    check(capi->subscribe(50, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h2) == KILN_OK,
+          "stability: owner_is_advanced_mod allowed on SERVICE function");
+    check(capi->call(50, 0x00360003u, &frame) == KILN_OK,
+          "stability: owner_is_advanced_mod allowed call() on SERVICE function");
     // Allowed on items.equipItem (ADVANCED)
     d.func_id = 0x00360005u;
     d.flags = KILN_GF_SUB_ADVANCED_MOD;
-    check(capi->subscribe(50, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h) == KILN_OK,
+    check(capi->subscribe(50, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h3) == KILN_OK,
           "stability: advanced mod allowed on ADVANCED function");
+    for (KilnHandle hh : {h, h2, h3}) capi->unsubscribe(hh);
 }
 
 // ---- Test 6: destroy_user contract + TSan multi-threaded stress -----------------------------------------------------
@@ -1830,8 +1834,9 @@ void test_call_ex_bypass_and_downstream() {
           "call_ex: no CALL mode -> MODE_DENIED");
     check(api->call_ex(1, 0x00990033u, &frame, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_GF_ERR_WRONG_SIDE,
           "call_ex: wrong side -> WRONG_SIDE");
-    check(api->call_ex(50, 0x00990030u, &frame, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_GF_ERR_STABILITY_DENIED,
-          "call_ex: untrusted plugin denied on SERVICE function");
+    check(api->call_ex(50, 0x00990030u, &frame, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_OK &&
+              host.last_call_target == kTarget,
+          "call_ex: untrusted plugin/mod allowed on SERVICE function");
     check(api->call_ex(2, 0x00990030u, &frame, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_OK &&
               host.last_call_target == kTarget,
           "call_ex: trusted plugin allowed on SERVICE function; unhooked BYPASS_ALL calls target");
@@ -3923,8 +3928,8 @@ void test_address_prepare_call_and_note_fault() {
     check(api->prepare_call(0, 0xDEADu, 0, 0, &tgt) == KILN_ERR_NOT_FOUND, "prepare_call: unknown id");
     check(api->prepare_call(0, 0x00990301u, 0, 0, &tgt) == KILN_GF_ERR_MODE_DENIED, "prepare_call: no CALL mode");
     check(api->prepare_call(0, 0x00990302u, 0, 0, &tgt) == KILN_GF_ERR_WRONG_SIDE, "prepare_call: wrong side");
-    check(api->prepare_call(50, 0x00990300u, 0, 0, &tgt) == KILN_GF_ERR_STABILITY_DENIED,
-          "prepare_call: advanced mod denied on service func");
+    check(api->prepare_call(50, 0x00990300u, 0, 0, &tgt) == KILN_OK && tgt == kOkAddr,
+          "prepare_call: mod allowed on SERVICE function");
     host.threads[KILN_GF_THREAD_SERVER_TICK] = false;
     check(api->prepare_call(0, 0x00990300u, 0, 0, &tgt) == KILN_ERR_WRONG_THREAD, "prepare_call: wrong thread");
     host.threads[KILN_GF_THREAD_SERVER_TICK] = true;
@@ -3970,8 +3975,8 @@ void test_address_prepare_call_and_note_fault() {
     check(fl.calls == 1 && fl.last_target == kOkAddr && fl.last_code == 0xC0000005ul,
           "note_call_fault: invokes env.log_call_fault with target and code");
     const auto rep = nlohmann::json::parse(core.report_json_string());
-    check(rep["counts"]["calls"].get<uint64_t>() == 5 && rep["counts"]["faults"].get<uint64_t>() == 1,
-          "prepare_call + note_call_fault: report_json reflects 5 calls and 1 fault");
+    check(rep["counts"]["calls"].get<uint64_t>() == 6 && rep["counts"]["faults"].get<uint64_t>() == 1,
+          "prepare_call + note_call_fault: report_json reflects 6 calls and 1 fault");
 
     // Other links behind the continuation: a direct call of it cannot set caller 0 for them (call_ex's CallerScope),
     // so prepare_call sends the caller to the slow path; call_ex itself still calls the continuation.
@@ -5009,6 +5014,248 @@ void test_sampled_timing_and_fast_paths() {
     }
 }
 
+void test_open_stability_tiers_and_first_use_logging() {
+    static const TapDesc kOpenTaps[] = {
+        {"svcTap", "open/SvcTap", "open.cap", KILN_GF_TAP_MODIFY, false,
+         KILN_GF_REG_RAX | KILN_GF_REG_RCX, KILN_GF_REG_RAX},
+        {"intTap", "open/IntTap", "", KILN_GF_TAP_OBSERVE, false, KILN_GF_REG_RAX, 0ull},
+    };
+    static const FuncDesc kOpenFuncs[] = {
+        {"open.adv", "Open Adv", "open/Adv", "", 0x00990400u, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+         KILN_GF_STABILITY_ADVANCED, KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE, 1u, 0u,
+         KILN_SIG_U64, 8u, false, nullptr, 0u},
+        {"open.svc", "Open Svc", "open/Svc", "open.cap", 0x00990401u, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_SERVER_TICK,
+         KILN_GF_STABILITY_SERVICE,
+         KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER, 1u, 0u,
+         KILN_SIG_U64, 8u, false, &kOpenTaps[0], 1u},
+        {"open.int", "Open Int", "open/Int", "", 0x00990402u, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+         KILN_GF_STABILITY_INTERNAL,
+         KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER, 1u, 0u,
+         KILN_SIG_U64, 8u, false, &kOpenTaps[1], 1u},
+        {"open.tapsOnly", "Open Taps Only", "open/TapsOnly", "", 0x00990403u, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+         KILN_GF_STABILITY_INTERNAL, 0u, 0u, 0u, KILN_SIG_VOID, 0u, false, &kOpenTaps[1], 1u},
+    };
+
+    MockHost host;
+    host.side = KILN_SIDE_SERVER;
+    host.symbols["open/Adv"] = host.image_base + 0x160000;
+    host.symbols["open/Svc"] = host.image_base + 0x161000;
+    host.symbols["open/SvcTap"] = host.image_base + 0x161040;
+    host.symbols["open/Int"] = host.image_base + 0x162000;
+    host.symbols["open/IntTap"] = host.image_base + 0x162040;
+    host.symbols["open/TapsOnly"] = host.image_base + 0x163000;
+
+    // Four distinct owner kinds: Kiln service, native mod, bind_foreign sub-owner, C# mod (+ reloaded C# mod)
+    const KilnOwner kService = 10;
+    const KilnOwner kNativeMod = 20;
+    const KilnOwner kForeignSub = 30;
+    const KilnOwner kCSharpMod = 40;
+    const KilnOwner kCSharpModReload = 41;
+    host.owner_names[kService] = "service:kiln-chat.dll";
+    host.owner_names[kNativeMod] = "native:sample-mod";
+    host.owner_names[kForeignSub] = "greeneye:submod";
+    host.owner_names[kCSharpMod] = "mod:managed-mod";
+    host.owner_names[kCSharpModReload] = "mod:managed-mod";
+    host.advanced_mod_owners = {kNativeMod, kForeignSub, kCSharpMod, kCSharpModReload};
+
+    struct UseNote {
+        KilnOwner owner;
+        std::string who, func;
+        uint32_t stability;
+    };
+    static std::mutex use_mu;
+    static std::vector<UseNote> uses;
+    static std::vector<std::string> aliases;
+    {
+        std::lock_guard l(use_mu);
+        uses.clear();
+        aliases.clear();
+    }
+
+    GameFunctionsEnv env = host.make_env(true);
+    env.add_link_alias = [](void*, KilnHandle, std::string_view name) {
+        std::lock_guard l(use_mu);
+        aliases.emplace_back(name);
+    };
+    env.report_non_advanced_use = [](void*, KilnOwner o, std::string_view who, std::string_view fn, uint32_t st) {
+        std::lock_guard l(use_mu);
+        uses.push_back(UseNote{o, std::string(who), std::string(fn), st});
+    };
+
+    GameFunctionsCore core(env, kOpenFuncs, 4);
+    const KilnGateFunctionsApi* api = core.table();
+
+    // Initially no nonAdvancedUses key in report_json.
+    {
+        const json rep0 = json::parse(core.report_json_string());
+        check(!rep0.contains("nonAdvancedUses"), "open-tier: report_json omits nonAdvancedUses when empty");
+    }
+
+    // 1. Modes, thread, capability refusals still fire and emit NO non-advanced use note!
+    KilnCallFrame frame{};
+    uintptr_t tgt = 0;
+    check(api->call(kNativeMod, 0x00990403u, &frame) == KILN_GF_ERR_MODE_DENIED,
+          "open-tier: taps-only internal entry refuses call with MODE_DENIED");
+    host.threads[KILN_GF_THREAD_SERVER_TICK] = false;
+    check(api->call(kNativeMod, 0x00990401u, &frame) == KILN_ERR_WRONG_THREAD,
+          "open-tier: wrong thread still refuses call on SERVICE entry");
+    host.threads[KILN_GF_THREAD_SERVER_TICK] = true;
+    host.features["open.cap"] = false;
+    check(api->call(kNativeMod, 0x00990401u, &frame) == KILN_ERR_UNAVAILABLE,
+          "open-tier: capability off still refuses call on SERVICE entry");
+    {
+        KilnGameFuncSubDesc ds{};
+        ds.size = sizeof(ds);
+        ds.func_id = 0x00990401u;
+        ds.phase = KILN_GF_PHASE_BEFORE;
+        KilnHandle htmp = 0;
+        check(api->subscribe(kNativeMod, &ds, [](KilnGameFuncCall*, void*) {}, nullptr, &htmp) == KILN_ERR_UNAVAILABLE,
+              "open-tier: capability off refuses subscribe on SERVICE entry");
+    }
+    host.features["open.cap"] = true;
+    {
+        std::lock_guard l(use_mu);
+        check(uses.empty(), "open-tier: refused calls/subscribes emit zero first-use notes");
+    }
+
+    // 2. Service owner using SERVICE / INTERNAL emits zero non-advanced notes, adds link alias.
+    KilnGameFuncSubDesc d{};
+    d.size = sizeof(d);
+    d.func_id = 0x00990401u;
+    d.phase = KILN_GF_PHASE_BEFORE;
+    d.priority = std::numeric_limits<int32_t>::min();  // engine boundary
+    static std::vector<std::string> order_log;
+    order_log.clear();
+    KilnHandle h_svc_b = 0;
+    check(api->subscribe(kService, &d, [](KilnGameFuncCall*, void*) { order_log.push_back("svc"); }, nullptr,
+                         &h_svc_b) == KILN_OK,
+          "open-tier: service subscribes at engine boundary on SERVICE entry");
+    check(api->call(kService, 0x00990401u, &frame) == KILN_OK &&
+              api->call(kService, 0x00990402u, &frame) == KILN_OK,
+          "open-tier: service calls SERVICE and INTERNAL entries");
+    {
+        std::lock_guard l(use_mu);
+        check(uses.empty(), "open-tier: Kiln service never triggers non-advanced mod note");
+        check(aliases.size() == 1 && aliases[0] == "service:kiln-chat.dll", "open-tier: service adds link alias");
+    }
+
+    // 3. Capability dynamically held AFTER already hooked still refuses new subscribe!
+    host.features["open.cap"] = false;
+    {
+        KilnHandle h_held = 0;
+        check(api->subscribe(kNativeMod, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h_held) == KILN_ERR_UNAVAILABLE,
+              "open-tier: capability turned off after hook install refuses new subscribe");
+    }
+    host.features["open.cap"] = true;
+
+    // 4. Native mod, bind_foreign sub-owner, and C# mod all succeed on SERVICE and INTERNAL;
+    //    engine boundary still keeps mod ABOVE Kiln's own observer; no link alias added for mods!
+    KilnHandle h_nat_b = 0, h_sub_b = 0, h_cs_b = 0, h_nat_int = 0, h_sub_tap = 0;
+    check(api->subscribe(kNativeMod, &d, [](KilnGameFuncCall*, void*) { order_log.push_back("native"); }, nullptr,
+                         &h_nat_b) == KILN_OK,
+          "open-tier: native mod subscribes at INT32_MIN on SERVICE entry");
+    check(api->subscribe(kForeignSub, &d, [](KilnGameFuncCall*, void*) { order_log.push_back("sub"); }, nullptr,
+                         &h_sub_b) == KILN_OK,
+          "open-tier: bind_foreign sub-owner subscribes on SERVICE entry");
+    d.flags = KILN_GF_SUB_ADVANCED_MOD;
+    check(api->subscribe(kCSharpMod, &d, [](KilnGameFuncCall*, void*) { order_log.push_back("cs"); }, nullptr,
+                         &h_cs_b) == KILN_OK,
+          "open-tier: C# mod subscribes on SERVICE entry");
+    d.flags = 0;
+
+    // Dispatch: all three mods at INT32_MIN must run BEFORE (above) Kiln's engine-boundary subscriber!
+    check(api->invoke_hook_for_test(0x00990401u, &frame, 0) == KILN_OK, "open-tier: dispatch SERVICE entry");
+    check(order_log.size() == 4 && order_log[3] == "svc",
+          "open-tier: engine boundary still keeps Kiln's service below mods at INT32_MIN on SERVICE entry");
+
+    // Link aliases: none added for mods
+    {
+        std::lock_guard l(use_mu);
+        check(aliases.size() == 1, "open-tier: mods never add link aliases on SERVICE entry");
+    }
+
+    // 5. Tap with KILN_GF_SUB_TYPED_ISOLATED on SERVICE entry: succeeds for mod, but write_mask still enforced!
+    KilnGameFuncTapDesc td{};
+    td.size = sizeof(td);
+    td.func_id = 0x00990401u;
+    td.tap_index = 0;
+    td.mode = KILN_GF_TAP_MODIFY;
+    td.flags = KILN_GF_SUB_TYPED_ISOLATED | KILN_GF_SUB_ADVANCED_MOD;
+    check(api->subscribe_tap(kForeignSub, &td, [](KilnRegisters* r, uintptr_t, void*) {
+        r->rax = 777;
+        r->rcx = 999;  // outside write_mask (only RAX writable)
+    }, nullptr, &h_sub_tap) == KILN_OK,
+          "open-tier: bind_foreign sub-owner subscribes to SERVICE tap");
+    KilnRegisters regs{};
+    regs.rax = 1;
+    regs.rcx = 42;
+    check(api->trigger_tap_for_test(0x00990401u, 0, &regs, 0) == KILN_OK && regs.rax == 777 && regs.rcx == 42,
+          "open-tier: TYPED_ISOLATED ignored for mod on SERVICE tap (write_mask still enforced)");
+
+    // 6. INTERNAL entry: subscribe, call, call_ex, prepare_call all work for native mod, sub-owner, C# mod.
+    d.func_id = 0x00990402u;
+    d.priority = 0;
+    check(api->subscribe(kNativeMod, &d, [](KilnGameFuncCall*, void*) {}, nullptr, &h_nat_int) == KILN_OK,
+          "open-tier: native mod subscribes on INTERNAL entry");
+    for (int i = 0; i < 20; ++i) {
+        check(api->call(kNativeMod, 0x00990402u, &frame) == KILN_OK, "open-tier: repeated call INTERNAL");
+        check(api->call_ex(kForeignSub, 0x00990402u, &frame, 0, KILN_GF_CALL_EX_BYPASS_ALL) == KILN_OK,
+              "open-tier: repeated call_ex INTERNAL");
+        check(api->prepare_call(kCSharpMod, 0x00990402u, 0, 0, &tgt) == KILN_OK,
+              "open-tier: repeated prepare_call INTERNAL");
+    }
+    // Reloaded C# mod (new owner id, same name "mod:managed-mod") should NOT duplicate the first-use note!
+    check(api->prepare_call(kCSharpModReload, 0x00990402u, 0, 0, &tgt) == KILN_OK,
+          "open-tier: reloaded mod prepare_call INTERNAL");
+    // ADVANCED entry never triggers a non-advanced note
+    check(api->call(kNativeMod, 0x00990400u, &frame) == KILN_OK, "open-tier: call ADVANCED entry");
+
+    // 7. Catalog projection (subscribe_observer) STILL refuses non-ADVANCED with KILN_GF_ERR_STABILITY_DENIED!
+    {
+        KilnGameFuncSubDesc cd{};
+        cd.size = sizeof(cd);
+        cd.func_id = 0x00990401u;  // SERVICE
+        cd.phase = KILN_GF_PHASE_OBSERVE;
+        cd.flags = KILN_GF_SUB_CHECKED;
+        cd.destroy_user = [](void*) {};
+        cd.on_disabled = [](KilnHandle, void*) {};
+        KilnHandle ch = 0;
+        int dummy = 0;
+        // observer_available returns false for non-ADVANCED, so subscribe_observer returns UNAVAILABLE before subscribe_impl.
+        check(!core.observer_available(0x00990401u) && !core.observer_available(0x00990402u),
+              "open-tier: catalog observer_available still false for SERVICE and INTERNAL");
+        check(core.subscribe_observer(kService, &cd, [](KilnGameFuncCall*, void*) {}, &dummy, &ch) ==
+                  KILN_ERR_UNAVAILABLE,
+              "open-tier: catalog subscribe_observer still rejects SERVICE");
+    }
+
+    // 8. Verify exact first-use notes: 1 per (mod, function) across all repeated calls/subscribes/taps/reloads!
+    // Expected 6 pairs:
+    //   (native:sample-mod, open.svc), (greeneye:submod, open.svc), (mod:managed-mod, open.svc),
+    //   (native:sample-mod, open.int), (greeneye:submod, open.int), (mod:managed-mod, open.int).
+    {
+        std::lock_guard l(use_mu);
+        check(uses.size() == 6, "open-tier: exactly 6 unique (mod, non-advanced function) notes emitted, got " +
+                                    std::to_string(uses.size()));
+    }
+    const json rep = json::parse(core.report_json_string());
+    check(rep.contains("nonAdvancedUses") && rep["nonAdvancedUses"].is_array() &&
+              rep["nonAdvancedUses"].size() == 6,
+          "open-tier: report_json records all 6 nonAdvancedUses entries");
+    bool found_expected_msg = false;
+    for (const auto& item : rep["nonAdvancedUses"]) {
+        if (item.value("mod", "") == "greeneye:submod" && item.value("function", "") == "open.int") {
+            found_expected_msg =
+                item.value("tier", "") == "internal" &&
+                item.value("message", "") ==
+                    "greeneye:submod uses open.int, which is internal: it may change in any Kiln release.";
+        }
+    }
+    check(found_expected_msg, "open-tier: report_json nonAdvancedUses carries exact expected message text");
+
+    for (KilnHandle h : {h_svc_b, h_nat_b, h_sub_b, h_cs_b, h_nat_int, h_sub_tap}) api->unsubscribe(h);
+}
+
 int main() {
     test_single_hook_multiplexing_and_order();
     test_engine_boundary_order();
@@ -5047,6 +5294,7 @@ int main() {
     test_negative_resolve_cache();
     test_no_caller_flag_skips_lookup();
     test_sampled_timing_and_fast_paths();
+    test_open_stability_tiers_and_first_use_logging();
     // The seq_cst path (Wine/Proton, TSan, no membarrier) under the same hammer; quiescent here, as the seam requires.
     GameFunctionsCore::ebr_force_symmetric_for_test();
     check(!GameFunctionsCore::ebr_asymmetric(), "ebr: forced onto the seq_cst path");

@@ -93,6 +93,14 @@ __declspec(dllexport) int KILN_CALL kiln_native_init(const KilnNativeContext* ct
 - `config_dir`: `<configDir>/native/<id>` and `data_dir`: `<dataDir>/<id>`, both created before init.
 - `phase`, `side`, `hooks_enabled`, `play_once`.
 - `api->service(KilnStr{"kiln.profile", 12}, 1)` answers in every phase, safe idle included.
+- `api->service(KilnStr{"kiln.gate.functions", 19}, 1)` (`services/kiln_gate_functions.h`, typed C++ headers in
+  `game_functions/<area>.g.h`) lets native mods and their `bind_foreign` sub-owners call, subscribe to and tap every
+  listed game function whose `modes`, side, thread and capability allow it, across all stability tiers. Stability is
+  informational: **advanced** is kept through 1.x like the rest of the API; **service** sits under Kiln's own services
+  (its order, arguments or entry may change in any release, and cancelling or overriding it can break the Kiln feature
+  that uses it); **internal** is a scope anchor or untried function (may change or go in any release). The 1.0 promise
+  covers only **advanced**. Kiln logs one info line per mod and function on first use of a `service` or `internal` entry
+  and records it in `state/hooks.json`.
 Sample: `native/samples/native-mod/` (phase boot). Template for tests: `native/samples/native-test/`.
 
 **Service headers, one name per struct.** `services/kiln_world.h` and `services/kiln_abilities.h` each had a struct named

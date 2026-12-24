@@ -69,7 +69,22 @@
           "additionalProperties": true
         },
         "functions": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
-        "conflicts": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+        "conflicts": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+        "nonAdvancedUses": {
+          "type": "array",
+          "description": "One entry per (mod, function) when a mod used a service- or internal-tier game function this session.",
+          "items": {
+            "type": "object",
+            "required": ["mod", "function", "tier", "message"],
+            "properties": {
+              "mod": { "type": "string" },
+              "function": { "type": "string" },
+              "tier": { "enum": ["service", "internal"] },
+              "message": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
       },
       "additionalProperties": true
     }

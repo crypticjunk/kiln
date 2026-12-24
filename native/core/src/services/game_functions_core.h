@@ -127,6 +127,10 @@ struct GameFunctionsEnv {
     // Called once per fault, after the subscriptions were removed, outside every lock, on the faulting thread (so a
     // host can still read the fault code its guarded_invoke_* recorded).
     void (*report_fault)(void* ctx, const GameFunctionFault& fault) = nullptr;
+    // Called once per (mod owner name, function) on a mod's first call, subscribe, or tap of a non-ADVANCED entry,
+    // outside every lock. Optional.
+    void (*report_non_advanced_use)(void* ctx, KilnOwner owner, std::string_view owner_name,
+                                    std::string_view func_id, uint32_t stability) = nullptr;
     // Checks whether `owner` was created by the managed host (reg::owner_managed_host). Required to admit dynamic entries.
     bool (*owner_is_managed_host)(void* ctx, KilnOwner owner) = nullptr;
     // Optional test seam overriding deterministic dynamic stable_id derivation (e.g. to force hash collisions in tests).
