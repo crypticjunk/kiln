@@ -29,6 +29,7 @@ Kiln.TestKit.HarnessRenderTextures.Of(Kiln.RenderTexture! texture) -> Kiln.TestK
 Kiln.TestKit.HarnessRenderTextures.Pixels(Kiln.RenderTexture! texture) -> byte[]!
 Kiln.TestKit.HarnessRenderTextures.RefuseNext.get -> Kiln.RenderTextureReason
 Kiln.TestKit.HarnessRenderTextures.RefuseNext.set -> void
+Kiln.TestKit.HarnessInput.SetDualSense(int controller, Kiln.PadButtons held, System.Numerics.Vector2 leftStick = default(System.Numerics.Vector2), System.Numerics.Vector2 rightStick = default(System.Numerics.Vector2), float leftTrigger = 0, float rightTrigger = 0) -> void
 Kiln.TestKit.KilnHarness.AddKnownMod(Kiln.KnownModInfo! mod) -> Kiln.TestKit.KilnHarness!
 Kiln.TestKit.KilnHarness.ClearKnownMods() -> Kiln.TestKit.KilnHarness!
 Kiln.TestKit.KilnHarness.KnownMods.get -> System.Collections.Generic.IReadOnlyList<Kiln.KnownModInfo!>!
