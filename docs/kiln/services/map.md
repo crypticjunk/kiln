@@ -641,6 +641,7 @@ void SetDotsVisible(bool on)
 | `map.clicks` | Kiln.Map | the press listener (needs `map.view` and Kiln's overlay); wrong side on a server |
 | `map.menu` | Kiln.Map | Kiln's map menu (needs `map.clicks`) |
 | `map.actions` | Kiln.Map | map actions (needs `kiln.net`); a server's offers travel with it (`kiln:map.offers`), and a player's game shows them with `map.menu` |
+| `ui.equipment_manager` | Kiln.Map | the player's full-screen Equipment Manager ([Extra equipment slots](../modding/inventory.md#extra-equipment-slots)); needs Kiln's overlay, `ui.screens`, `ui.popups`, `map.open` and `map.tabs` |
 | `map.close` | sigdb | `Map.Close`: the game menu's close decision (clients 26430625, 27054636, 27063612, 27093864, 27234833, 27410447; static only); it also ends the span in which the map canvas counts as the map (kiln#282) |
 | `map.tabs` | sigdb | `Map.SwitchTab`, `Map.OpenMenu` and the menu's tab in `Map.State`. Its tab read also starts the span in which the map canvas counts as the map (kiln#282) |
 | `map.open` | sigdb | `Map.Open` and `Map.OpenMenu` use toggleHudScreen from GameUiFrame's insertion point. kiln.types names the HUD screens |

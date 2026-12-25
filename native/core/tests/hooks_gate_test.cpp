@@ -31,7 +31,10 @@
 //  - without the Gate, every member as before;
 //  - note_owned (G5b): a hosted loader's own write (bytes already there) becomes its sub-owner's raw entry
 //    ("emf:<pkg>" from kiln.gate bind_foreign), notes of one place coalesce, revoking the host reverts what still holds the
-//    noted bytes (compare-before-write) and keeps a KEEP note; refused arguments; UNAVAILABLE without the Gate.
+//    noted bytes (compare-before-write) and keeps a KEEP note; refused arguments; UNAVAILABLE without the Gate;
+//  - kiln.gate.functions over the real engine: calls, hooks and taps (gf-live), and stand-ins that start like the listed
+//    functions do (gf-shapes): a mod's hook on a function that carries Kiln's own taps, in both orders of coming and
+//    going, and leaves without a row in the exe's function table.
 //   native/core/tests/test-hooks-gate.sh
 #include <windows.h>
 
@@ -57,9 +60,12 @@
 #include "log.h"
 #include "registry.h"
 #include "services/game_functions_core.h"
+#include "services/game_functions_link.h"
 #include "services/gate_host.h"
 #include "services/hooks_chain.h"
+#include "services/hooks_code.h"
 #include "services/hooks_internal.h"
+#include "services/hooks_patch_policy.h"
 #include "services/kiln_gate.h"
 #include "services/kiln_hooks.h"
 #include "services/service.h"
@@ -1963,6 +1969,550 @@ void test_game_functions_live() {
     }
 }
 
+// ---- The shapes of listed functions (schema/registry/gameFunctions.json) through the real engine -------------------
+// Stand-ins that start with the same instructions as the game's functions: a hook of a mod and Kiln's own taps on one
+// function (ui.actionHints with a tap on its very start, creatureFlight.flyingStep with two taps inside), in the
+// catalog's own rows and link orders; and one leaf without a row in the function table for each way such a leaf starts.
+
+#define GF_LS_FN(n) ".balign 32, 0xCC\n.globl " n "\n.def " n "; .scl 2; .type 32; .endef\n" n ":\n"
+#define GF_LS_MARK(n) ".globl " n "\n" n ":\n"
+// ui.actionHints: the first instruction is exactly five bytes long. options[1] = span[0] + options[0].
+#define GF_LS_BAR(n)                                                                                          \
+    GF_LS_FN(n)                                                                                               \
+    "  mov [rsp+0x20], rbx\n  push rbp\n  push rsi\n  push rdi\n  push r12\n  push r13\n"                     \
+    "  lea rbp, [rsp-0x37]\n  sub rsp, 0xb0\n  mov rbx, rdx\n  mov rsi, rcx\n"                                \
+    "  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n"                                                \
+    GF_LS_MARK(n "_row")                                                                                      \
+    "  mov rax, [rsi]\n  add rax, [rbx]\n  mov [rbx+8], rax\n"                                                \
+    "  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n"                                                \
+    "  add rsp, 0xb0\n  pop r13\n  pop r12\n  pop rdi\n  pop rsi\n  pop rbp\n  mov rbx, [rsp+0x20]\n  ret\n"  \
+    /* the game's call of it, with a known return address */                                                  \
+    GF_LS_FN(n "_call")                                                                                       \
+    "  sub rsp, 0x28\n  call " n "\n"                                                                         \
+    GF_LS_MARK(n "_ret")                                                                                      \
+    "  add rsp, 0x28\n  ret\n"
+// creatureFlight.flyingStep: mov rax, rsp and two pushes. row: {u64 active; f32 v[3]; pad; f32 out[3]}.
+#define GF_LS_FLY(n)                                                                                          \
+    GF_LS_FN(n)                                                                                               \
+    "  mov rax, rsp\n  push rbp\n  push rsi\n  push r15\n  lea rbp, [rax-0x5f]\n  sub rsp, 0x100\n"           \
+    "  movaps [rax-0x38], xmm6\n  mov [rax+8], rbx\n  mov rsi, rcx\n"                                         \
+    "  movsd xmm6, qword ptr [rsi+8]\n  mov ebx, [rsi+0x10]\n  lea rax, [rsi+0x18]\n"                         \
+    "  cmp qword ptr [rsi], 0\n  je " n "_neutral\n  nop\n  nop\n  nop\n  nop\n"                              \
+    GF_LS_MARK(n "_active")                                                                                   \
+    "  movsd qword ptr [rax], xmm6\n  mov [rax+8], ebx\n"                                                     \
+    "  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  jmp 9f\n"                                      \
+    GF_LS_MARK(n "_neutral")                                                                                  \
+    "  movsd qword ptr [rax], xmm6\n  mov [rax+8], ebx\n"                                                     \
+    "  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n  nop\n"                                                \
+    "9:\n  movaps xmm6, [rsp+0xe0]\n  mov rbx, [rsp+0x120]\n  add rsp, 0x100\n"                               \
+    "  pop r15\n  pop rsi\n  pop rbp\n  ret\n"
+
+__asm__(
+    ".intel_syntax noprefix\n.text\n"
+    GF_LS_BAR("gf_ls_bar_a") GF_LS_BAR("gf_ls_bar_b")
+    GF_LS_FLY("gf_ls_fly_a") GF_LS_FLY("gf_ls_fly_b")
+    // ui.opacityPop, markers.typeRecord: a short jump inside the bytes a hook takes (6 bytes up to there)
+    GF_LS_FN("gf_ls_pop")
+    "  cmp dword ptr [rcx+8], 4\n  jne 5f\n  mov rax, [rcx+0x100]\n  dec qword ptr [rax+0xc0]\n5:\n  ret\n"
+    // render.skeletonSubmit: a load and a jump to another function, 12 bytes in all
+    GF_LS_FN("gf_ls_submit")
+    "  mov rcx, [rcx+0xa0]\n  .byte 0xE9\n  .long gf_ls_pose - . - 4\n"
+    GF_LS_FN("gf_ls_pose")
+    "  lea rax, [rcx+rdx*2]\n  ret\n"
+    // ui.drawImageRef: two loads (6 bytes) and a jump to another function
+    GF_LS_FN("gf_ls_ref")
+    "  mov r9, [r9]\n  mov r8d, [r8]\n  .byte 0xE9\n  .long gf_ls_sum - . - 4\n"
+    GF_LS_FN("gf_ls_sum")
+    "  lea rax, [rcx+rdx]\n  add rax, r8\n  add rax, r9\n  ret\n"
+    // world.shroudClear: a loop that jumps back to right behind the bytes a hook takes
+    GF_LS_FN("gf_ls_clear")
+    "  movss xmm1, dword ptr [rcx]\n  mov eax, 1\n  subss xmm1, dword ptr [rcx+0x44]\n  .byte 0x66, 0x90\n"
+    "5:\n  movss xmm0, dword ptr [rcx+rax*4]\n  comiss xmm0, xmm1\n  jae 6f\n  inc rax\n  cmp rax, 0x11\n  jb 5b\n"
+    "  mov al, 1\n  ret\n6:\n  xor al, al\n  ret\n"
+    // players.buttonHeld: moves only
+    GF_LS_FN("gf_ls_held")
+    "  mov r8, rcx\n  mov eax, 1\n  movzx ecx, dl\n  shl rax, cl\n  test [r8+8], rax\n  je 5f\n  test [r8], rax\n"
+    "  jne 5f\n  mov al, 1\n  ret\n5:\n  xor al, al\n  ret\n"
+    // ui.frameSetSize: keeps an argument in its caller's home space and reads it back from there
+    GF_LS_FN("gf_ls_size")
+    "  mov [rsp+8], rdx\n  xorps xmm0, xmm0\n  movss xmm2, dword ptr [rsp+8]\n  xor eax, eax\n"
+    "  movss xmm1, dword ptr [rsp+0xc]\n  maxss xmm2, xmm0\n  maxss xmm1, xmm0\n"
+    "  movss dword ptr [rcx+0x78], xmm2\n  movss dword ptr [rcx+0x7c], xmm1\n  ret\n"
+    "  .balign 32, 0xCC\n"
+);
+
+extern "C" {
+void gf_ls_bar_a(void*, void*);
+void gf_ls_bar_b(void*, void*);
+void gf_ls_bar_a_call(void*, void*);
+void gf_ls_bar_b_call(void*, void*);
+void gf_ls_fly_a(void*, void*);
+void gf_ls_fly_b(void*, void*);
+extern unsigned char gf_ls_bar_a_row[], gf_ls_bar_b_row[], gf_ls_bar_a_ret[], gf_ls_bar_b_ret[];
+extern unsigned char gf_ls_fly_a_active[], gf_ls_fly_b_active[], gf_ls_fly_a_neutral[], gf_ls_fly_b_neutral[];
+void gf_ls_pop(void*);
+uint64_t gf_ls_submit(void*, uint32_t, const void*);
+uint64_t gf_ls_ref(uint64_t, uint64_t, const uint32_t*, const uint64_t*);
+uint8_t gf_ls_clear(const float*);
+uint8_t gf_ls_held(const uint64_t*, uint8_t);
+void gf_ls_size(void*, uint64_t);
+}
+
+struct ShapeCtx {
+    const kiln::gate::functions_schema::FuncDesc* funcs = nullptr;
+    std::map<std::string, uintptr_t> symbols;
+    KilnOwner links = 0;  // the owner of the physical links (production: 0, "kiln")
+};
+
+// game_functions_service.cpp's env, over the real engine; the link orders are the catalog rows' (game_functions_link.h).
+kiln::gate::GameFunctionsEnv shape_env(ShapeCtx* ctx, uint32_t side) {
+    namespace chain = kiln::hooks::chain;
+    kiln::gate::GameFunctionsEnv env{};
+    env.side = side;
+    env.image_base = kiln::image().base;
+    env.image_size = kiln::image().size;
+    env.ctx = ctx;
+    env.resolve_symbol = [](void* c, std::string_view name, uintptr_t* out) {
+        const auto& m = static_cast<ShapeCtx*>(c)->symbols;
+        const auto it = m.find(std::string(name));
+        if (it == m.end()) return false;
+        *out = it->second;
+        return true;
+    };
+    env.owner_name = [](void*, KilnOwner o) { return kiln::reg::owner_name(o); };
+    env.owner_alive = [](void*, KilnOwner o) { return o == 0 || kiln::reg::owner_alive(o); };
+    env.owner_is_advanced_mod = [](void*, KilnOwner) { return false; };
+    env.install_entry_hook = [](void* c, uint32_t fi, uintptr_t target, uint32_t nstack, uint32_t sret_size, bool checked,
+                                KilnTypedFn tramp, void* user, KilnHandle* out) -> KilnResult {
+        auto* s = static_cast<ShapeCtx*>(c);
+        uint32_t unchecked = 0;
+        const KilnResult rc = chain::install_typed(s->links, target, kiln::gate::game_functions::entry_link_order(s->funcs[fi]),
+                                                   nstack, tramp, user, out, sret_size, checked ? &unchecked : nullptr, true);
+        return chain::checked_install_result(rc, unchecked);
+    };
+    env.install_tap_hook = [](void* c, uint32_t fi, uint32_t ti, uintptr_t target, bool checked, KilnMidFn tramp, void* user,
+                              KilnHandle* out) -> KilnResult {
+        auto* s = static_cast<ShapeCtx*>(c);
+        const auto& td = s->funcs[fi].taps[ti];
+        uint32_t unchecked = 0;
+        const KilnResult rc = chain::install_mid(s->links, target, kiln::gate::game_functions::tap_link_order(s->funcs[fi], ti),
+                                                 tramp, user, out, checked ? &unchecked : nullptr, true,
+                                                 ((td.read_mask | td.write_mask) & 0xFFC0ull) == 0);
+        return chain::checked_install_result(rc, unchecked);
+    };
+    env.call_original_frame = [](void*, KilnCallFrame* f) { return chain::call_original_frame(f); };
+    env.caller_of = [](void*, KilnHandle l) { return chain::caller_of(l); };
+    env.link_slot = [](void*, KilnHandle l) { return chain::target_slot_of(l); };
+    env.caller_at_slot = [](void*, uint32_t slot) { return chain::caller_at_slot(slot); };
+    env.exchange_caller = [](void*, KilnHandle l, uintptr_t c) { return chain::exchange_caller(l, c); };
+    env.entry_continuation = [](void*, KilnHandle l) { return chain::continuation_of(l); };
+    env.continuation_has_links = [](void*, KilnHandle l) { return chain::continuation_has_links(l); };
+    env.patch_len = [](void*, uintptr_t addr) -> size_t {
+        auto& reg = kiln::hooks::code::registry();
+        const auto lock = reg.lock();
+        return reg.installed_len_at_locked(addr);
+    };
+    env.call_with_frame = [](void*, uintptr_t target, KilnCallFrame* f, uint32_t nstack) {
+        return kiln::hooks::seh::call_gf_frame(reinterpret_cast<void*>(target), f, nstack);
+    };
+    env.guarded_invoke_sub = [](void*, KilnGameFuncFn fn, KilnGameFuncCall* call, void* user, volatile const bool* in_orig) {
+        return kiln::hooks::seh::call_gf_sub(fn, call, user, in_orig);
+    };
+    env.guarded_invoke_tap = [](void*, KilnGameTapFn fn, KilnRegisters* regs, uintptr_t caller, void* user) {
+        return kiln::hooks::seh::call_gf_tap(fn, regs, caller, user);
+    };
+    return env;
+}
+
+const kiln::gate::functions_schema::FuncDesc* catalog_row(const char* id) {
+    using namespace kiln::gate::functions_schema;
+    for (uint32_t i = 0; i < kFunctionCount; ++i)
+        if (kFunctions[i].id && std::strcmp(kFunctions[i].id, id) == 0) return &kFunctions[i];
+    return nullptr;
+}
+
+// What one call of a stand-in went through: every handler adds its letter.
+struct ShapeSeen {
+    const KilnGateFunctionsApi* api = nullptr;
+    std::string order;
+    void* mod_span = nullptr;   // what the mod's before puts in rcx (null: leaves it)
+    void* kiln_span = nullptr;  // what Kiln's entry tap puts in rcx (null: leaves it)
+    uintptr_t before_arg = 0, tap_arg = 0;
+    uintptr_t before_caller = 0, tap_caller = 0, tap_stack_top = 0;
+    bool run_original = true;   // the override's
+} g_shape;
+
+void shape_before(KilnGameFuncCall* c, void*) {
+    g_shape.order += 'B';
+    g_shape.before_arg = c->frame->gpr[0];
+    g_shape.before_caller = c->caller;
+    if (g_shape.mod_span) c->frame->gpr[0] = reinterpret_cast<uint64_t>(g_shape.mod_span);
+}
+void shape_after(KilnGameFuncCall*, void*) { g_shape.order += 'A'; }
+void shape_observe(KilnGameFuncCall*, void*) { g_shape.order += 'O'; }
+void shape_override(KilnGameFuncCall* c, void*) {
+    g_shape.order += 'V';
+    if (g_shape.run_original) g_shape.api->call_original(c);
+}
+void shape_entry_tap(KilnRegisters* r, uintptr_t caller, void*) {
+    g_shape.order += 'T';
+    g_shape.tap_arg = r->rcx;
+    g_shape.tap_caller = caller;
+    g_shape.tap_stack_top = *reinterpret_cast<const uintptr_t*>(r->rsp);
+    if (g_shape.kiln_span) r->rcx = reinterpret_cast<uintptr_t>(g_shape.kiln_span);
+}
+void shape_row_tap(KilnRegisters*, uintptr_t, void*) { g_shape.order += 'R'; }
+void shape_velocity_tap(KilnRegisters* r, uintptr_t, void* user) {
+    g_shape.order += *static_cast<const char*>(user);
+    float v[2], z;
+    std::memcpy(v, &r->xmm6, sizeof v);
+    std::memcpy(&z, &r->rbx, sizeof z);
+    v[0] += 1;
+    v[1] += 2;
+    z += 3;
+    std::memcpy(&r->xmm6, v, sizeof v);
+    std::memcpy(&r->rbx, &z, sizeof z);
+}
+
+KilnHandle shape_sub(const KilnGateFunctionsApi* api, KilnOwner owner, uint32_t id, uint32_t phase, KilnGameFuncFn fn) {
+    KilnGameFuncSubDesc d{};
+    d.size = sizeof d;
+    d.func_id = id;
+    d.phase = phase;
+    KilnHandle h = 0;
+    return api->subscribe(owner, &d, fn, nullptr, &h) == KILN_OK ? h : 0;
+}
+KilnHandle shape_tap(const KilnGateFunctionsApi* api, KilnOwner owner, uint32_t id, uint32_t tap, uint32_t mode, KilnGameTapFn fn,
+                     void* user = nullptr) {
+    KilnGameFuncTapDesc d{};
+    d.size = sizeof d;
+    d.func_id = id;
+    d.tap_index = tap;
+    d.mode = mode;
+    KilnHandle h = 0;
+    return api->subscribe_tap(owner, &d, fn, user, &h) == KILN_OK ? h : 0;
+}
+
+// ui.actionHints: Kiln's tap on the first instruction and a mod's hook there, and Kiln's tap 0x1ec bytes further on.
+void test_shape_bar(bool mod_first) {
+    using namespace kiln::gate;
+    const functions_schema::FuncDesc* fd = catalog_row("ui.actionHints");
+    const std::string when = mod_first ? " (the mod's hook came first)" : " (Kiln's taps came first)";
+    const auto name = [&](const char* what) { return "gf-shapes: the hint bar: " + std::string(what) + when; };
+    check(fd && fd->tap_count == 2 && fd->modes == (KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER | KILN_GF_MODE_OVERRIDE) &&
+              fd->order_priority > fd->taps[0].order_priority,
+          name("the catalog lets a mod run before Kiln's entry tap").c_str());
+    if (!fd || fd->tap_count != 2) return;
+    const auto run = mod_first ? &gf_ls_bar_a_call : &gf_ls_bar_b_call;
+    const auto ret = reinterpret_cast<uintptr_t>(mod_first ? gf_ls_bar_a_ret : gf_ls_bar_b_ret);
+    ShapeCtx ctx;
+    ctx.funcs = fd;
+    ctx.links = kiln::reg::owner_create("kiln.gate.functions");
+    ctx.symbols = {{fd->symbol, reinterpret_cast<uintptr_t>(mod_first ? &gf_ls_bar_a : &gf_ls_bar_b)},
+                   {fd->taps[1].symbol, reinterpret_cast<uintptr_t>(mod_first ? gf_ls_bar_a_row : gf_ls_bar_b_row)}};
+    static GameFunctionsCore* cores[2] = {};  // kept: the engine's links point at them
+    auto*& core = cores[mod_first];
+    static ShapeCtx kept[2];
+    kept[mod_first] = ctx;
+    core = new GameFunctionsCore(shape_env(&kept[mod_first], KILN_SIDE_CLIENT), fd, 1);
+    const KilnGateFunctionsApi* api = core->table();
+    const KilnOwner mod = kiln::reg::owner_create("mod:hints"), ui = kiln::reg::owner_create("kiln.ui");
+
+    uint64_t game = 100, mods = 1000, kilns = 5000, options[2] = {7, 0};
+    const auto call = [&] {
+        g_shape.order.clear();
+        options[1] = 0;
+        run(&game, options);
+        return options[1];
+    };
+    g_shape = {};
+    g_shape.api = api;
+    check(call() == 107 && g_shape.order.empty(), name("unhooked").c_str());
+
+    KilnHandle before = 0, after = 0, entry = 0, row = 0;
+    const auto hook = [&] {
+        before = shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_BEFORE, &shape_before);
+        after = shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_AFTER, &shape_after);
+        return before && after;
+    };
+    const auto tap = [&] {
+        entry = shape_tap(api, ui, fd->stable_id, 0, KILN_GF_TAP_MODIFY, &shape_entry_tap);
+        row = shape_tap(api, ui, fd->stable_id, 1, KILN_GF_TAP_OBSERVE, &shape_row_tap);
+        return entry && row;
+    };
+    const bool both = mod_first ? hook() && tap() : tap() && hook();
+    check(both, name("the hook and both taps are placed").c_str());
+    check(kiln::hooks::chain::chain_of(kept[mod_first].symbols[fd->symbol]).size() == 2,
+          name("the hook and the entry tap are two links of one detour").c_str());
+
+    g_shape.mod_span = &mods;
+    g_shape.kiln_span = &kilns;
+    check(call() == 5007 && g_shape.order == "BTRA", name("mod, entry tap, tap inside, mod's after").c_str(), g_shape.order);
+    check(g_shape.before_arg == reinterpret_cast<uintptr_t>(&game) && g_shape.tap_arg == reinterpret_cast<uintptr_t>(&mods),
+          name("Kiln's tap gets the bar the mod handed on, the body the one Kiln's tap wrote").c_str());
+    check(g_shape.before_caller == ret && g_shape.tap_caller == ret, name("both are told the game's own caller").c_str());
+    check(g_shape.tap_stack_top != ret, name("[rsp] in the tap is not the game's caller while a mod's after runs").c_str());
+
+    g_shape.kiln_span = nullptr;
+    check(call() == 1007 && g_shape.order == "BTRA", name("a tap that writes nothing leaves the mod's bar").c_str());
+
+    const KilnHandle over = shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_OVERRIDE, &shape_override);
+    g_shape.kiln_span = &kilns;
+    check(over && call() == 5007 && g_shape.order == "BVTRA", name("an override that calls the original: the taps run").c_str(),
+          g_shape.order);
+    g_shape.run_original = false;
+    check(call() == 0 && g_shape.order == "BVA", name("an override that doesn't: neither the bar nor a tap runs").c_str(),
+          g_shape.order);
+    g_shape.run_original = true;
+
+    if (mod_first) {  // Kiln's taps go first, the mod's hook stays
+        api->unsubscribe(entry);
+        api->unsubscribe(row);
+        check(call() == 1007 && g_shape.order == "BVA", name("without Kiln's taps the mod's hook works on").c_str(), g_shape.order);
+        core->revoke_owner(mod);
+    } else {  // the mod goes first, Kiln's taps stay
+        core->revoke_owner(mod);
+        check(call() == 5007 && g_shape.order == "TR" && g_shape.tap_arg == reinterpret_cast<uintptr_t>(&game) &&
+                  g_shape.tap_caller == ret,
+              name("without the mod Kiln's taps work on, with the game's bar and caller").c_str(), g_shape.order);
+        core->revoke_owner(ui);
+    }
+    check(call() == 107 && g_shape.order.empty(), name("with everything gone it is the game's own again").c_str());
+    check(hook() && tap() && call() == 5007 && g_shape.order == "BTRA", name("hooked and tapped again, in the same order").c_str(),
+          g_shape.order);
+    core->revoke_owner(mod);
+    core->revoke_owner(ui);
+    check(call() == 107 && g_shape.order.empty(), name("and gone again").c_str());
+}
+
+// creatureFlight.flyingStep: observe, before and after on it, and Kiln's two checked taps on its velocity stores.
+void test_shape_fly(bool mod_first) {
+    using namespace kiln::gate;
+    const functions_schema::FuncDesc* fd = catalog_row("creatureFlight.flyingStep");
+    const std::string when = mod_first ? " (the mod's hook came first)" : " (Kiln's taps came first)";
+    const auto name = [&](const char* what) { return "gf-shapes: the flying step: " + std::string(what) + when; };
+    check(fd && fd->tap_count == 2 && fd->modes == (KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER) &&
+              fd->taps[0].checked && fd->taps[1].checked,
+          name("the catalog's row").c_str());
+    if (!fd || fd->tap_count != 2) return;
+    const auto run = mod_first ? &gf_ls_fly_a : &gf_ls_fly_b;
+    static ShapeCtx kept[2];
+    ShapeCtx& ctx = kept[mod_first];
+    ctx.funcs = fd;
+    ctx.links = kiln::reg::owner_create("kiln.gate.functions");
+    ctx.symbols = {{fd->symbol, reinterpret_cast<uintptr_t>(run)},
+                   {fd->taps[0].symbol, reinterpret_cast<uintptr_t>(mod_first ? gf_ls_fly_a_active : gf_ls_fly_b_active)},
+                   {fd->taps[1].symbol, reinterpret_cast<uintptr_t>(mod_first ? gf_ls_fly_a_neutral : gf_ls_fly_b_neutral)}};
+    auto* core = new GameFunctionsCore(shape_env(&ctx, KILN_SIDE_SERVER), fd, 1);  // kept: the engine's links point at it
+    const KilnGateFunctionsApi* api = core->table();
+    const KilnOwner mod = kiln::reg::owner_create("mod:flight"), flight = kiln::reg::owner_create("kiln.creatureflight");
+    struct Row {
+        uint64_t active;
+        float v[3], pad, out[3];
+    } row;
+    const auto call = [&](bool active) {
+        g_shape.order.clear();
+        row = {active, {10, 20, 30}, 0, {0, 0, 0}};
+        run(&row, nullptr);
+        char b[64];
+        std::snprintf(b, sizeof b, "%g %g %g", row.out[0], row.out[1], row.out[2]);
+        return std::string(b);
+    };
+    g_shape = {};
+    g_shape.api = api;
+    check(call(true) == "10 20 30" && call(false) == "10 20 30", name("unhooked").c_str());
+    static const char kActive = 'S', kNeutral = 'N';
+    const auto hook = [&] {
+        return shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_BEFORE, [](KilnGameFuncCall* c, void*) {
+                   g_shape.order += 'B';
+                   reinterpret_cast<Row*>(c->frame->gpr[0])->v[0] *= 10;
+               }) && shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_AFTER, &shape_after) &&
+               shape_sub(api, mod, fd->stable_id, KILN_GF_PHASE_OBSERVE, &shape_observe);
+    };
+    const auto tap = [&] {
+        return shape_tap(api, flight, fd->stable_id, 0, KILN_GF_TAP_MODIFY, &shape_velocity_tap, const_cast<char*>(&kActive)) &&
+               shape_tap(api, flight, fd->stable_id, 1, KILN_GF_TAP_MODIFY, &shape_velocity_tap, const_cast<char*>(&kNeutral));
+    };
+    const bool both = mod_first ? hook() && tap() : tap() && hook();
+    check(both, name("the hook and both checked taps are placed").c_str());
+    std::string got = call(true);
+    check(got == "101 22 33" && g_shape.order == "BSAO", name("the mod's change, then Kiln's tap in the active branch").c_str(),
+          got + " " + g_shape.order);
+    got = call(false);
+    check(got == "101 22 33" && g_shape.order == "BNAO", name("the same in the neutral branch").c_str(), got + " " + g_shape.order);
+    core->revoke_owner(mod_first ? flight : mod);
+    got = call(true);
+    check(mod_first ? got == "100 20 30" && g_shape.order == "BAO" : got == "11 22 33" && g_shape.order == "S",
+          name("the one that stays works on without the other").c_str(), got + " " + g_shape.order);
+    core->revoke_owner(mod_first ? mod : flight);
+    check(call(true) == "10 20 30" && call(false) == "10 20 30" && g_shape.order.empty(),
+          name("with everything gone it is the game's own again").c_str());
+}
+
+// The leaves: what a call gives plain, with an argument a before changes, and again without a hook.
+struct ShapeLeaf {
+    const char* what;
+    int64_t (*run)();
+    int64_t plain, changed;
+    uint32_t arg;       // the register a before writes
+    uint64_t value;     // and what it writes there
+};
+struct LeafObject {
+    uint32_t pad[2], kind = 4;
+    uint32_t pad2[61];
+    uint64_t* state = nullptr;  // +0x100
+};
+static_assert(offsetof(LeafObject, state) == 0x100);
+uint64_t g_leaf_state[0xc8 / 8];
+LeafObject g_leaf_four, g_leaf_five;
+uint64_t g_leaf_node[0xa8 / 8];
+uint32_t g_leaf_u32[2] = {3, 30};
+uint64_t g_leaf_u64 = 4;
+float g_leaf_low[18], g_leaf_high[18];
+uint64_t g_leaf_mask[2] = {0, 1u << 5};
+float g_leaf_frame[0x80 / 4];
+const ShapeLeaf* g_leaf = nullptr;
+
+void test_shape_leaves() {
+    using namespace kiln::gate;
+    g_leaf_four.state = g_leaf_five.state = g_leaf_state;
+    g_leaf_five.kind = 5;
+    g_leaf_node[0xa0 / 8] = 100;
+    g_leaf_low[0] = g_leaf_high[0] = 10;
+    g_leaf_high[16] = 11;  // the last one the loop looks at
+    const float grown[2] = {7, 2};
+    uint64_t grown_bits;
+    std::memcpy(&grown_bits, grown, sizeof grown_bits);
+    const ShapeLeaf leaves[] = {
+        {"a short jump in the bytes the hook takes",
+         [] {
+             g_leaf_state[0xc0 / 8] = 5;
+             gf_ls_pop(&g_leaf_four);
+             return static_cast<int64_t>(g_leaf_state[0xc0 / 8]);
+         },
+         4, 5, 0, reinterpret_cast<uint64_t>(&g_leaf_five)},
+        {"a load and a jump to another function, 12 bytes",
+         [] { return static_cast<int64_t>(gf_ls_submit(g_leaf_node, 3, nullptr)); }, 106, 108, 1, 4},
+        {"two loads and a jump to another function",
+         [] { return static_cast<int64_t>(gf_ls_ref(1, 2, &g_leaf_u32[0], &g_leaf_u64)); }, 10, 37, 2,
+         reinterpret_cast<uint64_t>(&g_leaf_u32[1])},
+        {"a loop that jumps back to right behind them",
+         [] { return static_cast<int64_t>(gf_ls_clear(g_leaf_low)); }, 1, 0, 0, reinterpret_cast<uint64_t>(g_leaf_high)},
+        {"moves only", [] { return static_cast<int64_t>(gf_ls_held(g_leaf_mask, 5)); }, 1, 0, 1, 6},
+        {"an argument kept in the caller's home space",
+         [] {
+             const float size[2] = {3, -4};
+             uint64_t bits;
+             std::memcpy(&bits, size, sizeof bits);
+             gf_ls_size(g_leaf_frame, bits);
+             return static_cast<int64_t>(g_leaf_frame[0x78 / 4] * 100 + g_leaf_frame[0x7c / 4]);
+         },
+         300, 702, 1, grown_bits},
+    };
+    constexpr uint32_t kModes = KILN_GF_MODE_CALL | KILN_GF_MODE_OBSERVE | KILN_GF_MODE_BEFORE | KILN_GF_MODE_AFTER |
+                                KILN_GF_MODE_OVERRIDE;
+    constexpr size_t n = sizeof leaves / sizeof leaves[0];
+    static const char* const kIds[n] = {"leaf.pop", "leaf.submit", "leaf.ref", "leaf.clear", "leaf.held", "leaf.size"};
+    static functions_schema::FuncDesc funcs[n];
+    for (uint32_t i = 0; i < n; ++i)
+        funcs[i] = {kIds[i], kIds[i], kIds[i], "", 0x00890001u + i, KILN_GF_SIDE_BOTH, KILN_GF_THREAD_ANY,
+                    KILN_GF_STABILITY_INTERNAL, kModes, 4u, 0u, KILN_SIG_U64, 8u, false, nullptr, 0u};
+    static ShapeCtx ctx;
+    ctx.funcs = funcs;
+    ctx.links = kiln::reg::owner_create("kiln.gate.functions");
+    const uintptr_t at[n] = {reinterpret_cast<uintptr_t>(&gf_ls_pop),   reinterpret_cast<uintptr_t>(&gf_ls_submit),
+                             reinterpret_cast<uintptr_t>(&gf_ls_ref),   reinterpret_cast<uintptr_t>(&gf_ls_clear),
+                             reinterpret_cast<uintptr_t>(&gf_ls_held),  reinterpret_cast<uintptr_t>(&gf_ls_size)};
+    for (size_t i = 0; i < n; ++i) ctx.symbols[kIds[i]] = at[i];
+    auto* core = new GameFunctionsCore(shape_env(&ctx, KILN_SIDE_SERVER), funcs, n);  // kept, as above
+    const KilnGateFunctionsApi* api = core->table();
+    const KilnOwner mod = kiln::reg::owner_create("mod:leaves");
+    g_shape = {};
+    g_shape.api = api;
+    const KilnGameFuncFn change = [](KilnGameFuncCall* c, void*) {
+        g_shape.order += 'B';
+        c->frame->gpr[g_leaf->arg] = g_leaf->value;
+    };
+    for (uint32_t i = 0; i < n; ++i) {
+        const ShapeLeaf& l = leaves[i];
+        g_leaf = &l;
+        const uint32_t id = funcs[i].stable_id;
+        const auto run = [&] {
+            g_shape.order.clear();
+            return l.run();
+        };
+        bool ok = run() == l.plain;
+        const auto step = [&](const char* order, int64_t want) {
+            const int64_t got = run();
+            if (got != want || g_shape.order != order) {
+                ok = false;
+                std::printf("  %s: got %lld after \"%s\", want %lld after \"%s\"\n", kIds[i], static_cast<long long>(got),
+                            g_shape.order.c_str(), static_cast<long long>(want), order);
+            }
+        };
+        const auto sub = [&](uint32_t phase, KilnGameFuncFn fn) {
+            const KilnHandle h = shape_sub(api, mod, id, phase, fn);
+            if (!h) {
+                ok = false;
+                std::printf("  %s: phase %u refused\n", kIds[i], phase);
+            }
+            return h;
+        };
+        const KilnHandle observe = sub(KILN_GF_PHASE_OBSERVE, &shape_observe);
+        step("O", l.plain);
+        const KilnHandle after = sub(KILN_GF_PHASE_AFTER, &shape_after);
+        step("AO", l.plain);
+        const KilnHandle over = sub(KILN_GF_PHASE_OVERRIDE, &shape_override);
+        step("VAO", l.plain);
+        const KilnHandle before = sub(KILN_GF_PHASE_BEFORE, change);
+        step("BVAO", l.changed);
+        api->unsubscribe(over);
+        step("BAO", l.changed);
+        api->unsubscribe(after);
+        api->unsubscribe(observe);
+        step("B", l.changed);  // a before alone: the engine goes on into the original by itself
+        api->unsubscribe(before);
+        step("", l.plain);
+        check(ok, (std::string("gf-shapes: a leaf without a row in the function table: ") + l.what).c_str());
+    }
+
+    // A fault of the game's own inside a hooked leaf (in the bytes that moved, and behind them) still reaches the game's
+    // handler, and nobody's hook is blamed for it.
+    struct Fault {
+        LeafObject* object;
+        unsigned long code;
+    };
+    const auto faults = [&](LeafObject* o) {
+        Fault f{o, 0};
+        const bool ran = kiln::guard::task([](void* u) { gf_ls_pop(static_cast<Fault*>(u)->object); }, &f, &f.code);
+        return !ran && f.code == 0xC0000005ul;
+    };
+    LeafObject lost;  // kind 4, no state: faults behind the moved bytes
+    const uint32_t id = funcs[0].stable_id;
+    const auto watch = [](KilnGameFuncCall*, void*) { g_shape.order += 'B'; };
+    const KilnHandle before = shape_sub(api, mod, id, KILN_GF_PHASE_BEFORE, watch);
+    check(before && faults(nullptr) && faults(&lost), "gf-shapes: a fault in a leaf with a before reaches the game's handler");
+    const KilnHandle after = shape_sub(api, mod, id, KILN_GF_PHASE_AFTER, &shape_after);
+    const KilnHandle over = shape_sub(api, mod, id, KILN_GF_PHASE_OVERRIDE, &shape_override);
+    check(after && over && faults(nullptr) && faults(&lost), "gf-shapes: and with an override that calls the original");
+    KilnGameFuncInfo info{};
+    info.size = sizeof info;
+    g_shape.order.clear();
+    const int64_t still = leaves[0].run();
+    check(api->info(id, &info) == KILN_OK && info.override_count == 1 && still == 4 && g_shape.order == "BVA",
+          "gf-shapes: the hooks are not blamed for it and work on", g_shape.order);
+    core->revoke_owner(mod);
+    check(leaves[0].run() == 4 && faults(nullptr), "gf-shapes: with everything gone it is the game's own again");
+}
+
+void test_listed_shapes() {
+    test_shape_bar(true);
+    test_shape_bar(false);
+    test_shape_fly(true);
+    test_shape_fly(false);
+    test_shape_leaves();
+}
+
 }  // namespace
 
 int main() {
@@ -2007,6 +2557,7 @@ int main() {
     test_module_unload();
     test_cost(mod, own, plug, true);  // a tombstone live now (review-mu)
     test_game_functions_live();
+    test_listed_shapes();
     test_image_over_private();  // last: module_at keeps the unmapped image in its table (no loader notification tells)
     std::printf("hooks_gate_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

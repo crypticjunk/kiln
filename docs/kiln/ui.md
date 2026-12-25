@@ -1478,6 +1478,7 @@ changes (checked every 2 seconds), so a change in the launcher shows while the g
   "sounds": true,       // since 0.2.0-dev.32.2: the game's menu sounds in Kiln's UI (Interface sounds)
   "reduced_motion": false, // since 0.2.0-dev.32.2: panels and notices change at once (Reduced motion)
   "glyphs": "auto",     // since 0.2.0-dev.32.2: controller glyphs, auto | xbox | playstation | switch (Controller glyphs)
+  "equipment_manager": false, // since 1.0: mods' equipment slots on a page of their own (Full-screen Equipment Manager)
   "item_icons": {       // the item icon cache (since 0.2.0-dev.31; "Item icons" below)
     "max_icons": 512,   // icons held at once, 64 to 512
     "max_mib": 48       // their pixels in MiB (RGBA8 textures on the GPU), 8 to 128
@@ -1492,6 +1493,11 @@ changes (checked every 2 seconds), so a change in the launcher shows while the g
   within the display). The Kiln page inside the game's main menu keeps the game's own scale.
 - With `look: "theme"` and no such theme offered (its mod is not loaded, or not yet), the game look is used; the setting
   stays, and the theme shows once its mod offers it.
+- `equipment_manager` (**Settings > Kiln > Full-screen Equipment Manager**) opens the [extra equipment slots](modding/inventory.md#extra-equipment-slots)
+  of mods on a full-screen page: with the **Equipment** button in the game's menu or in Kiln's, or in play with F8 (change it
+  on the **Keys** page). Off, the slots stay on the Character page and F8 is free. It changes at once, without a restart. If
+  something it needs is missing on a game build, Kiln says so in kiln.log and on the Capabilities page
+  (`ui.equipment_manager`), and the Character page keeps the slots.
 - Only the top-level `ui` section is read (not a `client` section). A missing section or key is the default above; a value
   out of range is clamped, an unknown `look` is `game` (kiln.log says so).
 
