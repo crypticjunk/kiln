@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1756,8 +1757,13 @@ kui::pad::CaptureTail g_pad_head[4];  // protected by g_pad_mu: held as Kiln too
 kui::pad::Controllers g_pad_buttons;
 kiln::ui::PadOwners g_pad_owners;       // which source feeds each slot (protected by g_pad_mu)
 // One poll of a slot at a time, from "who has it" until its state is written. Taken before every other pad lock, never
-// under one. Recursive: a press handler may poll the same slot.
-std::recursive_mutex g_slot_mu[4];
+// under one. Recursive: a press handler may poll the same slot. Mods' handlers run under it, and a handler may itself wait
+// for the thread that polls here (for a lock of the mod's, for another controller's slot): so nobody waits for it longer
+// than kSlotWait (with_slot), and what could not be done then is done by the thread that had it (slot_settle).
+std::recursive_timed_mutex g_slot_mu[4];
+constexpr std::chrono::milliseconds kSlotWait{5};
+std::atomic<bool> g_xinput_gone[4] = {};      // a failed XInput poll found the slot busy
+std::atomic<uint32_t> g_reader_gone[4] = {};  // a DirectInput reader lost its pad while the slot was busy: its turn
 kui::pad::View g_pad_views[4];          // kiln.ui.input pad_state: the game's last poll of each (protected by g_pad_mu)
 std::atomic<bool> g_xinput_hooked{false};
 std::atomic<bool> g_reader_hooked{false};  // the game's DirectInput reads reach Kiln (dinput_pad.cpp)
@@ -2119,6 +2125,32 @@ void pad_lost(uint32_t slot) {
     g_pad_owners.give_back(slot);
 }
 
+// Lets go of a pad that went while its slot was busy. Whoever leaves a note tries this itself, and whoever had the slot
+// looks after it let go of the lock: one of the two finds the note with the lock free.
+void slot_settle(uint32_t slot) {
+    while (g_xinput_gone[slot].load() || g_reader_gone[slot].load()) {
+        std::unique_lock mine(g_slot_mu[slot], std::try_to_lock);
+        if (!mine) return;
+        const bool xinput = g_xinput_gone[slot].exchange(false);
+        const uint32_t turn = g_reader_gone[slot].exchange(0);
+        const kiln::ui::PadOwner now = pad_owner(slot);
+        if (now.reader() ? now.turn == turn : xinput) pad_lost(slot);
+    }
+}
+
+// Does `work` with the slot's lock. False: another thread is still busy with the slot (a mod's handler runs), and
+// nothing was done.
+template <class Work>
+bool with_slot(uint32_t slot, Work&& work) {
+    {
+        std::unique_lock mine(g_slot_mu[slot], kSlotWait);
+        if (!mine) return false;
+        work();
+    }
+    slot_settle(slot);
+    return true;
+}
+
 // What the game may see of a polled pad: all of it but the `hidden` buttons (pad_keys.h held()'s bits), or an idle pad.
 // `escape`: B went down in Kiln's screens; the caller sends the Escape once it let go of the slot's lock.
 struct PadShown {
@@ -2166,6 +2198,19 @@ PadShown pad_polled(uint32_t slot, uint32_t turn, const PadState& polled, uint32
     return shown;
 }
 
+// A good poll by `who` that found the slot busy: nothing of it is kept, the next one brings it again. The game sees what
+// was decided at the last poll; a button that went down since then waits, as a mod may keep it.
+PadShown pad_waits(uint32_t slot, int who, const PadState& polled) {
+    const uint32_t held = kui::pad::held(polled.buttons, polled.lt, polled.rt);
+    PadShown shown;
+    shown.idle = capturing();
+    std::lock_guard<std::mutex> lk(g_pad_mu);
+    const bool known = g_pad_owners.of(slot).who == who;
+    shown.hidden = known ? g_pad_views[slot].undecided(held) : held;
+    if (known && shown.idle) g_pad_tail[slot].step(true, held);
+    return shown;
+}
+
 // One poll of the pad the game made through a hooked export (`hook`: its trampoline). XInputGetStateEx's state starts as
 // XInputGetState's (packet, then the 12-byte XINPUT_GAMEPAD with the Guide button as bit 0x0400, which the key presses
 // and ImGui leave alone); nothing past those 16 bytes is read or written.
@@ -2177,17 +2222,22 @@ DWORD xinput_poll(SafetyHookInline& hook, size_t dll, size_t exp, const void* ca
     note_poll(dll, exp, caller, user, r, st);
     if (user >= 4) return r;
     if (r != ERROR_SUCCESS || !st) {
-        std::lock_guard slot(g_slot_mu[user]);
-        if (pad_owner(user).reader()) return r;  // the wired DualSense has this slot: XInput has nothing to let go there
-        pad_lost(user);
+        const bool done = with_slot(user, [&] {
+            // where the wired DualSense has the slot, XInput has nothing to let go
+            if (!pad_owner(user).reader()) pad_lost(user);
+        });
+        if (!done) {  // the game may not ask for this slot again before a controller comes or goes
+            g_xinput_gone[user].store(true);
+            slot_settle(user);
+        }
         return r;
     }
     PadShown shown;
-    bool arrived = false;
-    {
-        std::lock_guard slot(g_slot_mu[user]);
+    const bool done = with_slot(user, [&] {
+        g_poll_dll.store(static_cast<int>(dll), std::memory_order_relaxed);
         if (pad_owner(user).reader()) pad_lost(user);  // XInput first: what the DualSense held here is let go
         uint32_t turn = 0;
+        bool arrived = false;
         {
             std::lock_guard<std::mutex> lk(g_pad_mu);
             turn = g_pad_owners.take(user, kiln::ui::PadOwner::kXinput);
@@ -2195,14 +2245,13 @@ DWORD xinput_poll(SafetyHookInline& hook, size_t dll, size_t exp, const void* ca
             arrived = !g_pad_connected[user] && !(g_probed_pads & (1u << user));
             g_pad_connected[user] = true;
         }
-        g_poll_dll.store(static_cast<int>(dll), std::memory_order_relaxed);
+        if (arrived) {
+            rumble_pad_connected(user);    // kiln#251: plugged in again: its motors as the effects ask
+            dualsense_devices_changed();   // XInput has this slot now: a wired DualSense there moves
+        }
         shown = pad_polled(user, turn, st->pad, st->packet);
-    }
-    // outside the slot's lock: these take locks of the rumble and of the key subscribers
-    if (arrived) {
-        rumble_pad_connected(user);    // kiln#251: plugged in again: its motors as the effects ask
-        dualsense_devices_changed();   // XInput has this slot now: a wired DualSense there moves
-    }
+    });
+    if (!done) shown = pad_waits(user, kiln::ui::PadOwner::kXinput, st->pad);
     if (shown.idle) std::memset(&st->pad, 0, sizeof st->pad);  // the game sees an idle pad while Kiln has the input
     else kui::pad::hide(shown.hidden, &st->pad.buttons, &st->pad.lt, &st->pad.rt);  // a kept press never reaches the game
     if (shown.escape) input_synth_escape();
@@ -2298,10 +2347,12 @@ void latch_snapshot(bool pointer_moved, bool feeding) {
 // ---- the slots for a wired DualSense's input (dinput_pad.cpp) ----
 uint32_t input_reader_take(int reader, uint32_t slot) {
     if (slot >= 4) return 0;
-    std::lock_guard mine(g_slot_mu[slot]);
-    std::lock_guard<std::mutex> lk(g_pad_mu);
-    if (g_pad_owners.of(slot).who != kiln::ui::PadOwner::kNobody) return 0;
-    return g_pad_owners.take(slot, reader);
+    uint32_t turn = 0;  // also when the slot is busy: the next read asks again
+    with_slot(slot, [&] {
+        std::lock_guard<std::mutex> lk(g_pad_mu);
+        if (g_pad_owners.of(slot).who == kiln::ui::PadOwner::kNobody) turn = g_pad_owners.take(slot, reader);
+    });
+    return turn;
 }
 
 bool input_reader_has(int reader, uint32_t slot, uint32_t turn) {
@@ -2312,25 +2363,32 @@ bool input_reader_has(int reader, uint32_t slot, uint32_t turn) {
 
 void input_reader_lost(int reader, uint32_t slot, uint32_t turn) {
     if (slot >= 4) return;
-    std::lock_guard mine(g_slot_mu[slot]);
-    if (input_reader_has(reader, slot, turn)) pad_lost(slot);
+    const bool done = with_slot(slot, [&] {
+        if (input_reader_has(reader, slot, turn)) pad_lost(slot);
+    });
+    if (!done && input_reader_has(reader, slot, turn)) {
+        g_reader_gone[slot].store(turn);
+        slot_settle(slot);
+    }
 }
 
 kiln::ui::dinput::Fed input_reader_poll(int reader, uint32_t slot, uint32_t turn, const PadState& pad, uint32_t packet) {
     kiln::ui::dinput::Fed fed;
+    if (slot >= 4) return fed;
     PadShown shown;
-    if (slot < 4) {
-        std::lock_guard mine(g_slot_mu[slot]);
-        if (input_reader_has(reader, slot, turn)) {
-            shown = pad_polled(slot, turn, pad, packet);
-            fed.ours = input_reader_has(reader, slot, turn);
-        } else {
-            shown.idle = capturing();
-        }
+    const bool done = with_slot(slot, [&] {
+        if (input_reader_has(reader, slot, turn)) shown = pad_polled(slot, turn, pad, packet);
+        else shown.idle = capturing();
+    });
+    fed.ours = input_reader_has(reader, slot, turn);
+    if (done) {
+        fed.hidden = shown.hidden;
+    } else {
+        shown = pad_waits(slot, reader, pad);
+        if (fed.ours) fed.later = shown.hidden;
     }
-    if (shown.escape) input_synth_escape();  // outside the slot's lock, as for XInput
     fed.idle = shown.idle;
-    fed.hidden = shown.hidden;
+    if (shown.escape) input_synth_escape();  // outside the slot's lock, as for XInput
     return fed;
 }
 

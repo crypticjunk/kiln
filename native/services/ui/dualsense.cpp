@@ -483,7 +483,12 @@ void dualsense_after_frame() {
 int dualsense_place(const std::string& path, int mine, uint32_t taken) {
     if (path.find(kBluetoothHid) != std::string::npos) return ds::Manager::kNotServed;
     const int st = g_state.load(std::memory_order_acquire);
-    if (st == 1) return g_mgr->place(path);
+    if (st == 1) {
+        const int c = g_mgr->place(path);
+        // the scan's answer is up to a second old, and Steam's pad may be this one
+        const bool steam = c >= 0 && ds::Precedence{input_xinput_connected_mask(), steam_overlay()}.steam();
+        return steam ? ds::Manager::kNoPlace : c;
+    }
     if (st == 0) g_wanted.store(true, std::memory_order_relaxed);
     if (st != 2) return ds::Manager::kNoPlace;
     // no scan here (Wine/Proton, or no HID library): the slot it has, else the lowest one without another controller

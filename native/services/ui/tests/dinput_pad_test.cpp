@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace di = kiln::ui::dinput;
@@ -44,6 +45,7 @@ struct Host {
     bool menu = false;
     uint32_t keep = 0;      // presses a mod keeps for itself
     int stolen = -1;        // XInput takes this slot inside the next poll
+    uint32_t busy = 0;      // another thread is busy with the slot at the next poll: hidden for that read only
     uint32_t packet = 0;
 
     uint32_t step(int slot, uint32_t held) {
@@ -69,6 +71,7 @@ struct Host {
         owners.give_back(slot);
     }
     di::Fed poll(int slot, uint32_t turn, const PadState& pad, uint32_t number) {
+        if (busy) return {true, menu, 0, std::exchange(busy, 0)};
         packet = number;
         const uint32_t held = kui::pad::held(pad.buttons, pad.lt, pad.rt);
         const uint32_t kept = step(slot, held);
@@ -240,6 +243,14 @@ static void seats() {
         CHECK(game(seat, h, 0, cross) == 0 && seat.slot() == -1);
         CHECK(h.took() == "+1000@0 -1000@0");
         CHECK(game(seat, h, 1, cross) == 0 && h.took().empty());
+    }
+    {  // the slot is busy at the read that brings A: not the game's yet, then a press for both
+        Host h;
+        di::Seat seat;
+        game(seat, h, 0, none);
+        h.busy = 0x1000;
+        CHECK(game(seat, h, 0, cross) == 0 && h.took().empty());
+        CHECK(game(seat, h, 0, cross) == 0x1000 && h.took() == "+1000@0");
     }
     {  // a trigger is up below XInput's threshold
         Host h;

@@ -17,6 +17,7 @@
 #include "dinput_pad.h"
 #include "dualsense.h"
 #include "kiln_hook.hpp"
+#include "services/kiln_caps.h"
 #include "ui.h"
 
 namespace kui {
@@ -60,6 +61,7 @@ struct Pad {
 Pad g_pads[4];
 int64_t g_device_at = 0, g_state_at = 0;  // where the game keeps them (sigdb): from its reader, from rbp
 std::atomic<bool> g_done{false};
+constexpr const char* kFeature = "ui.pad_input.dinput";
 
 void identify(Pad& pad, IDirectInputDevice8W* device) {
     pad.device = device;
@@ -102,7 +104,7 @@ KilnStr str(const char* s) { return {s, std::strlen(s)}; }
 
 // Why the hook is not there; empty: it is. `again`: another try can succeed.
 std::string install(bool* again) {
-    if (!g_api->feature(str("ui.pad_input.dinput"))) return "this game build lacks feature ui.pad_input.dinput";
+    if (!g_api->feature(str(kFeature))) return "this game build lacks feature ui.pad_input.dinput";
     uintptr_t site = 0;
     int64_t state = 0;
     if (g_api->symbol(str("dinput/PadStateRead"), &site) != KILN_OK || !site ||
@@ -124,19 +126,31 @@ std::string install(bool* again) {
     return r == KILN_OK ? "" : "the hook failed (" + std::to_string(r) + ")";
 }
 
+// The game's build has the place, but the hook is not there: the feature's capability row says so.
+void report_failed(const std::string& why) {
+    if (!g_api->service || !g_api->feature(str(kFeature))) return;
+    const auto* caps = static_cast<const KilnCapsApi*>(g_api->service(str(KILN_CAPS_SERVICE), 1));
+    if (!caps || caps->header.size < offsetof(KilnCapsApi, report) + sizeof(void*) || !caps->report) return;
+    caps->report(g_owner, str(kFeature), KILN_CAP_UNAVAILABLE, KILN_CAP_REASON_FAULTED, str(why.c_str()));
+}
+
 }  // namespace
 
+// Called again with every new swapchain and screen of the game's until it is decided.
 void dinput_pad_install() {
     static std::atomic_flag busy;
+    static bool said_later = false;  // under `busy`
     if (!g_api || g_done.load(std::memory_order_acquire) || busy.test_and_set()) return;
     bool again = false;
     const std::string why = install(&again);
     if (why.empty()) {
         input_reader_hooked();
         logf(KILN_LOG_INFO, "ui: gamepad: Kiln sees a wired DualSense as the game reads it");
-    } else {
-        logf(again ? KILN_LOG_INFO : KILN_LOG_WARN, "ui: gamepad: a DualSense does not reach Kiln's screens and mods%s: %s",
-             again ? " yet" : "", why.c_str());
+    } else if (!again) {
+        logf(KILN_LOG_WARN, "ui: gamepad: a DualSense does not reach Kiln's screens and mods: %s", why.c_str());
+        report_failed(why);
+    } else if (!std::exchange(said_later, true)) {
+        logf(KILN_LOG_INFO, "ui: gamepad: a DualSense does not reach Kiln's screens and mods yet: %s", why.c_str());
     }
     g_done.store(!again, std::memory_order_release);
     busy.clear();

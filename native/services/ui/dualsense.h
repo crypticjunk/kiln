@@ -617,6 +617,7 @@ public:
                 }
                 p->running = true;
                 p->retry_stop = false;
+                ran_.insert(p->path);
             }
             port = p->port;
         }
@@ -700,7 +701,8 @@ public:
         return last_error_;
     }
 
-    // Every open device's motors to 0, then every port stopped (Kiln's exit).
+    // The motors to 0 on every open device where Kiln ran them, then every port stopped (Kiln's exit). A DualSense that is
+    // only read is never written to.
     void shutdown() {
         std::unique_lock output(output_);
         std::vector<std::shared_ptr<Port>> close;
@@ -708,7 +710,7 @@ public:
             std::lock_guard lk(mu_);
             stopped_ = true;
             for (auto& p : ports_) {
-                if (!p.failed || p.retry_stop) zero_.push_back(p.port);
+                if (ran_.count(p.path) && (!p.failed || p.retry_stop)) zero_.push_back(p.port);
                 close.push_back(p.port);
             }
             ports_.clear();
@@ -719,7 +721,7 @@ public:
     }
 
     // The game crashed with a motor running (rumble.cpp's filter, on a thread of its own): zero reports to every open
-    // device, without waiting for the lock if another thread holds it.
+    // device where Kiln ran them, without waiting for the lock if another thread holds it.
     void crash_zero() {
         // The faulting thread may own the port's write mutex. Every normal write holds output_ first.
         std::unique_lock output(output_, std::try_to_lock);
@@ -729,7 +731,7 @@ public:
             std::unique_lock lk(mu_, std::try_to_lock);
             if (!lk.owns_lock()) return;
             for (auto& p : ports_)
-                if (!p.failed || p.retry_stop) ports.push_back(p.port);
+                if (ran_.count(p.path) && (!p.failed || p.retry_stop)) ports.push_back(p.port);
         }
         const auto r = usb_rumble(0, 0);
         for (auto& p : ports) p->write(r.data(), r.size());
@@ -785,6 +787,7 @@ private:
     bool quiet_ = false;  // the game window is not in front: no touch samples
     uint64_t reports_[kSlots] = {};
     uint32_t last_error_ = 0;
+    std::set<std::string> ran_;             // the devices whose motors Kiln ever ran, also after they were opened again
     std::set<std::string> enumerated_usb_;  // device presence outlives a reader or slot
     std::vector<Device> listed_;            // the last listing that succeeded (rescan's thread only)
     std::map<std::string, uint64_t> failed_at_;  // when a device's I/O last failed: not opened again before kRetryMs

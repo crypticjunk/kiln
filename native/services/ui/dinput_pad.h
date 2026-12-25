@@ -104,7 +104,8 @@ inline void idle(State* s) {
 struct Fed {
     bool ours = false;    // false: the slot went to another source meanwhile
     bool idle = false;    // Kiln has the input
-    uint32_t hidden = 0;  // held()'s bits the game must not see
+    uint32_t hidden = 0;  // held()'s bits the game must not see until they are let go
+    uint32_t later = 0;   // the same for this read only: the slot was busy, the next poll decides
 };
 
 /** One DirectInput reader's memory between two reads. `Host` reaches the slots (dinput_pad.cpp: input.cpp's):
@@ -137,6 +138,7 @@ public:
             waiting_ = now;
         }
         bool idle_pad = false;
+        uint32_t later = 0;
         if (slot_ >= 0) {
             PadState pad = to_pad(*s);
             kui::pad::hide(waiting_, &pad.buttons, &pad.lt, &pad.rt);
@@ -144,6 +146,7 @@ public:
             last_ = pad;
             const Fed fed = host.poll(slot_, turn_, pad, packet_);
             hidden_ |= fed.hidden & now;
+            later = fed.later;
             idle_pad = fed.idle;
             if (!fed.ours) slot_ = -1;
         } else {
@@ -153,7 +156,7 @@ public:
             hidden_ = now;
             idle(s);
         } else {
-            hide(hidden_, s);
+            hide(hidden_ | later, s);
         }
     }
 
