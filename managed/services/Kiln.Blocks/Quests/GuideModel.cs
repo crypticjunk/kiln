@@ -61,8 +61,9 @@ public sealed record GuidePageBlock
     public required UiText Text { get; init; }
 
     /// <summary>Optional item thumbnail drawn in the Document Reader's item box (<c>JournalEntryResource.itemIconId</c>):
-    /// an item block of this mod (by name or handle), a <c>"0x..."</c> item id, or an item GUID. The game's journal entry
-    /// format has no arbitrary page-image field.</summary>
+    /// an item block of this mod (by name or handle) or of another (<c>"mod:name"</c>), a <c>"0x..."</c> item id, or an item
+    /// GUID. A game item's name is refused: the journal is built before those names load. The game's journal entry format has
+    /// no arbitrary page-image field.</summary>
     public ItemRef? ItemIcon { get; init; }
 
     /// <summary>Optional voice-over line: a name of the mod's cooked audio, or a GUID.</summary>

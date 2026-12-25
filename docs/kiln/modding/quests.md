@@ -345,6 +345,8 @@ The same in `blocks/handbook.json`:
 }
 ```
 
+A page with `"unlock": "code"` (`Unlock = GuidePageUnlock.Code`) stays hidden until your code unlocks it for a player, with the mod's id, the guide's and the page's: `Guides.Unlock(player, "my-mod:handbook", "tips")`.
+
 A lore entry that the mod unlocks, in a category of its own:
 
 ```json
@@ -372,13 +374,15 @@ var second = Guides.Unlock(player, "my-mod:field-notes", "two");
 if (!entry.Ok || !second.Ok) Log.Warn($"{entry.Reason} {second.Reason}");
 ```
 
-- **Kind and category.** `"tutorial"` (default) is listed under Tutorials and has no category. `"lore"` is listed under Lore, which shows entries under category tiles, so give it a `category`: a game category as `"0x…"` (C#: `GuideCategoryDefinition.FromGame(note.CategoryId)` with a note of [`LoreNotes`](registries/lore.md) in that category), or your own `{ "id", "title" }` with optional `"art"` (a `UiTexture` GUID, or a game category's `"0x…"` whose tile picture to copy), `"pivot"` and `"scale"`. Your other guides name it by its `"id"`, other mods by `"your-mod:id"`.
+- **Kind and category.** `"tutorial"` (default) is listed under Tutorials and has no category. `"lore"` is listed under Lore, which shows entries under category tiles, so give it a `category`: a game category as `"0x…"` (C#: `GuideCategoryDefinition.FromGame(note.CategoryId)` with a note of [`LoreNotes`](registries/lore.md) in that category), or your own `{ "id", "title" }` with optional `"art"` (a `UiTexture` GUID, or a game category's `"0x…"` whose tile picture to copy; without it the first game category's), `"pivot"` and `"scale"` (without them those of the copied picture, or the middle and 1 for a texture of your own). Your other guides name it by its `"id"`, other mods by `"your-mod:id"`.
 - **Order.** `priority` (default 50): higher is listed first, as with the game's entries.
-- **Unlocking.** `"unlock"` is `"start"` (default: there from the start), `"code"` (hidden until `Guides.Unlock`) or `"knowledge"` (there while the game knowledge or `"query:0x…"` in `"knowledge"` holds). A page is `"inherit"` by default and takes the guide's rule; it can set its own. `Guides.Lock` hides again, `Guides.IsUnlocked`, `Guides.State` and `Guides.States` read. `"scope": "world"` shares code unlocks with everyone on the world; the default is per character. A live unlock shows the game's "new journal entry" message.
+- **Unlocking.** `"unlock"` is `"start"` (default: there from the start), `"code"` (hidden until `Guides.Unlock`) or `"knowledge"` (there while the game knowledge or `"query:0x…"` in `"knowledge"` holds). A page is `"inherit"` by default and takes the guide's rule; it can set its own. `Guides.Lock` hides again, `Guides.IsUnlocked`, `Guides.State` and `Guides.States` read. `"scope": "world"` shares code unlocks with everyone on the world. The default is per character and world: the same character starts without them in another world, and `Guides.Unlock` needs a player, not `QuestHolder.World`. A live unlock shows the game's "new journal entry" message.
 - **No "read it" mark.** The game's journal entries have no unread dot and the game keeps no record of which were opened, so Kiln can't show or report one.
-- **Pictures.** A page has no picture of its own in the game. `"itemIcon"` (an item block of your mod, or an item's `"0x…"` id) draws that item in the reader's picture box.
+- **Pictures.** A page has no picture of its own in the game. `"itemIcon"` draws an item in the reader's picture box: an item block of your mod by its name (in `quests/*.json` `"item:name"`), another mod's as `"mod:name"`, or an item's `"0x…"` id or GUID. A game item's name doesn't work here, because the journal is built before those names load: in C#, `Content.Items.Get("…")` gives its `Id`. An item that isn't found leaves the page without a picture, and `kiln.log` says so.
 - **Room.** The game's journal screen lists the first 8 pages of a guide (locked ones count), 32 tutorial entries and 384 lore entries (the game has 26 and 294 of its own, so all mods together share 6 tutorial and 90 lore entries), and 20 lore categories (the game's own included). Everything is built and saved; past a number the screen leaves the rest out and `kiln.log` says which guide. For more than 8 pages, make two guides.
 - **Ids and saves.** A guide's, page's and category's ids come from your mod's id and your names, so a save never points at another page. Renaming one makes it a new one. What a character has unlocked is kept by Kiln beside the save: remove the mod and the save loads as before; add it again and the pages are there, without a new message.
+- **When it shows.** The journal is built at start. A guide from a file is there at the first start, and one from C# too when the mod is built with Kiln.Sdk; without the SDK it shows from the next start on. A changed text needs a restart of the server and the players' games.
+- **Checking it.** `kiln lint` checks guides in `blocks/*.json`; `kiln blocks show <name>` says what a guide became.
 - **Who needs the mod.** Each game builds its journal at start from the mods it has, so set `"side": "both"`, `"clients": "mod"` and `"apiVersion": "1.0"`. A player without the mod is turned away at join (with `modSync` off they join and see no guides). Kiln 0.x refuses a mod that needs API 1.0.
 
 ## Saving, and changing a quest later
