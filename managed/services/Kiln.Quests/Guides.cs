@@ -286,9 +286,9 @@ public static class Guides
     public static GuideDefinition Define(GuideDefinition guide)
     {
         ArgumentNullException.ThrowIfNull(guide);
-        var calling = System.Reflection.Assembly.GetCallingAssembly();
-        // Kiln.Blocks defines for the mod whose block it is: there the thread names it
-        if (!ModContext.TryCaller("Guides.Define", ModAttribution.IsKilnService(calling) ? null : calling, out var mod)) return guide;
+        if (!QuestsInternals.TryCaller("Guides.Define", out var mod)) return guide;
+        // a thread that an event or command handler started names no mod: there the calling code does
+        if (mod is null && !ModContext.TryCaller("Guides.Define", System.Reflection.Assembly.GetCallingAssembly(), out mod)) return guide;
         // a mod's own thread or a resumed await too: without the mod's id the guide would have no entry id and never be built
         guide.ModId = mod?.Info.Id ?? guide.ModId;
         return Add(guide, mod, false);
