@@ -1,5 +1,46 @@
 # Quests (Kiln.Quests): part 3 of 3
 
+## QuestDefinition — A quest chain: steps that run in order, each with one or more objectives.
+- `Abandonable { get; set; } -> bool` — Players may give it up (never a world quest; default true).
+- `Auto { get; set; } -> bool` — Starts by itself as soon as it is available (a world quest when the world runs, a player quest while the player is...
+- `Description { get; set; } -> UiText?` — A longer description of the quest.
+- `FullId { get; } -> string` — `<modId>:<id>`.
+- `Giver { get; set; } -> string?` — The NPC who offers it (an id of the same mod's `npcs`, or `mod:npc`).
+- `Hidden { get; set; } -> bool` — Not listed until it is active.
+- `Id { get; init; } -> string` — Letters, digits, '_' and '-'.
+- `Journal { get; set; } -> QuestJournalMode` — Where the quest is shown: the game's own journal (the default) or chat lines.
+- `Main { get; set; } -> bool` — Marks it as a main quest (JSON `main`): the game's journal entry gets its main-quest flag.
+- `ModId { get; } -> string` — The mod that defined it.
+- `Name { get; set; } -> UiText` — The quest's name in the journal.
+- `OnFail { get; set; } -> List<QuestAction>` — Actions that run when the quest fails.
+- `OnStart { get; set; } -> List<QuestAction>` — Actions that run when the quest starts.
+- `PartyRadius { get; set; } -> double` — For a `QuestScope.Party` quest: the radius in metres within which players share credit (default 60).
+- `Priority { get; set; } -> int?` — The game's journal: its place in the list (the game uses 40..100; default 50).
+- `Repeatable { get; set; } -> bool` — Can be started again after it is done.
+- `Requires { get; set; } -> List<QuestCondition>` — Conditions that must all hold before the quest can start.
+- `Retryable { get; set; } -> bool` — Can be started again after it failed or was abandoned (default true).
+- `Rewards { get; set; } -> List<QuestAction>` — Actions that run when the quest is completed (items, experience, knowledge...).
+- `Scope { get; set; } -> QuestScope` — Who owns the quest's progress (default `QuestScope.Player`).
+- `Source { get; set; } -> string?` — The game's journal: the portrait (keen::QuestSourceType: None, Flame, Blacksmith, Alchemist, ...).
+- `Step(string id) -> QuestStep?` — The step with this id (case-sensitive); null when there is none.
+- `Steps { get; set; } -> List<QuestStep>` — The steps, in order.
+
+## QuestEngineStatus — What the engine holds and has done.
+- `QuestEngineStatus(bool Started, bool ServerSide, int Quests, int Dialogues, int Npcs, int Conversations, int Errors, ulong Transitions, ulong Actions, ulong ActionFailures, bool Waypoints, IReadOnlyList<string> LoadErrors)`
+- `ActionFailures { get; init; } -> ulong` — The number of those actions that failed.
+- `Actions { get; init; } -> ulong` — The number of actions run since the engine started.
+- `Channel { get; } -> bool` — Always false: the channel kiln.quests is gone with Kiln's journal and windows.
+- `Conversations { get; init; } -> int` — The number of chat conversations open now.
+- `Dialogues { get; init; } -> int` — The number of dialogue definitions held.
+- `Errors { get; init; } -> int` — The number of load errors (see `LoadErrors`).
+- `LoadErrors { get; init; } -> IReadOnlyList<string>` — The load errors as text lines.
+- `Npcs { get; init; } -> int` — The number of NPC definitions held.
+- `Quests { get; init; } -> int` — The number of quest definitions held.
+- `ServerSide { get; init; } -> bool` — This process runs the quests: a dedicated server, or a client hosting a world while it runs.
+- `Started { get; init; } -> bool` — The engine has started (`Quests.EnsureStarted` ran).
+- `Transitions { get; init; } -> ulong` — The number of quest state changes since the engine started.
+- `Waypoints { get; init; } -> bool` — The player-waypoint writer (kiln.questmark) is loaded and its program runs in this world, so waypoints can be set.
+
 ## QuestEntry — One quest as a character stands in it.
 - `QuestEntry(string Id, string? Name, QuestKind Kind, QuestStatus Status, int Step, int Steps, string? StepId, uint NameTag, JournalQuest? Journal, QuestDefinition? Definition)`
 - `Active { get; } -> bool` — True when the quest is `QuestStatus.Active`.
