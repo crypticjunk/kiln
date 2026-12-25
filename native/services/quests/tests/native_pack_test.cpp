@@ -1010,6 +1010,7 @@ void npc_blocks_own_workshop_and_preview_model() {
 
 // A guide page's "itemIcon" by a block's name is the item Kiln.Blocks makes of that block, whichever kind makes one.
 void guide_item_icons_are_the_blocks_items() {
+    namespace qb = kiln::qb;
     std::printf("-- guide pages: itemIcon by block name\n");
     const qb::ojson doc = qb::ojson::parse(R"({
         "items": {"gem": {}, "renamed": {"was": "old"}, "kept": {"identity": {"legacy": "11111111-2222-4333-8444-555555555555"}},
