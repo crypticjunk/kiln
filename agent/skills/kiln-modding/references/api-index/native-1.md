@@ -3,7 +3,7 @@
 One line per row: header, `Table.row`, @offset, mod API, comment (native.md says more).
 
 ## kiln_api.h
-### KilnApi — 224 bytes
+### KilnApi — 232 bytes
 - kiln_api.h `KilnApi.version` @8
 - kiln_api.h `KilnApi.log` @16
 - kiln_api.h `KilnApi.build_info` @24
@@ -31,6 +31,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_api.h `KilnApi.subscribe_world` @200
 - kiln_api.h `KilnApi.session` @208
 - kiln_api.h `KilnApi.run_idle` @216 `0.2.48` — run_idle (since 0.2.0-dev.32.24): runs fn(user) now, on the calling thread, while no world of any kind is...
+- kiln_api.h `KilnApi.engine_host` @224 `1.0.0` — engine_host (since 1.0.0): whether a native mod hosts 'engine''s mods in this start (native.json "hosts").
 
 ## services/kiln_abilities.h — service `kiln.abilities`
 ### KilnAbilitiesApi — 400 bytes
@@ -85,7 +86,7 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_abilities.h `KilnAbilitiesApi.sequence_play_used` @392 `0.2.61` — Appended since 0.2.0-dev.33.3 (ask S; old tables end at 392): sequence_play with a real used item (and...
 
 ## services/kiln_action_speed.h — service `kiln.combat.speed`
-### KilnActionSpeedApi — 136 bytes
+### KilnActionSpeedApi — 152 bytes
 - kiln_action_speed.h `KilnActionSpeedApi.set_rates` @8 `0.2.28` — Replaces the whole table: defaults (KILN_ACTION_KINDS rates for every player) and 'count' per-player sets...
 - kiln_action_speed.h `KilnActionSpeedApi.status` @16 `0.2.28`
 - kiln_action_speed.h `KilnActionSpeedApi.item_kinds` @24 `0.2.28` — The classified items of this process (kiln.items' catalog; KILN_ERR_UNAVAILABLE until it is read, as on a...
@@ -102,6 +103,8 @@ One line per row: header, `Table.row`, @offset, mod API, comment (native.md says
 - kiln_action_speed.h `KilnActionSpeedApi.creature_instances` @112 `0.2.61` — The attack instances the authority plays at a rate now: *count = how many; up to 'capacity' copied, in...
 - kiln_action_speed.h `KilnActionSpeedApi.set_remote_creature_instances` @120 `0.2.61` — Reserved v1 slot.
 - kiln_action_speed.h `KilnActionSpeedApi.creature_status` @128 `0.2.61`
+- kiln_action_speed.h `KilnActionSpeedApi.set_combo_handover` @136 `1.0.0` — Replaces the combo hand-over table: 'count' rules (count \<= KILN_COMBO_HANDOVER_RULES_MAX).
+- kiln_action_speed.h `KilnActionSpeedApi.combo_handover_status` @144 `1.0.0`
 
 ## services/kiln_assets.h — service `kiln.assets`
 ### KilnAssetsApi — 296 bytes

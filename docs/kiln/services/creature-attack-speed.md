@@ -84,7 +84,7 @@ frame. A missing match or a changed rate table leaves game timing until a fresh 
 
 **Joined clients (since 1.0).** Every player on a dedicated server is a joined client. While a creature has a rate, the
 server reads each step the attack starts it plays at one and sends every Kiln client the new and changed ones over the
-`kiln:speed` channel (message 7): creature id, sequence id, trigger time and rate. The client plays exactly those starts
+`kiln:speed` channel (message 8): creature id, sequence id, trigger time and rate. The client plays exactly those starts
 at the named rate and every other sequence at the game's timing.
 
 The key names one start. The trigger time is the server's simulation time (tick times tick period) when the sequence
@@ -106,7 +106,7 @@ swing and client.
 | Client | Server | A player sees |
 |---|---|---|
 | Kiln 1.0 | Kiln 1.0 | The swing at the server's rate |
-| Kiln 0.2.x | Kiln 1.0 | Game timing (the client ignores message 7) |
+| Kiln 0.2.x | Kiln 1.0 | Game timing (the client ignores message 8) |
 | Kiln 1.0 | Kiln 0.2.x | Game timing (the server sends nothing) |
 | No Kiln | Kiln 1.0 | Game timing |
 

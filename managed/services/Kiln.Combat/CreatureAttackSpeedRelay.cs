@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MIT
-// Creature attack speed on joined clients (since 1.0), on kiln:speed (ActionSpeedRelay's channel): message 7. Every step
+// Creature attack speed on joined clients (since 1.0), on kiln:speed (ActionSpeedRelay's channel): message 8. Every step
 // while a creature has a rate, the server reads the attack starts its authority plays at one (kiln.combat.speed's
 // creature_instances: creature, sequence id, trigger time, rate) and tells each Kiln client the new and changed ones; a
 // start whose creature a mod gave its normal speed back is told at 1. A start that ends is not told: a client runs behind
 // the server and may still be playing its end. The client keeps each creature's last two starts and hands them to
 // kiln.combat.speed (set_remote_creature_instances), which plays exactly those at the named rate. The trigger time is the
 // server's simulation time at the start and replicates with the sequence, so nothing has to prove which body a client's
-// copy is: another body that takes the id never has the same key. A client of an older Kiln drops message 7 (kiln.net
+// copy is: another body that takes the id never has the same key. A client of an older Kiln drops message 8 (kiln.net
 // ignores unknown ids); a server of an older Kiln sends none; a server with no rate set reads and sends nothing.
 namespace Kiln;
 
 internal static unsafe class CreatureAttackSpeedRelay
 {
-    public const ushort MsgAttacks = 7;
+    public const ushort MsgAttacks = 8;
     internal const int RowsPerMessage = 512;
     /// <summary>Creatures a client keeps starts of; two starts each fill the native list.</summary>
     internal const int MaxCreatures = CreatureSpeedNative.MaxInstances / 2;
