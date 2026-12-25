@@ -829,11 +829,11 @@
       "writes": [
         {
           "what": "input captured for Kiln's UI (the game's input held while a Kiln window has focus)",
-          "at": "native/core/abi/services/kiln_ui_input.h:87"
+          "at": "native/core/abi/services/kiln_ui_input.h:88"
         }
       ],
       "evidence": [
-        "native/core/abi/services/kiln_ui_input.h:87"
+        "native/core/abi/services/kiln_ui_input.h:88"
       ],
       "confidence": "guess",
       "note": "input captured for Kiln's UI (the game's input held while a Kiln window has focus)"
@@ -3277,7 +3277,7 @@
         {
           "symbol": "dinput/PadStateRead",
           "mode": "steer",
-          "at": "native/services/ui/dinput_pad.cpp:122"
+          "at": "native/services/ui/dinput_pad.cpp:127"
         }
       ],
       "writes": [
@@ -3286,13 +3286,13 @@
           "via": [
             "dinput/PadStateRead"
           ],
-          "at": "native/services/ui/dinput_pad.cpp:162"
+          "at": "native/services/ui/dinput_pad.cpp:179"
         }
       ],
       "evidence": [
-        "native/services/ui/dinput_pad.cpp:96-99",
-        "native/services/ui/dinput_pad.cpp:122",
-        "native/services/ui/dinput_pad.cpp:162"
+        "native/services/ui/dinput_pad.cpp:101-104",
+        "native/services/ui/dinput_pad.cpp:127",
+        "native/services/ui/dinput_pad.cpp:179"
       ],
       "confidence": "checked",
       "note": "A wired DualSense (054C:0CE6) as the game reads it through DirectInput, handed to the code behind the XInput hooks: Kiln's screens, the Keys page, Pad: bindings, KeyInput and PadInput. Host tests and tests against fake pads; seen in the game on client 27410447."
@@ -3356,8 +3356,8 @@
         "native/services/ui/dualsense.h:120-134",
         "native/services/ui/dualsense.h:256-297",
         "native/services/ui/dualsense.h:300-333",
-        "native/services/ui/dualsense.cpp:563-578",
-        "native/services/ui/dualsense.cpp:579-617",
+        "native/services/ui/dualsense.cpp:568-583",
+        "native/services/ui/dualsense.cpp:584-622",
         "managed/services/Kiln.Ui/PadTouch.cs:363-401"
       ],
       "confidence": "checked",
