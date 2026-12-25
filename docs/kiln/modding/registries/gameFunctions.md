@@ -10,7 +10,14 @@ From mod API 0.2.64, both C# views and the native registry also list [community 
 - C ABI service: `kiln.gate.functions` (`kiln_gate_functions.h`)
 - C++20 typed bindings: `game_functions/<area>.g.h` or `game_functions.g.h` (`namespace kiln::gate::functions`)
 - C#: `Kiln.GameFunctions` (Kiln.Hooks) and `Registries.GameFunctions` (Kiln.Registry)
-- Listed: the service and advanced tiers (336 functions). Internal-tier functions are Kiln's own and are not listed.
+- Listed: the service and advanced tiers (328 functions). Internal-tier functions are not listed on this page, though mods can still reach them by name through `kiln.gate.functions` and `Kiln.GameFunctions`.
+
+**Stability tiers (information only):** mods (native, hosted, and C#) may call, subscribe to and tap any listed function whose **Stages**, side, thread and capability allow it, regardless of tier. Kiln logs one information line per mod and function on first use of a **service** or **internal** entry and records it in `state/hooks.json`:
+- **advanced**: kept through 1.x like the rest of the API.
+- **service**: Kiln's own services sit on it; its order, arguments or its entry may change in any release, and cancelling or overriding it can break the Kiln feature that uses it.
+- **internal**: a scope anchor or a function nobody has tried from a mod; may change or go in any release.
+
+The 1.0 compatibility promise covers only **advanced**. Only the host's community library catalog projection keeps the narrower advanced-only rule.
 
 How to read it: **Stages** are the ways a mod may use a function (call it; observe, before, after, cancel or override its entry). **Thread** is the game thread it runs on. **Arguments** give each argument's zero-based position, the accessor that reads it from a hooked call (`ArgInt`, `ArgF32`, `ArgF64`) and its kind. A tap's **write_mask** is the set it may change, as `GameFunctionTapInfo.WriteMask` reports it; 0 means observe only.
 

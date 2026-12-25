@@ -704,8 +704,6 @@ internal sealed unsafe class KitGameFunctions : GameFunctionsView.IBackend
             {
                 var entry = self._funcs.FirstOrDefault(f => f.StableId == desc->FuncId);
                 if (entry is null) return GameFunctionsNative.NotFound;
-                if ((desc->Flags & GameFunctionsNative.SubAdvancedMod) != 0 && entry.Stability != GameFunctionStability.Advanced)
-                    return GameFunctionsNative.ErrStabilityDenied;
                 var req = desc->Phase switch
                 {
                     (uint)GameFunctionPhase.Observe => GameFunctionModes.Observe,
@@ -753,8 +751,6 @@ internal sealed unsafe class KitGameFunctions : GameFunctionsView.IBackend
             {
                 var entry = self._funcs.FirstOrDefault(f => f.StableId == desc->FuncId);
                 if (entry is null || desc->TapIndex >= (uint)entry.Taps.Count) return GameFunctionsNative.NotFound;
-                if ((desc->Flags & GameFunctionsNative.SubAdvancedMod) != 0 && entry.Stability != GameFunctionStability.Advanced)
-                    return GameFunctionsNative.ErrStabilityDenied;
                 var tap = entry.Taps[(int)desc->TapIndex];
                 if (desc->Mode == (uint)GameFunctionTapMode.Modify && tap.Mode != GameFunctionTapMode.Modify)
                     return GameFunctionsNative.ErrModeDenied;
