@@ -501,6 +501,5 @@ override Kiln.GuidePageBlock.ToString() -> string!
 static Kiln.GuidePageBlock.operator !=(Kiln.GuidePageBlock? left, Kiln.GuidePageBlock? right) -> bool
 static Kiln.GuidePageBlock.operator ==(Kiln.GuidePageBlock? left, Kiln.GuidePageBlock? right) -> bool
 static Kiln.Blocks.Define(string! name, Kiln.GuideBlock! block) -> Kiln.GuideHandle!
-||||||| b97ca07689
 Kiln.StatusBlock.StunPlayers.get -> bool?
 Kiln.StatusBlock.StunPlayers.init -> void
