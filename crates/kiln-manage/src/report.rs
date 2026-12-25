@@ -3879,7 +3879,9 @@ pub fn build(input: &ReportInput) -> Report {
             let _ = writeln!(pr, "Active:        kiln/profile.json is broken");
         }
     }
-    check_unlisted(&mut cx, install.as_ref(), dirs.as_ref(), profile.as_ref());
+    let found = found_in_game(install.as_ref(), dirs.as_ref(), profile.as_ref());
+    check_unlisted(&mut cx, install.as_ref(), profile.as_ref(), found.as_ref());
+    check_outside_mods(&mut cx, install.as_ref(), dirs.as_ref(), profile.as_ref(), found.as_ref());
     if let Some(d) = dirs.as_ref() {
         check_runtime_in_library(&mut cx, d);
     }
@@ -4253,7 +4255,13 @@ pub fn build(input: &ReportInput) -> Report {
         let word = engine_headline(st).unwrap_or_else(|| "?".into());
         let reason = jstr(st.get("reason")).or_else(|| jstr(st.get("error")));
         let old = earlier(st);
-        let _ = writeln!(ls, "  {:<18} {word}{}{}", e.plugin, reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default(),
+        let ge_host = (e.kind == ModKind::Greeneye).then(|| crate::native_hosts::state_host(st)).flatten();
+        let host_label = ge_host
+            .as_ref()
+            .filter(|h| !h.stepped_aside && h.name != e.plugin)
+            .map(|h| format!(" (hosted by {})", h.name))
+            .unwrap_or_default();
+        let _ = writeln!(ls, "  {:<18} {word}{host_label}{}{}", e.plugin, reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default(),
             old.map(|at| format!(" [state file from an earlier start, written {}]", crate::util::rfc3339(at.div_euclid(1000)))).unwrap_or_default());
         for (id, state, why) in engine_mod_lines(st) {
             let _ = writeln!(ls, "    {:<30} {:<10}{}", id, state.as_deref().unwrap_or("-"), why.as_deref().map(|r| format!(" {r}")).unwrap_or_default());
@@ -4372,6 +4380,15 @@ pub fn build(input: &ReportInput) -> Report {
             let why = jstr(st.get("steppedAsideReason")).unwrap_or_else(|| "Shroudtopia's own loader runs in the game".into());
             cx.find("own-loader", Level::Info, format!(
                 "{} stood aside at the last start: {why}. The profile has no Shroudtopia mods, so none was left unloaded.", e.plugin));
+        } else if let Some(h) = &ge_host && h.failed {
+            let msg = reason
+                .clone()
+                .unwrap_or_else(|| format!("{} was to host them and failed", h.name));
+            let dot = if msg.ends_with('.') { "" } else { "." };
+            cx.find("engine-host-failed", Level::Problem, format!("{msg}{dot}"));
+        } else if stood_aside(st) && let Some(h) = &ge_host {
+            cx.find("engine-host", Level::Info, format!(
+                "{} stood aside at the last start: {} hosts the Greeneye mods.", e.plugin, h.name));
         } else if stood_aside(st) {
             let n = kind_name(e.kind);
             cx.find("own-loader", Level::Problem, format!(
@@ -4404,7 +4421,11 @@ pub fn build(input: &ReportInput) -> Report {
         cx.find("sf-startup-skipped", Level::Warning, format!("{}.", s.text()));
     }
     let aside: Vec<ModKind> = engines.iter()
-        .filter(|e| current(e, &earlier).is_some_and(|st| stood_aside(st) && handoff(e.kind, st).is_none()))
+        .filter(|e| current(e, &earlier).is_some_and(|st| {
+            stood_aside(st)
+                && handoff(e.kind, st).is_none()
+                && !(e.kind == ModKind::Greeneye && crate::native_hosts::state_host(st).is_some())
+        }))
         .map(|e| e.kind).collect();
     // a plugin that says it did not stand aside, in a state file of the last start (boot.json's time or later)
     // of the last start: the process boot.json names (kiln-greeneye writes its pid; it writes before boot.json, so the
@@ -6731,13 +6752,28 @@ fn check_loaders_in_folder(cx: &mut Ctx, proxies: &[crate::engines::ProxySlot], 
     }
 }
 
-/// Mods in the game folder the active profile does not load (drop-ins switched off, an engine the profile manages):
-/// [`crate::found::scan`] over the game's profile.json, the same scan as the launcher's Game folder panel.
-fn check_unlisted(cx: &mut Ctx, install: Option<&GameInstall>, dirs: Option<&DataDirs>, profile: Option<&ProfileFile>) {
-    let (Some(p), Some(install)) = (profile, install) else { return };
+/// The mods in the game folder: [`crate::found::scan`] over the game's profile.json, the same scan as the launcher's
+/// Game folder panel. None without a game or a profile.json.
+fn found_in_game(install: Option<&GameInstall>, dirs: Option<&DataDirs>, profile: Option<&ProfileFile>) -> Option<crate::found::FoundReport> {
+    let (Some(p), Some(install)) = (profile, install) else { return None };
     // without the launcher's data folder (a server's report) no Library copy is known: the scan matches by id only
     let none = DataDirs::at(install.path.join(crate::paths::game::KILN).join(".no-launcher-data"));
-    let found = crate::found::scan(dirs.unwrap_or(&none), install, &profile_view(p));
+    Some(crate::found::scan(dirs.unwrap_or(&none), install, &profile_view(p)))
+}
+
+/// Mods that are on and change the game outside Kiln (crate::outside_mods): support sees them at once.
+fn check_outside_mods(cx: &mut Ctx, install: Option<&GameInstall>, dirs: Option<&DataDirs>, profile: Option<&ProfileFile>, found: Option<&crate::found::FoundReport>) {
+    let Some(install) = install else { return };
+    let names = crate::outside_mods::in_game(dirs, &install.path, profile, found);
+    if !names.is_empty() {
+        cx.find("outside-mods", Level::Warning, crate::outside_mods::text(&names));
+    }
+}
+
+/// Mods in the game folder the active profile does not load (drop-ins switched off, an engine the profile manages), of
+/// [`found_in_game`].
+fn check_unlisted(cx: &mut Ctx, install: Option<&GameInstall>, profile: Option<&ProfileFile>, found: Option<&crate::found::FoundReport>) {
+    let (Some(p), Some(install), Some(found)) = (profile, install, found) else { return };
     // Kiln not installed: the not-installed finding says what to do
     if !found.kiln_installed {
         return;

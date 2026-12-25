@@ -421,7 +421,7 @@
         "native/services/ui/ui.cpp:1168-1170",
         "native/services/ui/owner_retire.cpp:35-40",
         "native/services/ui/hud_panels.h:31-38",
-        "native/core/src/api.cpp:440-443",
+        "native/core/src/api.cpp:441-444",
         "managed/services/Kiln.Ui/UiHudNativePanels.cs:74-82"
       ],
       "confidence": "checked",
@@ -1926,17 +1926,17 @@
         {
           "symbol": "ui/ActionHints",
           "mode": "steer",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:486"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:489"
         },
         {
           "symbol": "ui/ActionHint",
           "mode": "observe",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:482"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:485"
         },
         {
           "symbol": "ui/ActionHintCopied",
           "mode": "steer",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:449"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:451"
         }
       ],
       "writes": [
@@ -1952,7 +1952,7 @@
             "ui/hint.text",
             "ui/hint.text_flag"
           ],
-          "at": "native/core/src/services/ui_native_gamehud.cpp:247"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:248"
         },
         {
           "what": "Kiln's binding written into ActionHint's own stack copy of the action's binding record (rbp + ui/hint.copy) for one of Kiln's entries; the game's binding table is never written",
@@ -1974,7 +1974,7 @@
             "ui/hintkey.mouse_code",
             "ui/hintkey.pad_code"
           ],
-          "at": "native/core/src/services/ui_native_gamehud.cpp:280"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:282"
         }
       ],
       "api": [
@@ -1984,7 +1984,7 @@
       "evidence": [
         "sigdb/symbols/client.d/ui-game-hud.json:1",
         "native/core/src/services/ui_native_gamehud.cpp:152-196",
-        "native/core/src/services/ui_native_gamehud.cpp:251-303",
+        "native/core/src/services/ui_native_gamehud.cpp:252-304",
         "native/core/src/services/ui_gamehud_core.h:1"
       ],
       "confidence": "guess",
@@ -2001,17 +2001,17 @@
         {
           "symbol": "ui/UiScopeOpen",
           "mode": "observe",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:351"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:353"
         },
         {
           "symbol": "ui/UiScopeClose",
           "mode": "steer",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:341"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:343"
         },
         {
           "symbol": "ui/GameUiFrame",
           "mode": "observe",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:348"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:350"
         }
       ],
       "writes": [
@@ -2047,7 +2047,7 @@
       ],
       "evidence": [
         "sigdb/symbols/client.d/ui-game-hud-parts.json:1",
-        "native/core/src/services/ui_native_gamehud.cpp:292",
+        "native/core/src/services/ui_native_gamehud.cpp:294",
         "native/core/src/services/ui_gamehud_parts_core.h:567",
         "native/core/src/services/ui_gamehud_parts_core.h:611",
         "native/core/tests/ui_game_hud_parts_sigdb_test.py:1"
@@ -2071,12 +2071,12 @@
         {
           "symbol": "ui/UiScopeOpen",
           "mode": "observe",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:351"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:353"
         },
         {
           "symbol": "ui/UiScopeClose",
           "mode": "steer",
-          "at": "native/core/src/services/ui_native_gamehud.cpp:341"
+          "at": "native/core/src/services/ui_native_gamehud.cpp:343"
         }
       ],
       "writes": [
@@ -2696,12 +2696,12 @@
       "writes": [
         {
           "what": "the entity's highlight state written",
-          "at": "native/services/ui/outline.cpp:704"
+          "at": "native/services/ui/outline.cpp:740"
         }
       ],
       "evidence": [
-        "native/services/ui/outline.cpp:163",
-        "native/services/ui/outline.cpp:704"
+        "native/services/ui/outline.cpp:179",
+        "native/services/ui/outline.cpp:740"
       ],
       "confidence": "guess",
       "note": "an entity's model outlined with the game's highlight (kiln.render v2)"
@@ -2763,7 +2763,7 @@
         ]
       },
       "evidence": [
-        "native/services/ui/outline.cpp:718",
+        "native/services/ui/outline.cpp:754",
         "managed/services/Kiln.Ui/UiCapabilities.cs:195"
       ],
       "confidence": "guess",
@@ -2880,7 +2880,7 @@
             "outline/data.tint_sp",
             "outline/data.glow_sp"
           ],
-          "at": "native/services/ui/model_colors.cpp:128"
+          "at": "native/services/ui/model_colors.cpp:167"
         }
       ],
       "api": [
@@ -2890,13 +2890,13 @@
         "KilnRenderApi.model_colors_status"
       ],
       "evidence": [
-        "native/services/ui/model_colors.cpp:128",
-        "native/services/ui/model_colors.cpp:290",
-        "native/services/ui/model_colors.cpp:337",
+        "native/services/ui/model_colors.cpp:167",
+        "native/services/ui/model_colors.cpp:361",
+        "native/services/ui/model_colors.cpp:498",
         "native/services/ui/model_colors_core.h:1"
       ],
       "confidence": "checked",
-      "note": "tint and glow of one entity's own model (0.2.0-dev.33.28): shares mesh_glow's one upload tap; a client program wrap after dynamic_render_model finds which instance an entity draws. Verified statically on 6 archived client builds (26430625..27410447); not yet seen in the game."
+      "note": "tint and glow of one entity's own model (0.2.0-dev.33.28): shares mesh_glow's one upload tap; client program wraps after dynamic_render_model and move_model and before pose_model_2 find which instance an entity draws. Verified statically on 6 archived client builds (26430625..27410447); not yet seen in the game."
     },
     "upscale.swap": {
       "kind": "sigdb-feature",

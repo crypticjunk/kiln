@@ -72,6 +72,7 @@ enum: PendingContent, Applied, Refused, Removed
 - `GameName { get; } -> string` — The debug name it has in the game: what `Content.Items.Get`, `Items.Give` and data packs take.
 - `Guid { get; } -> Guid` — The GUID of what it became in the game (an item, a buff).
 - `Id { get; } -> uint` — The game's id of it (FNV-1a of the GUID).
+- `LeftOut { get; } -> string?` `0.2.77` — Why Kiln left this block out: it needs a block that is broken, or cooked files that aren't there.
 - `Mod { get; } -> string` — The mod that defined it.
 - `Name { get; } -> string` — The block's name in that mod.
 
@@ -135,6 +136,7 @@ enum: PendingContent, Applied, Refused, Removed
 - `static Define(string name, BuildingMaterialPoolBlock block, DefinitionRegistrationOptions options) -> DefinitionRegistrationResult` `0.2.4` — Returns whether a pool is in the served boot table, durably accepted for the next start, or refused.
 - `static Define(string name, CreatureVisualBlock block) -> CreatureVisualHandle` `0.2.58` — Defines one reusable visual template.
 - `static Define(string name, DialogueBlock block) -> DialogueHandle` — Defines a dialogue as the calling mod's.
+- `static Define(string name, GuideBlock block) -> GuideHandle` `1.0.0` — Defines a journal guide as the calling mod's: `Guides.Define` gets what it lowers to.
 - `static Define(string name, LootTableBlock block) -> LootTableHandle` — Defines a loot table as the calling mod's.
 - `static Define(string name, MaterialBlock block) -> MaterialBlockHandle` — Defines a material as the calling mod's.
 - `static Define(string name, MaterialTweakBlock block) -> TableBlockHandle<MaterialTweakBlock>` — Changes a game material in place, as the calling mod's.
@@ -441,6 +443,3 @@ enum: None, VeryLight, Light, Medium, Heavy, Boss `0.2.56`, LongStun `0.2.56`, T
 - `Name { get; } -> string?` — The block's name, when the reference has one.
 
 ## IDeliveryBlock — How a spell, an attack or an ability reaches what it affects: `ProjectileBlock`, `SelfBlock`, `AroundBlock`, `ConeBlock`, `BeamBlock`, `ZoneBlock`, `ChainBlock`...
-
-## IPremade — Premade instances that JSON names by `IPremade.Key`.
-- `Key { get; } -> string` — The name JSON uses for this premade.

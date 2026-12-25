@@ -52,7 +52,7 @@ rules! {
     CLIENTS_SKILLS = "KL207", "clients-skills", Error, "game-tree nodes need \"clients\": \"mod\" (a talent tree needs it for its screen)";
     MANIFEST_REFUSED = "KL209", "manifest-refused", Error, "a manifest Kiln.Host (or the native loader) refuses";
     NATIVE_PREFIX = "KL208", "native-prefix", Warning, "a Kiln native named after another mod id";
-    CLIENTS_QUESTS = "KL210", "clients-quests", Error, "a quest in the game's own journal needs \"clients\": \"mod\"";
+    CLIENTS_QUESTS = "KL210", "clients-quests", Error, "a quest or a guide in the game's own journal needs \"clients\": \"mod\"";
     CLIENTS_VFX = "KL211", "clients-vfx", Error, "a new VFX or material needs \"clients\": \"mod\"";
     LOCALE_KEY = "KL212", "locale-key", Warning, "a locale file lacks texts the English file has, or has a key English lacks";
     REGISTRY_CLIENTS = "KL213", "registry-clients", Warning, "a registry-only pack's client requirement differs from its fields";
@@ -82,6 +82,7 @@ rules! {
     VFX_FLIPBOOK = "KL324", "vfx-flipbook", Warning, "a flipbook grid its PNG cannot divide into";
     VFX_UNTEXTURED = "KL325", "vfx-untextured", Warning, "an additive sprite with no texture: it draws the game's soft round glow (a hard white square before 0.2.0-dev.32.37)";
     VFX_HOOK_KILN = "KL326", "vfx-hook-kiln", Warning, "a hook module of ABI 2 in a mod that still loads on a Kiln older than 0.2.0-dev.33.28, which draws its particles without the hook";
+    BLOCK_COOK = "KL327", "block-cook", Error, "a model file or clip an animation or body block names that is not there: its cook fails, and a player's game goes on without the block";
     MATERIAL_BUDGET = "KL330", "material-budget", Error, "more new building materials than the game has ids for";
     MATERIAL_COUNT = "KL331", "material-count", Warning, "a mod with many building materials, which every mod shares room for";
     MATERIAL_REF = "KL332", "material-reference", Warning, "a game material the catalog does not have";

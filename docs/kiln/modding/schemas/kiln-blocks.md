@@ -44,6 +44,7 @@ A mod's blocks: spells, weapons, wands, armor, items, stations, statuses, effect
 | `doors` | object |  | Doors: they open and close for whoever uses them, and paths and water follow them. |
 | `effects` | object |  | What happens: the same effect plugs in everywhere. |
 | `format` | `1` | yes |  |
+| `guides` | object |  | Tutorial-style and lore-style journal guides built into the game's journal at boot (since 1.0). Needs "clients": "mod". |
 | `hair` | object |  | Hair styles: worn looks on the head. A look with files of the mod's own needs "clients": "mod". |
 | `hudLines` | object |  | Lines of text on the game's screen with values in them, a condition and a refresh rate. Needs "clients": "mod". |
 | `interactions` | object |  | Parts: what happens when a player uses a placed thing. Use one by name in onInteract. |
@@ -1059,6 +1060,39 @@ Type: `"none"` \| `"veryLight"` \| `"light"` \| `"medium"` \| `"heavy"` \| `"bos
 ## guid
 
 Type: string
+
+## guide
+
+A tutorial-style or lore-style journal guide in the game's native journal (since 1.0). Players need the mod (clients "mod").
+
+| Key | Type | Required | Notes |
+|---|---|---|---|
+| `category` | [guideCategory](#guidecategory) |  |  |
+| `kind` | `"tutorial"` \| `"lore"` |  |  |
+| `knowledge` | string |  | min length 1 |
+| `pages` | array of [guidePage](#guidepage) | yes | min items 1 |
+| `priority` | integer |  | min 0 |
+| `scope` | `"player"` \| `"world"` |  |  |
+| `title` | `kiln-quests.schema.json text` | yes |  |
+| `unlock` | `"start"` \| `"code"` \| `"knowledge"` |  |  |
+
+## guideCategory
+
+Lore category for a lore guide: a string id ("0x...", a GUID, a local custom category id, or "mod:id") or a custom category object {"id", "title", ...}. An object without a title names a category, like the string.
+
+Type: string or object
+
+## guidePage
+
+| Key | Type | Required | Notes |
+|---|---|---|---|
+| `id` | `kiln-quests.schema.json id` | yes |  |
+| `itemIcon` | string |  | Optional item thumbnail in the Document Reader's item box (an item block of this mod by name, another's as "mod:name", a "0x..." item id, or a GUID; not a game item's name). min length 1 |
+| `knowledge` | string |  | min length 1 |
+| `text` | `kiln-quests.schema.json text` | yes |  |
+| `title` | `kiln-quests.schema.json text` |  |  |
+| `unlock` | `"inherit"` \| `"start"` \| `"code"` \| `"knowledge"` |  |  |
+| `voice` | string |  | min length 1 |
 
 ## hair
 
@@ -2162,7 +2196,7 @@ A buff or debuff, shown in the game's buff bar. It lasts its seconds, or while a
 |---|---|---|---|
 | `absorbs` | object |  | A shield (since 0.2.0-dev.32.37): damage whoever has it takes comes out of this pool first, until it is used up or the status ends. |
 | `breakOnAction` | boolean |  | Since 0.2.0-dev.32.37: the status ends when whoever has it attacks, casts, uses an item or their special ability, or deals a hit (not the action that applied it). |
-| `controls` | `"none"` \| `"root"` \| `"stun"` |  | Since 0.2.0-dev.32.37: root (no moving: move-speed -1) or stun (a creature stands and does nothing; a player is rooted). |
+| `controls` | `"none"` \| `"root"` \| `"stun"` |  | Since 0.2.0-dev.32.37: root (no moving: move-speed -1) or stun (a creature stands and does nothing; since 1.0.0 a player's actions are also held and cut unless stunPlayers is false). |
 | `description` | string |  |  |
 | `icon` | string |  | The icon, when it is not the look's: a game status by its id, whose icon it takes, or a PNG in the mod's folder (square, 256x256 as the game's; then clients "mod"). |
 | `invisible` | boolean |  | Since 0.2.0-dev.32.37. Hides the player on every client, including their own, for the duration of the status. Add shelter to prevent enemies from targeting them. |
@@ -2180,6 +2214,7 @@ A buff or debuff, shown in the game's buff bar. It lasts its seconds, or while a
 | `shelter` | boolean |  | Since 0.2.0-dev.32.37: a player who has it is no one's target while it lasts (Combat.Shelter: enemies lose track of them, and no creature's hit or debuff lands). |
 | `stunDiminish` | object |  | With controls: stun, diminishing returns: each stun within window seconds of a creature's earlier ones lasts factor times the one before. Since 0.2.0-dev.32.37. |
 | `stunImmune` | `"none"` \| `"boss"` \| `"elite"` |  | With controls: stun, who shrugs it off: bosses, or elites and bosses; the status ends as it starts on them. Since 0.2.0-dev.32.37. |
+| `stunPlayers` | boolean |  | With controls: stun, whether the stun also holds a player's actions until it ends (moving, gliding, dodging, building, attacking, casting, blocking and using items; what is running is cut), after the game's trap stagger (about 1.1 s) as it starts. Default: true in a mod made for mod API 1.0.0 or later, false in one made for 0.x (the player is only rooted). Since 1.0.0. |
 | `tags` | array of [buffTag](#bufftag) |  | What kind of status it is (since 0.2.0-dev.32.37): what cleanses and Abilities.RemoveBuffsTagged take off. |
 | `texts` | [texts](#texts) |  | Its name and description per language (fr, de, pt-BR, ...), shown in the buff bar in each player's game language; a language without a text shows name and description (English). A description in a language needs description too. Since 0.2.0-dev.33.23. |
 | `tickEvery` | number |  | Seconds between onTick (default 1). |

@@ -206,6 +206,16 @@
         "$ref": "#/$defs/dialogue"
       }
     },
+    "guides": {
+      "type": "object",
+      "description": "Tutorial-style and lore-style journal guides built into the game's journal at boot (since 1.0). Needs \"clients\": \"mod\".",
+      "propertyNames": {
+        "$ref": "kiln-quests.schema.json#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/guide"
+      }
+    },
     "windows": {
       "type": "object",
       "description": "Windows and screens of rows: text, values, buttons, toggles and sliders on the mod's config. Drawn by each player's game from the mod's own file, so needs \"clients\": \"mod\"; on a dedicated server checked and kept, nothing drawn.",
@@ -959,7 +969,8 @@
             "color": { "type": "string", "description": "The colour of what is left of the pool on its holder's health bars: #rrggbb, #rrggbbaa or a name (white, black, gray, red, green, yellow, orange, cyan). Default a pale ice blue, #aadcff (since 0.2.0-dev.32.37)." }
           }
         },
-        "controls": { "enum": ["none", "root", "stun"], "description": "Since 0.2.0-dev.32.37: root (no moving: move-speed -1) or stun (a creature stands and does nothing; a player is rooted)." },
+        "controls": { "enum": ["none", "root", "stun"], "description": "Since 0.2.0-dev.32.37: root (no moving: move-speed -1) or stun (a creature stands and does nothing; since 1.0.0 a player's actions are also held and cut unless stunPlayers is false)." },
+        "stunPlayers": { "type": "boolean", "description": "With controls: stun, whether the stun also holds a player's actions until it ends (moving, gliding, dodging, building, attacking, casting, blocking and using items; what is running is cut), after the game's trap stagger (about 1.1 s) as it starts. Default: true in a mod made for mod API 1.0.0 or later, false in one made for 0.x (the player is only rooted). Since 1.0.0." },
         "invisible": { "type": "boolean", "description": "Since 0.2.0-dev.32.37. Hides the player on every client, including their own, for the duration of the status. Add shelter to prevent enemies from targeting them." },
         "shelter": { "type": "boolean", "description": "Since 0.2.0-dev.32.37: a player who has it is no one's target while it lasts (Combat.Shelter: enemies lose track of them, and no creature's hit or debuff lands)." },
         "breakOnAction": { "type": "boolean", "description": "Since 0.2.0-dev.32.37: the status ends when whoever has it attacks, casts, uses an item or their special ability, or deals a hit (not the action that applied it)." },
@@ -2016,7 +2027,7 @@
     },
     "animClip": {
       "description": "What a state plays: a glTF animation's name, or { \"clip\": name, ... }, or { \"blend\": ... }.",
-      "oneOf": [{"type": "string", "minLength": 1}, {"type": "object", "additionalProperties": false, "anyOf": [{"required": ["clip"]}, {"required": ["blend"]}], "properties": {"clip": {"type": "string", "minLength": 1, "description": "The glTF animation."}, "blend": {"$ref": "#/$defs/animBlend"}, "speed": {"type": "number", "description": "Faster above 1.", "exclusiveMinimum": 0}, "loop": {"type": "boolean"}, "then": {"type": "string", "description": "The state it moves on to when its clip ends."}, "rootMotion": {"type": "boolean"}, "blendIn": {"type": "number", "description": "Seconds it blends in over.", "minimum": 0}, "blendCurve": {"enum": ["Linear", "SmoothStep", "SmootherStep", "CubicInOut", "QuinticInOut", "SineIn", "SineOut", "CubicIn", "CubicOut", "QuinticIn", "QuinticOut", "ExponentialIn", "ExponentialOut"], "description": "How the weight of the fade into this state goes over blendIn. Default Linear."}, "sync": {"type": "boolean", "description": "Begins as far through its clip as the state before it was. Default false."}, "timed": {"type": "boolean", "description": "On a state of \"states\": the server's clock says where in its clip it is. Only for a state that a sequence declared with ActorAnimations.DefineTimedSequence plays; one clip, no speed, then or rootMotion."}, "reference": {"type": "string", "description": "On hit: the animation its pose is relative to."}, "bones": {"type": "array", "items": {"type": "string"}}, "events": {"type": "array", "items": {"type": "object"}, "description": "Events on the clip's timeline, written into the clip: {\"at\": seconds, ...} with sound, vfx, foot, noise or ground. Loads since 0.2.0-dev.33.28."}}}]
+      "oneOf": [{"type": "string", "minLength": 1}, {"type": "object", "additionalProperties": false, "anyOf": [{"required": ["clip"]}, {"required": ["blend"]}], "properties": {"clip": {"type": "string", "minLength": 1, "description": "The glTF animation."}, "blend": {"$ref": "#/$defs/animBlend"}, "speed": {"type": "number", "description": "Faster above 1.", "exclusiveMinimum": 0}, "loop": {"type": "boolean"}, "then": {"type": "string", "description": "The state it moves on to when its clip ends."}, "rootMotion": {"type": "boolean"}, "blendIn": {"type": "number", "description": "Seconds it blends in over.", "minimum": 0}, "blendCurve": {"enum": ["Linear", "SmoothStep", "SmootherStep", "CubicInOut", "QuinticInOut", "SineIn", "SineOut", "CubicIn", "CubicOut", "QuinticIn", "QuinticOut", "ExponentialIn", "ExponentialOut"], "description": "How the weight of the fade into this state goes over blendIn. Default Linear."}, "sync": {"type": "boolean", "description": "Takes over the place in the stride: begins as far through its clip as the state before it was. While the two are faded neither moves on, so use it with blendIn 0 or very short (under about 0.1). Default false."}, "timed": {"type": "boolean", "description": "On a state of \"states\": the server's clock says where in its clip it is. Only for a state that a sequence declared with ActorAnimations.DefineTimedSequence plays; one clip, no speed, then or rootMotion."}, "reference": {"type": "string", "description": "On hit: the animation its pose is relative to."}, "bones": {"type": "array", "items": {"type": "string"}}, "events": {"type": "array", "items": {"type": "object"}, "description": "Events on the clip's timeline, written into the clip: {\"at\": seconds, ...} with sound, vfx, foot, noise or ground. Loads since 0.2.0-dev.33.28."}}}]
     },
     "animBlend": {
       "type": "object",
@@ -4646,6 +4657,144 @@
             "$ref": "kiln-quests.schema.json#/$defs/text"
           },
           "description": "Replaces the line between topics."
+        }
+      }
+    },
+    "guideCategory": {
+      "description": "Lore category for a lore guide: a string id (\"0x...\", a GUID, a local custom category id, or \"mod:id\") or a custom category object {\"id\", \"title\", ...}. An object without a title names a category, like the string.",
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "$ref": "kiln-quests.schema.json#/$defs/text"
+            },
+            "art": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pivot": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "The tile art's pivot [x, y]. Not given: the copied art's own, or [0.5, 0.5] with a texture of your own."
+            },
+            "scale": {
+              "type": "number",
+              "description": "The tile art's scale. Not given: the copied art's own, or 1 with a texture of your own."
+            }
+          }
+        }
+      ]
+    },
+    "guidePage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "kiln-quests.schema.json#/$defs/id"
+        },
+        "title": {
+          "$ref": "kiln-quests.schema.json#/$defs/text"
+        },
+        "text": {
+          "$ref": "kiln-quests.schema.json#/$defs/text"
+        },
+        "itemIcon": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional item thumbnail in the Document Reader's item box (an item block of this mod by name, another's as \"mod:name\", a \"0x...\" item id, or a GUID; not a game item's name)."
+        },
+        "voice": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unlock": {
+          "enum": [
+            "inherit",
+            "start",
+            "code",
+            "knowledge"
+          ]
+        },
+        "knowledge": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "guide": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "pages"
+      ],
+      "description": "A tutorial-style or lore-style journal guide in the game's native journal (since 1.0). Players need the mod (clients \"mod\").",
+      "properties": {
+        "title": {
+          "$ref": "kiln-quests.schema.json#/$defs/text"
+        },
+        "kind": {
+          "enum": [
+            "tutorial",
+            "lore"
+          ]
+        },
+        "scope": {
+          "enum": [
+            "player",
+            "world"
+          ]
+        },
+        "category": {
+          "$ref": "#/$defs/guideCategory"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unlock": {
+          "enum": [
+            "start",
+            "code",
+            "knowledge"
+          ]
+        },
+        "knowledge": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/guidePage"
+          }
         }
       }
     },

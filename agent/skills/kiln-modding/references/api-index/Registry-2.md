@@ -75,7 +75,7 @@
 - `Id { get; init; } -> string` — Canonical function ID.
 - `OverrideCount { get; init; } -> int` — Active override subscribers.
 - `Side { get; init; } -> string` — Process side (`"server"`, `"client"`, or `"both"`).
-- `Stability { get; init; } -> string` — Access tier.
+- `Stability { get; init; } -> string` — Informational stability tier.
 - `State { get; init; } -> string` — Runtime state (`"unresolved"`, `"resolved"`, `"hooked"`, `"faulted"`, or `"unavailable"`).
 - `SubscriberCount { get; init; } -> int` — Active hook registrations.
 
@@ -304,6 +304,7 @@ enum: ShroudRoot, ElixirWell
 - `Registry { get; } -> string` — The registry's name.
 
 ## Registry.LoreNote `1.0.0` — One lore note of the game: what it shows now, what the game's own says, and which mod changed it.
+- `CategoryId { get; } -> uint` — The journal category the page is listed under, a tile of the Lore tab: what `GuideCategoryDefinition.FromGame`...
 - `Collection { get; } -> string` — The title of the journal collection the page is in; empty for a note only an object in the world holds.
 - `DisplayName { get; } -> string` — The title without markup, for a list or a log line: what the note shows now, else a name made from its id.
 - `DisplayNameSource { get; } -> DisplayNameSource` — Where `LoreNote.DisplayName` comes from.
