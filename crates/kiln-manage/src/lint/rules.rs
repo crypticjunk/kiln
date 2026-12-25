@@ -3005,11 +3005,18 @@ fn blocks(out: &mut Out, m: &LMod, code: &Code, cat: Option<&Catalog>) {
                     quest_items(s, &mut item_names);
                 }
             }
-            // the item whose icon a guide's page shows
+            // the item whose icon a guide's page shows: the journal is built before the game's item names are there, so no game item by name
             for g in r.get("guides").and_then(Node::as_object).into_iter().flatten() {
                 for icon in g.value.get("pages").and_then(Node::as_array).into_iter().flatten().filter_map(|p| p.get("itemIcon")) {
-                    if let Some(text) = icon.as_str() {
-                        item_names.push((text.to_string(), icon.span));
+                    let Some(name) = icon.as_str() else { continue };
+                    if name.contains(':') || name.starts_with("0x") || is_guid(name) || code.mentions(name) {
+                        continue;
+                    }
+                    let takes = "\"itemIcon\" takes an item block, an item's \"0x...\" id or its GUID, and no game item's name (Kiln.Blocks refuses the guide at load)";
+                    match known.get(name) {
+                        Some(kind) if SECTIONS.iter().any(|(s, k)| k == kind && ITEM_SECTIONS.contains(s)) => {}
+                        Some(other) => out.push(Diagnostic::new(&f.display, codes::BLOCK_REF, icon.span, &format!("\"{name}\" is {} {other} block; {takes}", a_or_an(other)))),
+                        None => out.push(Diagnostic::new(&f.display, codes::BLOCK_REF, icon.span, &format!("no item block \"{name}\" in this mod's blocks/*.json or code; {takes}"))),
                     }
                 }
             }

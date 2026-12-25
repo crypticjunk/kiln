@@ -859,13 +859,18 @@ fn a_guide_or_page_defined_twice_is_said_once() {
     assert_eq!(f.iter().filter(|(_, c, _, m)| c == "KL305" && m.contains("guide start: page \"a\" twice")).count(), 1, "{f:?}");
 }
 
-/// A page's "itemIcon" is an item like any other field that names one: a typo is said, a game item and the mod's own are not.
+/// A page's "itemIcon" is an item block, an id or a GUID: the journal is built before the game's item names are there.
 #[test]
 fn a_guide_pages_item_icon_is_checked() {
     let page = |icon: &str| {
-        format!(r#"{{"format":1,"weapons":{{"gem":{{"name":"Gem"}}}},"guides":{{"start":{{"title":"S","pages":[{{"id":"a","title":"A","text":"1","itemIcon":"{icon}"}}]}}}}}}"#)
+        format!(r#"{{"format":1,"weapons":{{"gem":{{"name":"Gem"}}}},"containers":{{"chest":{{"name":"Chest"}}}},"statuses":{{"chill":{{"name":"Chill"}}}},"guides":{{"start":{{"title":"S","pages":[{{"id":"a","title":"A","text":"1","itemIcon":"{icon}"}}]}}}}}}"#)
     };
     let of = |icon: &str| guide_findings("icon", "mod", &[("blocks/a.json", &page(icon))]).into_iter().filter(|(.., m)| m.contains(&format!("\"{icon}\""))).collect::<Vec<_>>();
-    assert_eq!(of("gemm").len(), 1);
-    assert!(of("gem").is_empty() && of("Weapon_Fixture_Sword").is_empty() && of("other:gem").is_empty());
+    for wrong in ["gemm", "Weapon_Fixture_Sword", "chill"] {
+        let f = of(wrong);
+        assert!(f.len() == 1 && f[0].1 == "KL314" && f[0].3.contains("itemIcon"), "{wrong}: {f:?}");
+    }
+    for right in ["gem", "chest", "other:gem", "0x11223344", "11111111-2222-4333-8444-555555555555"] {
+        assert!(!of(right).iter().any(|(_, c, ..)| c == "KL314"), "{right}: {:?}", of(right));
+    }
 }
