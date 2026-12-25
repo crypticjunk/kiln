@@ -94,14 +94,13 @@ Kiln.CirclePhase.Fighting = 2 -> Kiln.CirclePhase
 Kiln.CirclePhase.None = 0 -> Kiln.CirclePhase
 Kiln.CirclePhase.Waiting = 3 -> Kiln.CirclePhase
 Kiln.CircleResult
-Kiln.CircleResult.Accepted.get -> bool
-Kiln.CircleResult.Accepted.init -> void
-Kiln.CircleResult.CircleResult() -> void
-Kiln.CircleResult.CircleResult(bool Accepted, string! Reason) -> void
-Kiln.CircleResult.Deconstruct(out bool Accepted, out string! Reason) -> void
+Kiln.CircleResult.Ok.get -> bool
+Kiln.CircleResult.Ok.init -> void
+Kiln.CircleResult.CircleResult(bool Ok, string? Reason) -> void
+Kiln.CircleResult.Deconstruct(out bool Ok, out string? Reason) -> void
 Kiln.CircleResult.DisplayName.get -> string!
-Kiln.CircleResult.Equals(Kiln.CircleResult other) -> bool
-Kiln.CircleResult.Reason.get -> string!
+Kiln.CircleResult.Equals(Kiln.CircleResult? other) -> bool
+Kiln.CircleResult.Reason.get -> string?
 Kiln.CircleResult.Reason.init -> void
 Kiln.CircleState
 Kiln.CircleState.<Clone>$() -> Kiln.CircleState!
@@ -150,8 +149,8 @@ static Kiln.CircleOrder.Of(Kiln.EntityId target) -> Kiln.CircleOrder!
 static Kiln.CircleOrder.Of(Kiln.WorldPosition center) -> Kiln.CircleOrder!
 static Kiln.CircleOrder.operator !=(Kiln.CircleOrder? left, Kiln.CircleOrder? right) -> bool
 static Kiln.CircleOrder.operator ==(Kiln.CircleOrder? left, Kiln.CircleOrder? right) -> bool
-static Kiln.CircleResult.operator !=(Kiln.CircleResult left, Kiln.CircleResult right) -> bool
-static Kiln.CircleResult.operator ==(Kiln.CircleResult left, Kiln.CircleResult right) -> bool
+static Kiln.CircleResult.operator !=(Kiln.CircleResult? left, Kiln.CircleResult? right) -> bool
+static Kiln.CircleResult.operator ==(Kiln.CircleResult? left, Kiln.CircleResult? right) -> bool
 static Kiln.CircleState.operator !=(Kiln.CircleState? left, Kiln.CircleState? right) -> bool
 static Kiln.CircleState.operator ==(Kiln.CircleState? left, Kiln.CircleState? right) -> bool
 ~override Kiln.CircleResult.Equals(object obj) -> bool
