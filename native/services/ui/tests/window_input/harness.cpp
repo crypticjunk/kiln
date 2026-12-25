@@ -44,6 +44,8 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +53,7 @@
 #include "key_names.h"
 #define DIRECTINPUT_VERSION 0x0800
 #include "dinput_pad.h"
+#include "services/kiln_caps.h"
 #include "services/kiln_client.h"
 #include "services/kiln_hooks.h"
 #include "services/kiln_ui_input.h"
@@ -79,12 +82,14 @@ void vk_display_message(HWND, uint32_t, uint64_t) {}  // vk.cpp: Kiln's looks fo
 std::atomic<HWND> g_hwnd{nullptr};  // input_poll_window's (drawing off); never called here
 thread_local CallbackLifetime* t_callback = nullptr;
 int g_errors = 0;
+std::atomic<int> g_pads_later{0};  // kiln.log says that the DualSense's hook is not there yet (dinput_pad_install)
 void logf(int, const char* fmt, ...) {
     char b[1024];
     va_list a;
     va_start(a, fmt);
     std::vsnprintf(b, sizeof b, fmt, a);
     va_end(a);
+    if (std::strstr(b, "a DualSense does not reach Kiln's screens and mods yet")) ++g_pads_later;
     std::printf("KILN: %s\n", b);
 }
 void set_error(const char* fmt, ...) {
@@ -3529,6 +3534,7 @@ struct PadCore {
     uintptr_t target = 0;
     KilnMidFn fn = nullptr;
     int installs = 0;
+    std::vector<std::string> rows;  // what was reported to kiln.caps: "<name> <state> <reason> <text>"
 } g_core;
 bool KILN_CALL core_feature(KilnStr name) {
     return g_core.feature && std::string(name.ptr, name.len) == "ui.pad_input.dinput";
@@ -3549,14 +3555,24 @@ KilnResult KILN_CALL core_mid(KilnOwner, uintptr_t target, const KilnHookOrder* 
     g_core.fn = fn;
     return g_core.answer;
 }
+KilnResult KILN_CALL core_report(KilnOwner, KilnStr name, uint32_t state, uint32_t reason, KilnStr text) {
+    g_core.rows.push_back(std::string(name.ptr, name.len) + " " + std::to_string(state) + " " + std::to_string(reason) + " " +
+                          std::string(text.ptr, text.len));
+    return KILN_OK;
+}
 KilnHooksApi g_core_hooks{};
+KilnCapsApi g_core_caps{};
 const void* KILN_CALL core_service(KilnStr name, uint32_t) {
-    return std::string(name.ptr, name.len) == KILN_HOOKS_SERVICE ? &g_core_hooks : nullptr;
+    const std::string n(name.ptr, name.len);
+    if (n == KILN_CAPS_SERVICE) return &g_core_caps;
+    return n == KILN_HOOKS_SERVICE ? &g_core_hooks : nullptr;
 }
 
 void core_with_pads() {
     g_core_hooks.header = {sizeof g_core_hooks, KILN_HOOKS_VERSION};
     g_core_hooks.mid2_checked = &core_mid;
+    g_core_caps.header = {sizeof g_core_caps, KILN_CAPS_VERSION};
+    g_core_caps.report = &core_report;
     g_fake_api = {};
     g_fake_api.size = sizeof g_fake_api;
     g_fake_api.service = &core_service;
@@ -3578,6 +3594,7 @@ void pad_dinput_off() {
     g_core.feature = true;
     kui::dinput_pad_install();
     check(g_core.installs == 0, "dinput off: the feature is missing: no hook, and it is not asked for again");
+    check(g_core.rows.empty(), "dinput off: its capability row is the core's own (%zu reports)", g_core.rows.size());
     KilnUiPadState s{};
     s.size = sizeof s;
     check(kui::input_pad_state(0, &s) == KILN_ERR_UNAVAILABLE, "dinput off: no source yet");
@@ -3588,17 +3605,34 @@ void pad_dinput_off() {
               (s.buttons & 0x1000), "dinput off: XInput's pad is Kiln's as before");
 }
 
+// The game's build has the place, but the hook fails for good ("pad-dinput-fail"): Capabilities says so.
+void pad_dinput_fail() {
+    core_with_pads();
+    g_core.feature = true;
+    g_core.answer = KILN_ERR_INTERNAL;
+    kui::dinput_pad_install();
+    kui::dinput_pad_install();
+    check(g_core.installs == 1, "dinput fail: not tried again (%d)", g_core.installs);
+    const std::string row = "ui.pad_input.dinput " + std::to_string(KILN_CAP_UNAVAILABLE) + " " +
+                            std::to_string(KILN_CAP_REASON_FAULTED) + " the hook failed";
+    check(g_core.rows.size() == 1 && g_core.rows[0].rfind(row, 0) == 0, "dinput fail: the capability row says why:%s",
+          join(g_core.rows).c_str());
+}
+
 // The hook itself: where it goes, a second try after a thread could not be checked, and what it reads from the registers.
 void pad_dinput_hook() {
     core_with_pads();
     g_core.feature = true;
     g_core.answer = KILN_HOOKS_ERR_UNCHECKED;
     kui::dinput_pad_install();
+    kui::dinput_pad_install();
+    check(kui::g_pads_later == 1, "dinput: kiln.log says once that the hook is still to come (%d)", kui::g_pads_later.load());
     g_core.answer = KILN_OK;
     kui::dinput_pad_install();
     kui::dinput_pad_install();
-    check(g_core.installs == 2 && g_core.target == 0x1234, "dinput: a thread not checked: tried again, then hooked once (%d)",
+    check(g_core.installs == 3 && g_core.target == 0x1234, "dinput: a thread not checked: tried again, then hooked once (%d)",
           g_core.installs);
+    check(g_core.rows.empty(), "dinput: a hook still to come is no failure for Capabilities (%zu reports)", g_core.rows.size());
     check(g_core.priority > 0, "dinput: before the hooks of mods at the same place");
     KilnUiPadState s{};
     s.size = sizeof s;
@@ -3853,6 +3887,154 @@ void pad_dinput() {
     kui::keys_unsubscribe(kh);
 }
 
+// A mod's press handler is busy with a controller while another thread polls ("pad-locks <case>", a fresh process each: a
+// case that hangs ends it). The handler may itself wait for the polling thread, so no poll may wait for the handler.
+struct Signal {
+    HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    void set() { SetEvent(h); }
+    void wait() { WaitForSingleObject(h, INFINITE); }
+};
+struct BusyMod {
+    KeyLog log;
+    std::function<void()> then;  // what it does with the next key it gets, once
+};
+bool KILN_CALL busy_key(const KilnUiKey* k, void* user) {
+    auto* mod = static_cast<BusyMod*>(user);
+    const bool keep = key_collect(k, &mod->log);
+    if (const auto then = std::exchange(mod->then, nullptr)) then();
+    return keep;
+}
+
+void pad_locks(int which) {
+    using Lines = std::vector<std::string>;
+    constexpr int kCross = 1, kCircle = 2;
+    constexpr int kA = 0x1000, kB = 0x2000;
+    const std::string a_down = "vk=524 down=1", a_up = "vk=524 down=0", b_down = "vk=525 down=1";
+    check(patch_import("GetProcAddress", reinterpret_cast<void*>(&wine_proc), reinterpret_cast<void**>(&g_real_proc)),
+          "locks: this exe answers as under Wine (no real controller is looked for)");
+    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
+    auto set = m ? reinterpret_cast<void(WINAPI*)(WORD)>(GetProcAddress(m, "KilnFakeXInputSet")) : nullptr;
+    auto plug = m ? reinterpret_cast<void(WINAPI*)(LONG)>(GetProcAddress(m, "KilnFakeXInputConnected")) : nullptr;
+    auto second = m ? reinterpret_cast<void(WINAPI*)(LONG)>(GetProcAddress(m, "KilnFakeXInputSecond")) : nullptr;
+    const auto ex = m ? reinterpret_cast<XPollFn>(GetProcAddress(m, MAKEINTRESOURCEA(100))) : nullptr;
+    check(set && plug && second && ex, "locks: this exe's xinput1_4.dll is the test's");
+    if (!set || !plug || !second || !ex) return;
+    std::thread([which] {
+        Sleep(10000);
+        std::printf("FAIL locks %d: a poll and a mod's press handler wait for each other\n", which);
+        std::fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 1);
+    }).detach();
+    kui::input_hook_xinput();
+    auto poll = [&](DWORD c) {
+        XPad p{};
+        return ex(c, &p) == ERROR_SUCCESS ? static_cast<int>(p.buttons) : -1;
+    };
+    auto state = [](uint32_t c) {
+        KilnUiPadState s{};
+        s.size = sizeof s;
+        kui::input_pad_state(c, &s);
+        return s;
+    };
+    BusyMod mod;
+    KilnHandle kh = 0;
+    check(kui::keys_subscribe(41, &busy_key, &mod, KILN_UI_KEYS_PAD, &kh) == KILN_OK, "locks: a mod's Pad: bindings");
+    auto took = [&] { return std::exchange(mod.log.lines, {}); };
+    poll(0);
+    Signal inside, go;
+    std::thread other;
+    int first = -2, seen = -2;
+    if (which == 1) {
+        // controller 0's press: the mod polls controller 1, while controller 1's press waits for that same mod
+        second(0), poll(1);
+        set(kA), second(kB);
+        mod.then = [&] {
+            inside.set();
+            go.wait();
+            Sleep(200);
+            seen = poll(1);
+        };
+        other = std::thread([&] { first = poll(0); });
+        inside.wait();
+        go.set();
+        const int late = poll(1);
+        other.join();
+        check(seen == 0, "locks: B's press is not decided yet: the mod's own poll does not show it (%d)", seen);
+        check(first == kA && late == kB && took() == Lines{a_down, b_down}, "locks: both presses arrived, once each");
+        check(poll(1) == kB && took().empty(), "locks: and B is held");
+    } else if (which == 2) {
+        // the mod waits for a lock of its own, and the thread that holds it polls the same controller
+        std::mutex own;
+        for (const bool keeps : {false, true}) {
+            mod.log.take_vk = keeps ? 0x20C : 0;
+            set(0), poll(0), took();
+            set(kA);
+            ResetEvent(inside.h);
+            mod.then = [&] {
+                inside.set();
+                std::lock_guard lk(own);
+            };
+            {
+                std::lock_guard lk(own);
+                other = std::thread([&] { first = poll(0); });
+                inside.wait();
+                seen = poll(0);
+            }
+            other.join();
+            check(seen == 0, "locks: the game does not see A before the mod decided (%d)", seen);
+            check(first == (keeps ? 0 : kA) && poll(0) == first && took() == Lines{a_down},
+                  "locks: then A is %s, and one press", keeps ? "the mod's" : "the game's");
+        }
+    } else if (which == 3) {
+        // the controller is unplugged while the mod is busy with its press; the game polls that slot only once then
+        set(kA);
+        mod.then = [&] {
+            inside.set();
+            go.wait();
+        };
+        other = std::thread([&] { first = poll(0); });
+        inside.wait();
+        plug(0);
+        seen = poll(0);
+        go.set();
+        other.join();
+        check(seen == -1 && took() == Lines{a_down, a_up} && !state(0).connected && !state(0).buttons,
+              "locks: unplugged meanwhile: A is let go once the mod is done, without another poll");
+        plug(1);
+        check(poll(0) == kA && took() == Lines{a_down} && state(0).connected, "locks: and it can come back");
+    } else {
+        // a wired DualSense has controller 0, A down; an XInput controller takes it on another thread
+        plug(0), poll(0);
+        PadGame g;
+        g.read({});
+        kui::own_world_poll();  // the game's UI frame
+        g.read({});
+        g.read({kCross});
+        check(took() == Lines{a_down} && state(0).connected, "locks: a DualSense at controller 0");
+        std::mutex own;
+        plug(1);
+        mod.then = [&] {
+            inside.set();
+            std::lock_guard lk(own);
+        };
+        {
+            std::lock_guard lk(own);
+            other = std::thread([&] { first = poll(0); });
+            inside.wait();
+            if (which == 4) g.read({}, DIERR_INPUTLOST);
+            else seen = static_cast<int>(g.read({kCross, kCircle}));
+        }
+        other.join();
+        check(took() == Lines{a_up} && first == 0 && state(0).connected && !state(0).buttons,
+              "locks: A is let go once, and XInput has controller 0");
+        if (which == 5) check(seen == kA, "locks: read meanwhile: A stays the game's, B is not decided yet (%d)", seen);
+        check(g.read({kCross, kCircle}) == static_cast<uint32_t>(kA | kB) && took().empty() && state(1).connected,
+              "locks: the DualSense goes on as controller 1, what is down there is no press");
+    }
+    set(0), second(-1);
+    kui::keys_unsubscribe(kh);
+}
+
 int main(int argc, char** argv) {
     if (!patch_import("GetRawInputData", reinterpret_cast<void*>(&fake_raw), reinterpret_cast<void**>(&g_real_raw))) {
         std::printf("FAIL this exe imports no GetRawInputData to stand in for\n");
@@ -3888,6 +4070,17 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::strcmp(argv[1], "pad-dinput-off") == 0) {
         pad_dinput_off();
         std::printf("pad_dinput_off: %d checks, %d failed\n", g_checks, g_fails);
+        return g_fails ? 1 : 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "pad-dinput-fail") == 0) {
+        pad_dinput_fail();
+        std::printf("pad_dinput_fail: %d checks, %d failed\n", g_checks, g_fails);
+        return g_fails ? 1 : 0;
+    }
+    if (argc == 3 && std::strcmp(argv[1], "pad-locks") == 0) {
+        pad_locks(std::atoi(argv[2]));
+        DestroyWindow(g_win);
+        std::printf("pad_locks %s: %d checks, %d failed\n", argv[2], g_checks, g_fails);
         return g_fails ? 1 : 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "pad-dinput") == 0) {

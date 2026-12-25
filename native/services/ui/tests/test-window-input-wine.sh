@@ -22,3 +22,8 @@ wine "$KILN_OUT/cmake/bin/ui-window-input-test.exe" pad-rumble | tr -d '\r'
 # issue 401: a wired DualSense as the game reads it through DirectInput (a fresh process: its slots start empty)
 wine "$KILN_OUT/cmake/bin/ui-window-input-test.exe" pad-dinput | tr -d '\r'
 wine "$KILN_OUT/cmake/bin/ui-window-input-test.exe" pad-dinput-off | tr -d '\r'
+wine "$KILN_OUT/cmake/bin/ui-window-input-test.exe" pad-dinput-fail | tr -d '\r'
+# and two threads at the controllers while a mod's press handler is busy: a hang ends its process with a FAIL
+bad=0
+for i in 1 2 3 4 5; do wine "$KILN_OUT/cmake/bin/ui-window-input-test.exe" pad-locks $i | tr -d '\r' || bad=1; done
+exit $bad

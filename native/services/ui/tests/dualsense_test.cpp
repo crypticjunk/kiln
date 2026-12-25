@@ -1121,15 +1121,30 @@ int main() {
         m.shutdown();
     }
     {
-        // shutdown and the crash stop: zero reports to every open device, then every port stopped
+        // shutdown and the crash stop: a zero report to every open device whose motors Kiln ran, nothing to the others,
+        // then every port stopped
         FakeTransport t;
         Manager m(&t);
-        t.devices = {usb("\\\\?\\hid#vid_054c&pid_0ce6#1"), usb("\\\\?\\hid#vid_054c&pid_0ce6#2")};
+        const std::string ran = "\\\\?\\hid#vid_054c&pid_0ce6#1", quiet = "\\\\?\\hid#vid_054c&pid_0ce6#2";
+        t.devices = {usb(ran), usb(quiet)};
         m.rescan(0, false, 1000);
+        uint32_t done = 1;
+        CHECK(m.rumble(0, 1.f, 0.f, &done) && !done && m.rumble(0, 0.f, 0.f, &done) && !done);
+        CHECK(m.rumble(1, 0.f, 0.f, &done) && !done);  // a stop alone runs nothing
+        const size_t to_ran = t.ports[ran]->writes.size(), to_quiet = t.ports[quiet]->writes.size();
         m.crash_zero();
-        for (auto& [path, port] : t.ports) CHECK(port->writes.size() == 1 && is_zero_report(port->writes[0]));
+        CHECK(t.ports[ran]->writes.size() == to_ran + 1 && is_zero_report(t.ports[ran]->writes.back()));
+        CHECK(t.ports[quiet]->writes.size() == to_quiet);
+        // its reader failed and it was opened again: still the device Kiln ran
+        m.on_failed(t.tokens[ran], 1, 1100);
+        m.rescan(0, false, 1200);
+        m.rescan(0, false, 1100 + kRetryMs + 1);
+        CHECK(m.open_ports() == 2);
+        const size_t again = t.ports[ran]->writes.size();
         m.shutdown();
-        for (auto& [path, port] : t.ports) CHECK(port->stopped && port->writes.size() == 2 && is_zero_report(port->writes[1]));
+        CHECK(t.ports[ran]->writes.size() == again + 1 && is_zero_report(t.ports[ran]->writes.back()));
+        CHECK(t.ports[quiet]->writes.size() == to_quiet);
+        for (auto& [path, port] : t.ports) CHECK(port->stopped);
         CHECK(m.open_ports() == 0);
         uint32_t res = 0;
         CHECK(m.rumble(0, 1.f, 1.f, &res) && res == 1167);  // the slot is still Ready, nothing open: never written

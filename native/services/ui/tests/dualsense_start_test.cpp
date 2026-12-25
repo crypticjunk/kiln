@@ -209,6 +209,10 @@ int main() {
         g_polled = 1;
         scan_thread(nullptr);
         CHECK(dualsense_place(p, -1, 0) == 1);
+        g_steam = true;  // Steam's overlay came: its XInput pad may be this DualSense, also before the next scan
+        CHECK(dualsense_place(p, 1, 0) == ds::Manager::kNoPlace);
+        g_steam = false;
+        CHECK(dualsense_place(p, 1, 0) == 1);
         reset();
     }
     // No scan here (Wine/Proton): the slot it has, else the lowest one nobody has; none while Steam may present it.
