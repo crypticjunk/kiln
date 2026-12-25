@@ -516,7 +516,7 @@ private:
     Slot slots_[kSlots];
 };
 
-// ---- a joined client: the attack starts the server named (kiln:speed message 7), replaced whole ----
+// ---- a joined client: the attack starts the server named (kiln:speed message 8), replaced whole ----
 class RemoteInstances {
 public:
     static constexpr uint32_t kMax = 4096;

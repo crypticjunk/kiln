@@ -763,6 +763,30 @@ public sealed unsafe class CreatureSpeedStateTests : FakeTableTest
     }
 
     [Fact]
+    public void Starts_nobody_names_again_go_and_the_client_stops_paying_for_them()
+    {
+        _joined = true;
+        Swap(typeof(ActionSpeedState), nameof(ActionSpeedState.IsHosting), (Func<bool>)(() => false));
+        var now = 1_000L;
+        CreatureAttackSpeedRelay.Clock = () => now;
+        CreatureAttackSpeedRelay.OnMessage(new(1, [new(Wolf, 7, 100, 2)]));
+        now += CreatureAttackSpeedRelay.KeepMs / 2;
+        CreatureAttackSpeedRelay.OnMessage(new(1, [new(Troll, 8, 5, 2)]));
+        CreatureAttackSpeedRelay.Tick();
+        Assert.Equal(2, Named().Length);
+        now += CreatureAttackSpeedRelay.KeepMs / 2;
+        CreatureAttackSpeedRelay.Tick();
+        Assert.Equal([(Troll, 8u, 5L, 2f)], Named());
+        now += CreatureAttackSpeedRelay.KeepMs;
+        CreatureAttackSpeedRelay.Tick();
+        Assert.Empty(Named());
+        var calls = CreatureSpeedFake.RemoteCalls;
+        now += CreatureAttackSpeedRelay.KeepMs;
+        CreatureAttackSpeedRelay.Tick();
+        Assert.Equal(calls, CreatureSpeedFake.RemoteCalls);
+    }
+
+    [Fact]
     public void The_client_keeps_as_many_creatures_as_the_native_list_holds()
     {
         _joined = true;

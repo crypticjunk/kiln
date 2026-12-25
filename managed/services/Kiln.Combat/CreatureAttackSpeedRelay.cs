@@ -6,7 +6,8 @@
 // the server and may still be playing its end. The client keeps each creature's last two starts and hands them to
 // kiln.combat.speed (set_remote_creature_instances), which plays exactly those at the named rate. The trigger time is the
 // server's simulation time at the start and replicates with the sequence, so nothing has to prove which body a client's
-// copy is: another body that takes the id never has the same key. A client of an older Kiln drops message 8 (kiln.net
+// copy is: another body that takes the id never has the same key. A creature the server has not named for KeepMs goes from
+// the list, so that a client pays for scaled attacks only while there are some. A client of an older Kiln drops message 8 (kiln.net
 // ignores unknown ids); a server of an older Kiln sends none; a server with no rate set reads and sends nothing.
 namespace Kiln;
 
@@ -16,6 +17,8 @@ internal static unsafe class CreatureAttackSpeedRelay
     internal const int RowsPerMessage = 512;
     /// <summary>Creatures a client keeps starts of; two starts each fill the native list.</summary>
     internal const int MaxCreatures = CreatureSpeedNative.MaxInstances / 2;
+    /// <summary>How long a client keeps a creature's starts after the last one was named: far beyond any attack's length.</summary>
+    internal const long KeepMs = 5 * 60_000;
 
     /// <summary>One start of an attack and the rate it plays at (1: its normal speed again).</summary>
     internal readonly record struct Row(uint Entity, uint Sequence, long Trigger, float Rate);
@@ -27,13 +30,14 @@ internal static unsafe class CreatureAttackSpeedRelay
     private static readonly Dictionary<(uint, uint, long), float> Told = new();
     private static long _session = -1;
     // client: per creature its last two starts, and when the creature was last named (the oldest goes first)
-    private static readonly Dictionary<uint, (long Order, Row Newest, Row Before)> Kept = new();
-    private static long _order;
+    private static readonly Dictionary<uint, (long Order, long At, Row Newest, Row Before)> Kept = new();
+    private static long _order, _nextSweep;
     private static bool _unpushed;
 
     // ---- seams (tests) ----
     internal static Func<AttacksMsg, bool>? SendHook;
     internal static Func<Row[]> Poll = Read;
+    internal static Func<long> Clock = static () => Environment.TickCount64;
 
     // ---- the wire ----
 
@@ -60,10 +64,20 @@ internal static unsafe class CreatureAttackSpeedRelay
 
     internal static void Tick()
     {
-        bool retry;
-        lock (Lock) retry = _unpushed;
-        if (retry)
-            lock (Lock) Push();
+        lock (Lock)
+        {
+            if (Kept.Count > 0 && Clock() is var now && now >= _nextSweep)
+            {
+                _nextSweep = now + KeepMs / 10;
+                foreach (var (creature, kept) in Kept)
+                    if (now - kept.At >= KeepMs)
+                    {
+                        Kept.Remove(creature);
+                        _unpushed = true;
+                    }
+            }
+            if (_unpushed) Push();
+        }
         if (!CreatureAttackSpeedState.IsJoinedClient()) ServerTick();
     }
 
@@ -154,7 +168,7 @@ internal static unsafe class CreatureAttackSpeedRelay
             Kept.Remove(r.Entity);
             return;
         }
-        Kept[r.Entity] = (++_order, newest, before);
+        Kept[r.Entity] = (++_order, Clock(), newest, before);
         if (Kept.Count > MaxCreatures) Kept.Remove(Kept.MinBy(kv => kv.Value.Order).Key);
     }
 
@@ -188,11 +202,12 @@ internal static unsafe class CreatureAttackSpeedRelay
         {
             Told.Clear();
             Kept.Clear();
-            _order = 0;
+            _order = _nextSweep = 0;
             _session = -1;
             _unpushed = false;
         }
         SendHook = null;
         Poll = Read;
+        Clock = static () => Environment.TickCount64;
     }
 }
