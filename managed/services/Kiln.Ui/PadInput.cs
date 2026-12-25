@@ -93,7 +93,8 @@ public readonly record struct PadState(int Controller, bool Connected, PadButton
 /// <summary>
 /// The game controllers, read only: what the game's last poll of each read (the game polls XInput every frame), for a mod
 /// that follows the sticks or the triggers rather than presses. It never changes what the game reads. Controllers are
-/// XInput's (an Xbox pad, or any pad Steam Input presents as one); a pad the game reads through DirectInput is not seen.
+/// XInput's (an Xbox pad, or any pad Steam Input presents as one) and, since 1.0.0, a wired DualSense; other pads the
+/// game reads through DirectInput are not seen.
 /// Game client only. Since 0.2.0-dev.31.13, mod API 0.2.22.
 /// </summary>
 /// <example><code>

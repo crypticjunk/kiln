@@ -214,6 +214,7 @@ public:
         return c >= 0 && c < kSlots ? s_[c].path : none;
     }
     bool steam(int c) const { return c >= 0 && c < kSlots && s_[c].steam; }
+    Kind kind(int c) const { return c >= 0 && c < kSlots ? s_[c].kind : Kind::Ignore; }
     int unplaced() const { return unplaced_; }
 
 private:
@@ -655,6 +656,16 @@ public:
         for (const auto& p : ports_)
             if (p.slot == c && !p.failed) return Slot::Ready;
         return Slot::Disconnected;  // enumerated, but still opening or in retry backoff
+    }
+    // The slot whose controller the device at `path` is, for its input (dinput_pad.cpp): kNoPlace while no scan has placed
+    // it or while it is left to Steam, kNotServed when it is not a wired DualSense. Its motors need not be open yet.
+    static constexpr int kNoPlace = -1, kNotServed = -2;
+    int place(const std::string& path) const {
+        std::lock_guard lk(mu_);
+        const int c = slots_.slot_of(path);
+        if (c < 0) return kNoPlace;
+        if (slots_.kind(c) != Kind::Usb) return kNotServed;
+        return slots_.steam(c) ? kNoPlace : c;
     }
     // A slot may have changed occupants since the last report. Follow the open device,
     // never a new controller which happened to be assigned its old number.

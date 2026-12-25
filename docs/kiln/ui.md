@@ -2103,8 +2103,9 @@ Left and right mouse buttons remain unavailable as bindings.
   `Pad:Start`, `Pad:Back`, `Pad:Up`, `Pad:Down`, `Pad:Left`, `Pad:Right` (the d-pad), and combinations with the
   shoulders, triggers or stick clicks held, including `Pad:LB+A`, `Pad:LT+RS`, `Pad:LS+X` and `Pad:RS+Up`. `KeyBindings.Register("fav.mark", "Pad:LS", …)`
   works like a key; the player can put any binding on the pad on the Keys page.
-  - Kiln reads the pad where the game does (XInput: an Xbox pad, or any pad Steam Input presents as one), every
-    controller, at each poll of the game. The poll decides consumption and queues binding callbacks for the main thread.
+  - Kiln reads the pad where the game does, every controller, at each poll of the game: XInput (an Xbox pad, or any pad
+    Steam Input presents as one) and, since 1.0.0, the game's DirectInput reads of a wired DualSense
+    ([services/windows-content-and-controller.md](services/windows-content-and-controller.md#a-wired-dualsenses-input-uipad_inputdinput)). The poll decides consumption and queues binding callbacks for the main thread.
     The pad navigates a Kiln screen while it has the input. Set
     `OnGameScreens = true` to fire it on the game's own menus and screens too.
   - Kiln hooks the pad once the game has started (its first swapchain, else its first UI screen; since 0.2.0-dev.32.37),
@@ -2294,7 +2295,7 @@ usual.
   against the real `KeyInput` and records what reached the game (`Game`) and the other handlers (`Others`).
 
 ### The controllers' sticks and triggers (`PadInput`, since 0.2.0-dev.31.13, mod API 0.2.22)
-A read-only view of each XInput controller as the game's last poll read it (before Kiln hid a kept or owned button from
+A read-only view of each controller as the game's last poll read it (before Kiln hid a kept or owned button from
 the game), for a mod that follows the sticks or the triggers rather than presses:
 ```csharp
 var pad = PadInput.Read();                       // controller 0; Read(1..3) for the others
@@ -2305,7 +2306,8 @@ Sticks are -1 to 1 with XInput's radial dead zone taken out (0 inside it), trigg
 255, when `PadButtons.LT` / `RT` count as held, as "Pad:LT" bindings do). `Owned` and `Hidden` say which buttons an owning
 listener holds and which the game reads as up. `RawSticks` and `RawTriggers` are XInput's values. It never changes what the
 game reads. `PadInput.Available` is false where Kiln does not read controllers (no XInput loaded yet, a dedicated server,
-an older Kiln). A pad the game reads through DirectInput (some controllers without Steam Input) is not seen.
+an older Kiln). Since 1.0.0 a wired DualSense is seen too, with the same buttons, ranges and dead zones. Other pads the
+game reads through DirectInput (a DualShock 4, a DualSense over Bluetooth) are not seen without Steam Input.
 
 ### Controller rumble (`PadRumble`, since 0.2.0-dev.32.37, mod API 0.2.56)
 Enshrouded on PC never sets a controller's motors itself (its vibration is driven by sounds, which only a console's

@@ -31,17 +31,18 @@
  * Kiln does not capture input and the cursor is not over a Kiln panel; their release comes wherever the cursor is then.
  * The other sources come also while Kiln captures input (captured 1) and while a Kiln text field has the keyboard
  * (text_input 1), as key subscribers get them. A controller's buttons are XInput's (an Xbox pad, or any pad Steam Input
- * presents as one); the game reads other pads through DirectInput, which kiln.ui does not see (docs/re/input-ownership.md).
+ * presents as one) and, since 1.0.0, a wired DualSense's; kiln.ui does not see the other pads the game reads through
+ * DirectInput (docs/re/input-ownership.md).
  *
  * Threads: keyboard and mouse callbacks run on the game window's thread inside Kiln's window procedure, controller ones
  * on the thread the game polls the controller from, KILN_UI_OWNED_END for a world change on the game's UI thread. Decide
  * at once: no waiting, no game calls. A structured exception in fn removes the subscription (logged); its presses become
  * nobody's.
  *
- * Controllers (pad_state): what the game's last XInputGetState poll of controller 0..3 returned, before kiln.ui hid a kept
- * or owned button from it, normalized: sticks -1..1 with XInput's dead zones taken out (left 7849, right 8689 of 32767,
- * radially; 0 inside), triggers 0..1, above 0 from XInput's threshold (a pull of 30 of 255, when a trigger counts as
- * pressed). Read only: it never changes what the game reads.
+ * Controllers (pad_state): what the game's last read of controller 0..3 returned (XInput, or a wired DualSense), before
+ * kiln.ui hid a kept or owned button from it, normalized: sticks -1..1 with XInput's dead zones taken out
+ * (left 7849, right 8689 of 32767, radially; 0 inside), triggers 0..1, above 0 from XInput's threshold (a pull of 30 of
+ * 255, when a trigger counts as pressed). Read only: it never changes what the game reads.
  * Any thread.
  *
  * Rumble (rumble_play .. set_game_rumble, since 0.2.0-dev.32.37, mod API 0.2.56; kiln#251): the controllers' two motors,
@@ -61,10 +62,10 @@
  * Wired DualSense (since 0.2.0-dev.33.3: ui.pad_rumble.usb, ui.pad_touch; kiln#271): a Sony DualSense or DualSense Edge on
  * USB, which the game reads through DirectInput (so XInput never sees it), is a controller slot of its own: rumble on that
  * slot goes to it (HID output report 0x02, 48 bytes; nothing else is ever written to it) and its touchpad's samples come
- * through touch_read. Kiln opens it nonexclusively (the game keeps reading it) when the first rumble or touch call needs
- * it, on a game client with its window only, and never opens anything else: a DualSense over Bluetooth is named
- * (KILN_UI_PAD_SLOT_BLUETOOTH) and never opened or written (its report 0x31 would switch the controller's mode and the game
- * would lose it), another Sony controller is KILN_UI_PAD_SLOT_UNSUPPORTED, other devices are never opened. Slots: a slot a
+ * through touch_read. Kiln opens it nonexclusively (the game keeps reading it) at the first rumble or touch call,
+ * or once the game reads one, on a game client with its window only, and never opens anything else: a DualSense over
+ * Bluetooth is named (KILN_UI_PAD_SLOT_BLUETOOTH) and never opened or written (its report 0x31 would switch
+ * the controller's mode and the game would lose it), another Sony controller is KILN_UI_PAD_SLOT_UNSUPPORTED, other devices are never opened. Slots: a slot a
  * connected XInput controller has is XInput's; each DualSense takes the lowest free slot in its device path's order and
  * keeps it while plugged in, unless an XInput controller arrives there (it moves). While Steam's overlay is in the game and
  * an XInput controller is connected, Steam Input may be presenting a DualSense as that controller: Kiln then leaves every

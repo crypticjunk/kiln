@@ -1096,8 +1096,28 @@ int main() {
         CHECK(!m.rumble(0, 1.f, 0.f, &res));
         m.rescan(0b0010, true, 1200);
         CHECK(t.opened.size() == 1);  // not opened while Steam has it
+        CHECK(m.place(p) == Manager::kNoPlace);  // nor is its input Kiln's
         m.rescan(0, true, 1300);      // the XInput controller left: Kiln's again
         CHECK(t.opened.size() == 2 && m.status(0) == Slot::Ready);
+        m.shutdown();
+    }
+    {
+        // where the input of the DualSense at a path goes: its slot, also when its motors cannot be opened
+        FakeTransport t;
+        Manager m(&t);
+        const std::string p = "\\\\?\\hid#vid_054c&pid_0ce6#i";
+        CHECK(m.place(p) == Manager::kNoPlace);
+        t.devices = {usb(p)};
+        m.rescan(0b0001, false, 1000);
+        CHECK(m.place(p) == 1 && m.place("other") == Manager::kNoPlace);
+        m.rescan(0b0011, false, 1100);
+        CHECK(m.place(p) == 2);
+        t.devices[0].in_len = 78;  // Bluetooth's reports
+        m.rescan(0, false, 1200);
+        CHECK(m.place(p) == Manager::kNotServed);
+        t.devices.clear();
+        m.rescan(0, false, 1300);
+        CHECK(m.place(p) == Manager::kNoPlace);
         m.shutdown();
     }
     {

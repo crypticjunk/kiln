@@ -49,7 +49,10 @@
 #include <vector>
 
 #include "key_names.h"
+#define DIRECTINPUT_VERSION 0x0800
+#include "dinput_pad.h"
 #include "services/kiln_client.h"
+#include "services/kiln_hooks.h"
 #include "services/kiln_ui_input.h"
 #include "ui.h"
 #include "raw_input_source.h"
@@ -57,6 +60,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "safetyhook.hpp"
+#include <dinput.h>
 #include <greeneye/jumppatch.h>
 
 // ---- what input.cpp needs from ui.cpp ----
@@ -3452,6 +3456,403 @@ void pad_rumble() {
     check(t->rumble_play(15, &r, &h) == KILN_ERR_UNAVAILABLE, "rumble: nothing starts after the exit");
 }
 
+// Issue 401: a wired DualSense as the game reads it, through DirectInput (dinput_pad.cpp), beside the test's xinput1_4.dll,
+// in a fresh process ("pad-dinput"). The device is the test's: it answers the two properties Kiln asks for, and
+// PadGame::read is the game's read (its slots: 0xFD7F50, after the four XInput polls). The exe answers as under Wine, so
+// Kiln looks for no real controller and takes the lowest slot without an XInput controller.
+void* (WINAPI* g_real_proc)(HMODULE, const char*) = nullptr;
+void* WINAPI wine_proc(HMODULE m, const char* name) {
+    if (reinterpret_cast<uintptr_t>(name) > 0xFFFF && std::strcmp(name, "wine_get_version") == 0)
+        return reinterpret_cast<void*>(&wine_proc);
+    return g_real_proc(m, name);
+}
+
+HMODULE (WINAPI* g_real_module)(const wchar_t*) = nullptr;
+bool g_overlay_loaded = false;  // Steam's overlay
+HMODULE WINAPI steam_module(const wchar_t* name) {
+    if (g_overlay_loaded && name && _wcsicmp(name, L"GameOverlayRenderer64.dll") == 0) return g_real_module(nullptr);
+    return g_real_module(name);
+}
+
+struct FakePad {
+    void** calls;
+    DWORD id = 0x0CE6054C;
+    const wchar_t* path = L"\\\\?\\HID#VID_054C&PID_0CE6&MI_03#7&1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    int asked = 0;
+};
+HRESULT WINAPI fake_property(FakePad* pad, const GUID& what, DIPROPHEADER* out) {
+    ++pad->asked;
+    if (&what == &DIPROP_VIDPID && out->dwSize == sizeof(DIPROPDWORD)) {
+        reinterpret_cast<DIPROPDWORD*>(out)->dwData = pad->id;
+        return DI_OK;
+    }
+    if (&what == &DIPROP_GUIDANDPATH && out->dwSize == sizeof(DIPROPGUIDANDPATH)) {
+        wcscpy_s(reinterpret_cast<DIPROPGUIDANDPATH*>(out)->wszPath, pad->path);
+        return DI_OK;
+    }
+    return DIERR_UNSUPPORTED;
+}
+
+struct PadGame {
+    void* table[32] = {};
+    FakePad pad{table};
+    int reader = 0;  // its address stands for the game's reader
+    PadGame() { table[5] = reinterpret_cast<void*>(&fake_property); }  // IDirectInputDevice8::GetProperty
+    DIJOYSTATE2 last{};
+    // one read of the game's; what it sees held (dinput_pad.h held()), or 0 after a failed one
+    uint32_t read(std::initializer_list<int> down, HRESULT r = DI_OK, LONG lx = 0x7FFF) {
+        namespace di = kiln::ui::dinput;
+        last = {};
+        di::idle(reinterpret_cast<di::State*>(&last));
+        for (int b : down) last.rgbButtons[b] = 0x80;
+        last.lX = lx;
+        kui::dinput_pad_read(reinterpret_cast<uintptr_t>(&reader), &pad, r, &last);
+        return r == DI_OK ? di::held(*reinterpret_cast<di::State*>(&last)) : 0;
+    }
+};
+
+XPollFn g_poll_in_press = nullptr;    // a mod that polls controller 0 itself while it gets a press
+XPollFn g_poll_in_release = nullptr;  // or a release
+bool KILN_CALL poll_in_press(const KilnUiKey* k, void* user) {
+    XPad p{};
+    if (k->down && g_poll_in_press) std::exchange(g_poll_in_press, nullptr)(0, &p);
+    const bool keep = key_collect(k, user);
+    if (!k->down && g_poll_in_release) std::exchange(g_poll_in_release, nullptr)(0, &p);
+    return keep;
+}
+
+// Kiln's core as the hook asks it: the place and the two offsets, and kiln.hooks.
+struct PadCore {
+    bool feature = false;
+    KilnResult answer = KILN_OK;
+    int32_t priority = 0;
+    uintptr_t target = 0;
+    KilnMidFn fn = nullptr;
+    int installs = 0;
+} g_core;
+bool KILN_CALL core_feature(KilnStr name) {
+    return g_core.feature && std::string(name.ptr, name.len) == "ui.pad_input.dinput";
+}
+KilnResult KILN_CALL core_symbol(KilnStr name, uintptr_t* out) {
+    *out = 0x1234;
+    return std::string(name.ptr, name.len) == "dinput/PadStateRead" ? KILN_OK : KILN_ERR_NOT_FOUND;
+}
+KilnResult KILN_CALL core_constant(KilnStr name, int64_t* out) {
+    const std::string n(name.ptr, name.len);
+    *out = n == "dinput/reader.device" ? 8 : 0xB0;  // rbp-0x50 as sigdb gives it: the byte, without a sign
+    return n == "dinput/reader.device" || n == "dinput/read.state" ? KILN_OK : KILN_ERR_NOT_FOUND;
+}
+KilnResult KILN_CALL core_mid(KilnOwner, uintptr_t target, const KilnHookOrder* order, KilnMidFn fn, void*, KilnHandle*, uint32_t*) {
+    ++g_core.installs;
+    g_core.priority = order->priority;
+    g_core.target = target;
+    g_core.fn = fn;
+    return g_core.answer;
+}
+KilnHooksApi g_core_hooks{};
+const void* KILN_CALL core_service(KilnStr name, uint32_t) {
+    return std::string(name.ptr, name.len) == KILN_HOOKS_SERVICE ? &g_core_hooks : nullptr;
+}
+
+void core_with_pads() {
+    g_core_hooks.header = {sizeof g_core_hooks, KILN_HOOKS_VERSION};
+    g_core_hooks.mid2_checked = &core_mid;
+    g_fake_api = {};
+    g_fake_api.size = sizeof g_fake_api;
+    g_fake_api.service = &core_service;
+    g_fake_api.feature = &core_feature;
+    g_fake_api.symbol = &core_symbol;
+    g_fake_api.constant = &core_constant;
+    kui::g_api = &g_fake_api;
+}
+
+// The game's build has no such place ("pad-dinput-off"): nothing is hooked, and XInput works as before.
+void pad_dinput_off() {
+    core_with_pads();
+    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
+    auto set = m ? reinterpret_cast<void(WINAPI*)(WORD)>(GetProcAddress(m, "KilnFakeXInputSet")) : nullptr;
+    const auto ex = m ? reinterpret_cast<XPollFn>(GetProcAddress(m, MAKEINTRESOURCEA(100))) : nullptr;
+    check(set && ex, "dinput off: this exe's xinput1_4.dll is the test's");
+    if (!set || !ex) return;
+    kui::dinput_pad_install();
+    g_core.feature = true;
+    kui::dinput_pad_install();
+    check(g_core.installs == 0, "dinput off: the feature is missing: no hook, and it is not asked for again");
+    KilnUiPadState s{};
+    s.size = sizeof s;
+    check(kui::input_pad_state(0, &s) == KILN_ERR_UNAVAILABLE, "dinput off: no source yet");
+    kui::input_hook_xinput();
+    set(0x1000);
+    XPad p{};
+    check(ex(0, &p) == ERROR_SUCCESS && p.buttons == 0x1000 && kui::input_pad_state(0, &s) == KILN_OK && s.connected &&
+              (s.buttons & 0x1000), "dinput off: XInput's pad is Kiln's as before");
+}
+
+// The hook itself: where it goes, a second try after a thread could not be checked, and what it reads from the registers.
+void pad_dinput_hook() {
+    core_with_pads();
+    g_core.feature = true;
+    g_core.answer = KILN_HOOKS_ERR_UNCHECKED;
+    kui::dinput_pad_install();
+    g_core.answer = KILN_OK;
+    kui::dinput_pad_install();
+    kui::dinput_pad_install();
+    check(g_core.installs == 2 && g_core.target == 0x1234, "dinput: a thread not checked: tried again, then hooked once (%d)",
+          g_core.installs);
+    check(g_core.priority > 0, "dinput: before the hooks of mods at the same place");
+    KilnUiPadState s{};
+    s.size = sizeof s;
+    check(kui::input_pad_state(0, &s) == KILN_OK, "dinput: PadInput answers without an XInput library");
+    if (!g_core.fn) return;
+    void* table[32] = {};
+    table[5] = reinterpret_cast<void*>(&fake_property);
+    FakePad pad{table};
+    void* reader[2] = {nullptr, &pad};  // the device at +8
+    unsigned char frame[0x200] = {};    // the state at rbp-0x50
+    auto* state = reinterpret_cast<DIJOYSTATE2*>(frame + 0x20);
+    kiln::ui::dinput::idle(reinterpret_cast<kiln::ui::dinput::State*>(state));
+    state->rgbButtons[1] = 0x80;
+    KilnRegisters regs{};
+    regs.rbx = reinterpret_cast<uintptr_t>(reader);
+    regs.rbp = reinterpret_cast<uintptr_t>(frame) + 0x70;
+    kui::g_menu_open = true;
+    regs.rax = static_cast<uint32_t>(DIERR_INPUTLOST);
+    g_core.fn(&regs, nullptr);
+    check(pad.asked == 0 && state->rgbButtons[1] == 0x80, "dinput: a failed read is left as it is");
+    regs.rax = DI_OK;
+    g_core.fn(&regs, nullptr);
+    check(state->rgbButtons[1] == 0 && state->lX == 0x7FFF, "dinput: the hook finds the device and the state");
+    kui::g_menu_open = false;
+    kui::g_api = nullptr;
+}
+
+void pad_dinput() {
+    using Lines = std::vector<std::string>;
+    constexpr int kCross = 1, kCircle = 2, kTouch = 13;
+    constexpr uint32_t kA = 0x1000, kB = 0x2000;
+    const Lines press_a{"vk=524 down=1"}, release_a{"vk=524 down=0"};
+    check(patch_import("GetProcAddress", reinterpret_cast<void*>(&wine_proc), reinterpret_cast<void**>(&g_real_proc)),
+          "dinput: this exe answers as under Wine (no real controller is looked for)");
+    check(patch_import("GetModuleHandleW", reinterpret_cast<void*>(&steam_module), reinterpret_cast<void**>(&g_real_module)),
+          "dinput: this exe can answer as with Steam's overlay");
+    HMODULE m = LoadLibraryW(L"xinput1_4.dll");
+    auto set = m ? reinterpret_cast<void(WINAPI*)(WORD)>(GetProcAddress(m, "KilnFakeXInputSet")) : nullptr;
+    auto plug = m ? reinterpret_cast<void(WINAPI*)(LONG)>(GetProcAddress(m, "KilnFakeXInputConnected")) : nullptr;
+    const auto ex = m ? reinterpret_cast<XPollFn>(GetProcAddress(m, MAKEINTRESOURCEA(100))) : nullptr;
+    check(set && plug && ex, "dinput: this exe's xinput1_4.dll is the test's");
+    if (!set || !plug || !ex || !g_real_proc) return;
+    kui::input_hook_xinput();
+    plug(0);
+    auto xinput = [&] {
+        XPad p{};
+        return ex(0, &p) == ERROR_SUCCESS ? static_cast<int>(p.buttons) : -1;
+    };
+    KeyLog keys;
+    KilnHandle kh = 0;
+    check(kui::keys_subscribe(41, &poll_in_press, &keys, KILN_UI_KEYS_PAD, &kh) == KILN_OK, "dinput: a mod's Pad: bindings");
+    auto took = [&](KeyLog& log) { return std::exchange(log.lines, {}); };
+    auto state = [](uint32_t c) {
+        KilnUiPadState s{};
+        s.size = sizeof s;
+        kui::input_pad_state(c, &s);
+        return s;
+    };
+    PadGame g;
+
+    // 1. the search starts at the game's next UI frame, whether or not Kiln draws; until then the pad is the game's alone
+    check(g.read({kCross}) == kA && took(keys).empty(), "dinput: no slot yet: the game's alone");
+    kui::own_world_poll();  // the game's UI frame
+    check(g.read({kCross}) == kA && took(keys).empty() && state(0).connected,
+          "dinput: a slot now; A, down since before, is no press");
+    g.read({});
+    const int asked = g.pad.asked;
+    check(g.read({kCross}) == kA && took(keys) == press_a && (state(0).buttons & kA), "dinput: A pressed: a press for the mod");
+    check(g.read({kCross}) == kA && took(keys).empty(), "dinput: A held: nothing new");
+    check(g.read({}) == 0 && took(keys) == release_a, "dinput: A let go: its release");
+    check(g.pad.asked == asked, "dinput: the device is asked who it is only once");
+    check(kui::input_xinput_connected_mask() == 0, "dinput: the pad does not count as an XInput controller");
+    check(xinput() == -1 && state(0).connected, "dinput: XInput finds nobody at controller 0: the DualSense keeps it");
+
+    // 2. Kiln's menu: idle for the game; B goes back, and stays hidden until let go, also over a lost and found pad
+    kui::g_menu_open = true;
+    check(g.read({}, DI_OK, 0) == 0 && g.last.lX == 0x7FFF, "dinput: menu open: idle, the stick too");
+    size_t before = kui::g_kiln_keys.size();
+    check(g.read({kCircle, kTouch}) == 0 && escapes(before) == 1, "dinput: B in the menu: one Escape, idle for the game");
+    check(g.read({kCircle, kTouch}) == 0 && escapes(before) == 1, "dinput: B held: no second Escape");
+    kui::g_menu_open = false;
+    check(g.read({kCircle, kTouch}) == 0, "dinput: the menu closed: B and the touchpad click stay hidden");
+    took(keys);
+    g.read({}, DIERR_NOTACQUIRED);  // the window left and entered again: the first read fails
+    check(!state(0).connected, "dinput: a lost pad is not connected");
+    check(g.read({kCircle}) == 0, "dinput: B still down after it: still not the game's");
+    g.read({});
+    check(g.read({kCircle}) == kB, "dinput: the next B is the game's");
+    g.read({});
+    took(keys);
+
+    // 3. gone with a button down: one release, nothing stays held; the same button still down is no new press
+    for (HRESULT r : {DIERR_INPUTLOST, DIERR_NOTACQUIRED, DIERR_NOTINITIALIZED, DIERR_INVALIDPARAM}) {
+        g.read({kCross});
+        g.read({}, r);
+        g.read({}, r);
+        check(took(keys) == Lines{"vk=524 down=1", "vk=524 down=0"} && !state(0).connected && !(state(0).buttons & kA),
+              "dinput: lost (%08lx) with A down: one release", static_cast<unsigned long>(r));
+        check(g.read({kCross}) == kA && took(keys).empty(), "dinput: back with A still down: no press");
+        g.read({});
+    }
+    g.read({kCross});
+    g.read({}, E_PENDING);
+    g.read({}, E_FAIL);
+    check(g.read({kCross}) == kA && took(keys) == press_a, "dinput: another error releases nothing, as in the game");
+    g.read({});
+    took(keys);
+
+    // 4. an XInput controller comes: it has controller 0 at its first poll, the DualSense goes on at 1
+    g.read({kCross});
+    took(keys);
+    plug(1);
+    set(kA);
+    check(xinput() == kA && took(keys) == Lines{"vk=524 down=0", "vk=524 down=1"},
+          "dinput: XInput takes controller 0: the DualSense's A is let go, then XInput's own A goes down");
+    check(g.read({kCross}) == kA && took(keys).empty() && state(1).connected && state(0).connected,
+          "dinput: the DualSense is controller 1, its A no press there");
+    set(0);
+    xinput();
+    g.read({});
+    took(keys);
+    g.read({kCross});
+    check(took(keys) == press_a && (state(1).buttons & kA) && !(state(0).buttons & kA), "dinput: A at controller 1");
+    g.read({});
+    // it goes again with A down: its own clean-up, once; the DualSense stays where it is
+    set(kA);
+    xinput();
+    plug(0);
+    took(keys);
+    check(xinput() == -1 && took(keys) == release_a && !state(0).connected && state(1).connected,
+          "dinput: XInput gone: its A is let go, controller 1 stays the DualSense's");
+    set(0);
+    g.read({}, DIERR_INPUTLOST);
+    g.read({});
+    check(state(0).connected && !state(1).connected, "dinput: found again: the lowest free controller");
+
+    // 5. XInput came and went between two reads of the game's, A down all the time
+    g.read({kCross});
+    plug(1), xinput(), plug(0), xinput();
+    took(keys);
+    check(g.read({kCross}) == kA && took(keys).empty() && state(0).connected, "dinput: XInput came and went: no second press");
+    g.read({});
+
+    // 6. a mod polls controller 0 while it gets the press, and an XInput pad is there now
+    plug(1);
+    took(keys);
+    g_poll_in_press = ex;
+    check(g.read({kCross}) == kA, "dinput: the slot goes to XInput inside the press: the game still gets A");
+    check(state(0).connected && !(state(0).buttons & kA), "dinput: nothing of the DualSense stays in XInput's slot");
+    g.read({});
+    took(keys);
+    plug(0), xinput();
+    g.read({}, DIERR_INPUTLOST);
+
+    // 7. a kept press stays the mod's, also when the pad's slot changes under it
+    g.read({});
+    keys.take_vk = 0x20D;
+    check(g.read({kCircle}) == 0, "dinput: a mod keeps B: not the game's");
+    plug(1), xinput();
+    check(g.read({kCircle}) == 0 && state(1).connected, "dinput: the slot changed: B is still not the game's");
+    keys.take_vk = 0;
+    g.read({});
+    check(g.read({kCircle}) == kB, "dinput: the next B is the game's");
+    // and one held over a slot change, then the menu opens and closes
+    plug(0), xinput();
+    g.read({}, DIERR_INPUTLOST);
+    g.read({kCross});
+    kui::g_menu_open = true;
+    const uint32_t in_menu = g.read({kCross});
+    kui::g_menu_open = false;
+    check(in_menu == 0 && g.read({kCross}) == 0, "dinput: A over a slot change and a menu: no press for the game");
+    g.read({});
+    took(keys);
+
+    // 7b. a mod polls controller 0 while it gets the release of a lost pad, and an XInput pad is there now
+    g.read({kCross});
+    took(keys);
+    plug(1), set(kA);
+    g_poll_in_release = ex;
+    g.read({}, DIERR_INPUTLOST);
+    check(state(0).connected && (state(0).buttons & kA) && took(keys) == Lines{"vk=524 down=0", "vk=524 down=1"},
+          "dinput: the slot goes to XInput inside the release: its state stays");
+    check(xinput() == kA && took(keys).empty(), "dinput: and its A is one press");
+    g.read({});
+    check(state(0).connected && state(1).connected, "dinput: the DualSense is controller 1");
+    set(0), xinput();
+
+    // 7c. Steam may present the DualSense as that XInput pad: its slot is given back, with a button down
+    g.read({kCross});
+    took(keys);
+    g_overlay_loaded = true;
+    check(g.read({kCross}) == kA && took(keys) == release_a && !state(1).connected, "dinput: left to Steam: A is let go");
+    kui::g_menu_open = true;
+    check(g.read({kCross}) == 0, "dinput: left to Steam: the game still gets an idle pad in Kiln's menu");
+    kui::g_menu_open = false;
+    g_overlay_loaded = false;
+    check(g.read({kCross}) == 0 && took(keys).empty() && state(1).connected, "dinput: back from Steam with A down: no press");
+    g.read({});
+    plug(0), xinput();
+
+    // 7d. two DualSenses: each its own controller
+    {
+        PadGame second;
+        g.read({}, DIERR_INPUTLOST);
+        g.read({});
+        second.read({});
+        took(keys);
+        second.read({kCross});
+        check(state(0).connected && !(state(0).buttons & kA) && (state(1).buttons & kA) && took(keys) == press_a,
+              "dinput: a second DualSense is controller 1");
+        second.read({}, DIERR_INPUTLOST);
+        check(state(0).connected && !state(1).connected && took(keys) == release_a, "dinput: it goes, the first one stays");
+    }
+
+    // 8. XInput polled on another thread while the pad is read: nothing stays held, every press has its release
+    {
+        std::atomic<bool> stop{false};
+        std::thread other([&] {
+            for (LONG i = 0; !stop; ++i) {
+                plug(i & 1);
+                XPad p{};
+                ex(0, &p);
+            }
+        });
+        for (int i = 0; i < 20000; ++i) {
+            if (i % 2) g.read({kCross});
+            else g.read({});
+        }
+        stop = true;
+        other.join();
+        plug(0), xinput();
+        g.read({});
+        int held = 0;
+        bool order = true;
+        for (const auto& l : took(keys)) {
+            held += l == press_a[0] ? 1 : -1;
+            order = order && (held == 0 || held == 1);
+        }
+        check(held == 0 && order, "dinput: polls on two threads: every press has its release (%d left)", held);
+    }
+
+    // 9. other pads are the game's alone: a DualSense Edge, a DualShock 4, a DualSense over Bluetooth
+    for (DWORD id : {0x0DF2054Cul, 0x05C4054Cul, 0x0CE6054Cul}) {
+        PadGame other;
+        other.pad.id = id;
+        other.pad.path = L"\\\\?\\HID#{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0CE6#8&1&0&0000#{4d1e55b2}";
+        kui::g_menu_open = true;
+        check(other.read({kCross}) == kA && took(keys).empty() && other.pad.asked > 0, "dinput: %08lx: left as it is", id);
+        kui::g_menu_open = false;
+        other.read({}, DIERR_INPUTLOST);  // the next one may come at this one's address
+    }
+    kui::keys_unsubscribe(kh);
+}
+
 int main(int argc, char** argv) {
     if (!patch_import("GetRawInputData", reinterpret_cast<void*>(&fake_raw), reinterpret_cast<void**>(&g_real_raw))) {
         std::printf("FAIL this exe imports no GetRawInputData to stand in for\n");
@@ -3482,6 +3883,18 @@ int main(int argc, char** argv) {
         pad_rumble();
         DestroyWindow(g_win);
         std::printf("pad_rumble: %d checks, %d failed\n", g_checks, g_fails);
+        return g_fails ? 1 : 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "pad-dinput-off") == 0) {
+        pad_dinput_off();
+        std::printf("pad_dinput_off: %d checks, %d failed\n", g_checks, g_fails);
+        return g_fails ? 1 : 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "pad-dinput") == 0) {
+        pad_dinput();
+        pad_dinput_hook();
+        DestroyWindow(g_win);
+        std::printf("pad_dinput: %d checks, %d failed\n", g_checks, g_fails);
         return g_fails ? 1 : 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "pad-back") == 0) {
