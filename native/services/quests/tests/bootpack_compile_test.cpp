@@ -445,6 +445,23 @@ void guides_name_categories_and_icons() {
     const auto said = std::count_if(res.warnings.begin(), res.warnings.end(), [](const std::string& w) { return w.find("Material_Wood") != std::string::npos && w.find("no picture") != std::string::npos; });
     CHECK(said == 1);
 }
+// Kiln.Quests refuses these guides, so the boot build does too: else the journal has an entry no code can name.
+void guides_csharp_refuses_are_refused() {
+    Guid journal;
+    CHECK(parse_guid(kGuidJournal, &journal));
+    for (const char* guide : {R"({"title": " ", "pages": [{"id": "p", "text": "x"}]})", R"({"title": "A", "pages": [{"id": "p", "text": {"en": "x", "de": "\n"}}]})",
+                              R"({"title": "A", "priority": 3000000000, "pages": [{"id": "p", "text": "x"}]})"}) {
+        Store store;
+        store.layers.push_back({50, journal, kTypeJournal, Bytes(layout().journal_size)});
+        auto backend = store.backend();
+        backend.text = [&](uint64_t, const TextOut&, std::string*) { return true; };
+        ModInput m;
+        m.id = "almanac";
+        m.documents = {ojson{{"guides", {{"a", ojson::parse(guide)}}}}};
+        const auto res = bootpack::build({m}, backend);
+        CHECK(!res.errors.empty() && res.guides == 0);
+    }
+}
 }
 int main() {
     quest_fixture::use();  // the game's quest layouts, as every supported build has them
@@ -456,6 +473,7 @@ int main() {
     villager_own_workshop_edits_roster_label_and_crafting_interaction();
     guides_compile_on_client_and_server_and_roll_back();
     guides_name_categories_and_icons();
+    guides_csharp_refuses_are_refused();
     std::printf("bootpack compile: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

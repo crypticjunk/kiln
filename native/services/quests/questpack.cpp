@@ -501,12 +501,11 @@ void compile_quest(Ctx& c, const std::string& qid, const ojson& q) {
                           {"started", hex32(started)}, {"active", hex32(active)}, {"done", hex32(done)}, {"steps", std::move(ms)}});
 }
 
+// As Kiln.Quests/Guides.cs ValidText: spaces alone are no text.
 bool valid_text_json(const ojson& j) {
-    if (j.is_string()) return !j.get_ref<const std::string&>().empty();
-    if (!j.is_object() || j.empty()) return false;
-    for (auto it = j.begin(); it != j.end(); ++it)
-        if (!it.value().is_string() || it.value().get_ref<const std::string&>().empty()) return false;
-    return true;
+    const auto written = [](const ojson& t) { return t.is_string() && t.get_ref<const std::string&>().find_first_not_of(" \t\r\n\v\f") != std::string::npos; };
+    if (j.is_string()) return written(j);
+    return j.is_object() && !j.empty() && std::all_of(j.begin(), j.end(), written);
 }
 
 uint32_t parse_item_icon(Ctx& c, const ojson& j, const std::string& where) {
@@ -654,8 +653,8 @@ void compile_guide(Ctx& c, const std::string& gid, const ojson& g) {
     }
     uint32_t priority = 50;
     if (auto pr = g.find("priority"); pr != g.end() && !pr->is_null()) {
-        if (!pr->is_number_integer() || pr->get<int64_t>() < 0 || pr->get<int64_t>() > UINT32_MAX) {
-            c.err(where + ": \"priority\" must be an integer from 0 to 4294967295");
+        if (!pr->is_number_integer() || pr->get<int64_t>() < 0 || pr->get<int64_t>() > INT32_MAX) {
+            c.err(where + ": \"priority\" must be an integer from 0 to 2147483647");
             return;
         }
         priority = static_cast<uint32_t>(pr->get<int64_t>());
