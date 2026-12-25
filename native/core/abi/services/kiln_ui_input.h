@@ -273,8 +273,9 @@ typedef struct KilnUiInputApi {
     uint32_t(KILN_CALL* disown)(KilnHandle subscription, uint32_t vk, uint32_t controller);
     /* The subscription owns the press of `vk` on `controller` now. Any thread. */
     bool(KILN_CALL* owns)(KilnHandle subscription, uint32_t vk, uint32_t controller);
-    /* Controller 0..3 as the game's last poll read it (above; set out->size first). UNAVAILABLE: kiln.ui never saw the
-     * game load XInput (out->connected 0). INVALID_ARGUMENT: NULL, size too small or controller > 3. Any thread. */
+    /* Controller 0..3 as the game's last poll read it (above; set out->size first). UNAVAILABLE: kiln.ui sees neither
+     * the game's XInput polls nor (since 1.0.0) its DirectInput reads (out->connected 0). INVALID_ARGUMENT: NULL, size
+     * too small or controller > 3. Any thread. */
     KilnResult(KILN_CALL* pad_state)(uint32_t controller, KilnUiPadState* out);
 
     /* ---- since 0.2.0-dev.32.37 (mod API 0.2.56): rumble (above); check header.size ---- */
