@@ -130,8 +130,8 @@ public sealed class CreatureSpeedFakeTests
             joined.Load<TkCreatureSpeedMod>(new ModManifest("tk-cs-a"));
             joined.Step();
             Assert.False(joined.Run(() => CreatureAttackSpeed.Available));
-            Assert.False(joined.Run(() => CreatureAttackSpeed.PresentationAvailable));
-            Assert.Contains("replica", joined.Run(() => CreatureAttackSpeed.Reason));
+            Assert.True(joined.Run(() => CreatureAttackSpeed.PresentationAvailable));
+            Assert.Contains("sets no creature attack speeds", joined.Run(() => CreatureAttackSpeed.Reason));
             Assert.StartsWith("refused", Assert.Single(Run(joined, "tk-cs-a-set 5000 2")));
             Assert.Equal(1.0, Get(joined, 5000));
             Assert.Equal(0, joined.CreatureAttackSpeed.Pushes);

@@ -631,6 +631,20 @@ static void presentation() {
         seq_clock_all(off.r, h.L, h.env(scope, kProgSim, 902), h.counters, h.cenv(scope == kPrediction), h.cc);
         CHECK(off.elapsed == 33'333'333);
     }
+    // The server's list to joined clients keeps a start through a change of the table (a rate set again before the next
+    // clock), not through a lost row or another body.
+    {
+        cs::Instance played;
+        CHECK(h.authority.instance(5000, &played) && cs::current(hc, played) && cs::playing(hc, played));
+        h.rows({row(5000, 7, 3.0f, {1})});
+        CHECK(!cs::current(hc, played) && cs::playing(hc, played));
+        h.rows({row(5001, 7, 3.0f, {1})});
+        CHECK(!cs::playing(hc, played));
+        h.rows({row(5000, 7, 2.0f, {1})});
+        ledger_set(5000, 9);
+        CHECK(!cs::playing(hc, played));
+        ledger_set(5000, 7);
+    }
     // A host reads its authority only, never a list a server named.
     const cs::Instance stray{5000, seq_of(1), 999, 4.0f};
     h.remote.replace(&stray, 1);

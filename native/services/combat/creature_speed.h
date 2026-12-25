@@ -756,6 +756,15 @@ inline bool current(const CEnv& env, const Instance& in) {
            hit.generation == in.generation && hit.rate == in.rate && env.alive && env.alive(in.entity, in.incarnation) == 1;
 }
 
+// What the authority played at its last clock of a creature, for the server's list to joined clients: its row is still
+// there for the same body and attack. The table's revision may have moved since (a mod that sets a rate every step,
+// before the next step's clock), which `current` refuses.
+inline bool playing(const CEnv& env, const Instance& in) {
+    Hit hit;
+    return env.table && env.table->find(in.entity, in.sequence, &hit) && hit.attack && hit.incarnation == in.incarnation &&
+           env.alive && env.alive(in.entity, in.incarnation) == 1;
+}
+
 inline bool live_attack(const CEnv& env, uint32_t entity, uint32_t sequence, int64_t trigger, Instance* out) {
     return env.authority && env.authority->instance(entity, out) && out->sequence == sequence && out->trigger == trigger &&
            current(env, *out);

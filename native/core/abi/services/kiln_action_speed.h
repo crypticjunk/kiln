@@ -325,8 +325,8 @@ typedef struct KilnActionSpeedApi {
      * entity, or born before the ledger covered it); KILN_ECS_ERR_BUSY (no answer now, ask again); KILN_ERR_UNAVAILABLE (no
      * ledger, or it does not cover a server world here); KILN_ERR_INVALID_ARGUMENT for 0 and players. Any thread. */
     KilnResult(KILN_CALL* creature_incarnation)(KilnEntity entity, uint32_t* incarnation);
-    /* The attack instances the authority plays at a rate now: *count = how many; up to `capacity` copied, in entity
-     * order. Any thread. */
+    /* The attack instances the authority played at a rate at each creature's last clock, its row still there for the
+     * same body and attack: *count = how many; up to `capacity` copied, in entity order. Any thread. */
     KilnResult(KILN_CALL* creature_instances)(KilnCreatureInstance* out, uint32_t capacity, uint32_t* count);
     /* Since 1.0 (33.x returned KILN_ERR_UNAVAILABLE for any row): a joined client's list of the attack starts the server
      * named. Replaces the whole list (count <= KILN_CREATURE_SPEED_INSTANCES_MAX; a row with entity or sequence 0, or a

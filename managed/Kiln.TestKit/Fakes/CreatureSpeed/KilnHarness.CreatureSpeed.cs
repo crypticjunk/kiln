@@ -18,7 +18,8 @@ public sealed partial class KilnHarness
 /// <see cref="Respawn"/> gives its id to another body (a value set for the last one is gone), <see cref="Remove"/> ends it
 /// (ids Kiln cannot follow are ignored by <c>Set</c>). <see cref="Rate"/> is what Kiln gave the native service for the
 /// creature's body (each mod's value multiplied), <see cref="Pushes"/> how often. The parts follow
-/// the harness's side. A host has both parts, a dedicated server has authority, and a joined client has neither.
+/// the harness's side. A host has both parts, a dedicated server has authority, and a joined client has the
+/// presentation (it plays what a server names).
 /// Both capability rows can be switched off.</para>
 /// <para><b>Not modelled.</b> The game's sequence clocks and animation graphs (nothing is timed, so no attack is ever
 /// played at a rate), which of a creature's sequences are attacks (its arsenal), the host's playback and players' action
