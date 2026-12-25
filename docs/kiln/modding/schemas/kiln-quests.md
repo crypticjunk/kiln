@@ -131,7 +131,7 @@ Type: string
 
 ## guideCategory
 
-Lore category for a lore guide: a vanilla category tag id ("0x..."), a GUID, a custom category id (local or "mod:id"), or a new custom category object {"id", "title", ...}.
+Lore category for a lore guide: a vanilla category tag id ("0x..."), a GUID, a custom category id (local or "mod:id"), or a new custom category object {"id", "title", ...}. An object without a title names a category, like the string.
 
 Type: string or object
 
@@ -140,7 +140,7 @@ Type: string or object
 | Key | Type | Required | Notes |
 |---|---|---|---|
 | `id` | [id](#id) | yes |  |
-| `itemIcon` | string |  | Optional item thumbnail in the Document Reader's item box ("0x..." item id, GUID, or "item:<blockKey>"). min length 1 |
+| `itemIcon` | string |  | Optional item thumbnail in the Document Reader's item box ("0x..." item id, GUID, "item:<block>" for an item block of this mod, or "<mod>:<block>" for another's). min length 1 |
 | `knowledge` | string |  | Knowledge name, "0x...", or "query:0x..." when unlock is knowledge. min length 1 |
 | `text` | [text](#text) | yes | Localized page body text. |
 | `title` | [text](#text) |  | Localized page header; defaults to the guide's title. |

@@ -35,7 +35,7 @@ namespace DocSnippets.docs_modding_quests_5
     {
         public async Task Run()
         {
-#line 369 "docs/kiln/modding/quests.md"
+#line 371 "docs/kiln/modding/quests.md"
 // on the server: the entry with its first page, then the second page
 var entry = Guides.Unlock(player, "my-mod:field-notes");
 var second = Guides.Unlock(player, "my-mod:field-notes", "two");

@@ -1078,7 +1078,7 @@ A tutorial-style or lore-style journal guide in the game's native journal (since
 
 ## guideCategory
 
-Lore category for a lore guide: a string id ("0x...", a GUID, a local custom category id, or "mod:id") or a custom category object {"id", "title", ...}.
+Lore category for a lore guide: a string id ("0x...", a GUID, a local custom category id, or "mod:id") or a custom category object {"id", "title", ...}. An object without a title names a category, like the string.
 
 Type: string or object
 
@@ -1087,7 +1087,7 @@ Type: string or object
 | Key | Type | Required | Notes |
 |---|---|---|---|
 | `id` | `kiln-quests.schema.json id` | yes |  |
-| `itemIcon` | string |  | Optional item thumbnail in the Document Reader's item box (mod item block name, "0x..." item id, or GUID). min length 1 |
+| `itemIcon` | string |  | Optional item thumbnail in the Document Reader's item box (an item block of this mod by name, another's as "mod:name", a "0x..." item id, or a GUID; not a game item's name). min length 1 |
 | `knowledge` | string |  | min length 1 |
 | `text` | `kiln-quests.schema.json text` | yes |  |
 | `title` | `kiln-quests.schema.json text` |  |  |
