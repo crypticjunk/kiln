@@ -1,5 +1,75 @@
 # Quests (Kiln.Quests): part 2 of 3
 
+## KnowledgeNpc — An NPC of the game's roster (NpcCollection) with the NPC registry's unlock state.
+- `KnowledgeNpc(int Index, string DebugName, uint NpcId, uint NameTag, uint Workshop, uint SummonItem, KnowledgeQuery Unlock, bool? Unlocked, bool CraftingAssistant)`
+- `CraftingAssistant { get; init; } -> bool` — Whether the NPC is a crafting assistant.
+- `DebugName { get; init; } -> string` — The NPC's debug name, such as `NPC_Workshop_Bard01`.
+- `DisplayName { get; } -> string` `0.2.32` — The name players see, never null or empty (since 0.2.0-dev.31.35): the game's text of `KnowledgeNpc.NameTag` (in the...
+- `DisplayNameIn(string? language) -> string` `0.2.32` — The name in `language` ("de-de"; null or "" for the game's text language), as `KnowledgeNpc.DisplayName`.
+- `DisplayNameSource { get; } -> DisplayNameSource` `0.2.32` — Where `KnowledgeNpc.DisplayName` comes from.
+- `Index { get; init; } -> int` — The NPC's index in the roster.
+- `Name { get; } -> string` — "npc:\<debugName>".
+- `NameTag { get; init; } -> uint` — The loca tag of the NPC's name.
+- `NpcId { get; init; } -> uint` — The game's NPC id (FNV-1a of the NPC template's GUID).
+- `SummonItem { get; init; } -> uint` — The item id of the NPC's summon tool.
+- `Unlock { get; init; } -> KnowledgeQuery` — The requirement that unlocks the NPC.
+- `Unlocked { get; init; } -> bool?` — Whether the game's NPC registry says the NPC is unlocked; null when it is not known.
+- `Workshop { get; init; } -> uint` — The NPC's workshop id; 0 for none.
+- `WorkshopLabel { get; } -> string?` `1.0.0` — The NPC's profession / workshop label players see (such as `"Blacksmith"` or `"Baker"`), never empty when...
+- `WorkshopLabelIn(string? language) -> string?` `1.0.0` — The profession / workshop label in `language` (`"de-de"`; null or `""` for the game's text language), as...
+- `WorkshopLabelSource { get; } -> DisplayNameSource` `1.0.0` — Where `KnowledgeNpc.WorkshopLabel` comes from; `DisplayNameSource.Derived` when `KnowledgeNpc.WorkshopLabelTag` is 0...
+- `WorkshopLabelTag { get; init; } -> uint` `1.0.0` — The loca tag of the NPC's profession / workshop label (`NpcResource.workshopLabel`); 0 for none (or on an older...
+
+## KnowledgeObjectFlags — What GameKnowledgeResource says about an id.
+enum: None, World, Player, Twin, Analytics, Experience, SkillPoints
+
+## KnowledgeObjectInfo `0.2.41` — One static knowledge object of a list (`Knowledge.Objects`).
+- `KnowledgeObjectInfo(uint Id, KnowledgeObjectKind Kind, KnowledgeType Type, KnowledgeObjectFlags Flags, uint ExpectedFlags, uint ExperienceId, int SkillPoints, string? CatalogName)`
+- `CatalogName { get; init; } -> string?` — Kiln's catalog name when it has one: `quest:0x..` (a journal quest's "rewarded" knowledge)...
+- `Category { get; init; } -> KnowledgeCategory` — What the game's data uses the id for (flags, `Knowledge.Categories`): the categories of every source that names it.
+- `CategoryReason { get; init; } -> string` — Where `KnowledgeObjectInfo.Category` comes from (the first source that names the id...
+- `CategoryViaQuery { get; init; } -> KnowledgeCategory` — The part of `KnowledgeObjectInfo.Category` the id has only because a named query reads it (a quest step whose...
+- `DisplayName { get; } -> string` — A name to show: the journal quest's, step's or NPC's own text when the id is one of theirs, else made from the...
+- `DisplayNameSource { get; } -> DisplayNameSource` — Where `KnowledgeObjectInfo.DisplayName` came from.
+- `ExpectedFlags { get; init; } -> uint` — For a Flags object: the bits that exist.
+- `ExperienceId { get; init; } -> uint` — For a player object that pays XP: the game's experience value id; 0 for none.
+- `Flags { get; init; } -> KnowledgeObjectFlags` — What GameKnowledgeResource says about the id (world, player, twin, experience, skill points).
+- `Id { get; init; } -> uint` — The knowledge id.
+- `Is(KnowledgeCategory category) -> bool` — True when the id is in any of these categories; for `KnowledgeCategory.Unknown`: when it is in none.
+- `Kind { get; init; } -> KnowledgeObjectKind` — The list it is in.
+- `PaysExperience { get; } -> bool` — True when the player object pays XP when it is set.
+- `SkillPoints { get; init; } -> int` — For a player object that gives skill points: how many.
+- `Type { get; init; } -> KnowledgeType` — Its type in that list: Bool, Counter or Flags.
+
+## KnowledgeObjectKind `0.2.41` — Which static list of the game's knowledge objects (`Knowledge.Objects`).
+enum: World, Player
+
+## KnowledgeOp — A change to the game's knowledge.
+enum: Grant, Revoke, Set
+
+## KnowledgeOperation — One knowledge operation (the game's KnowledgeUnlockOperation) and the player it is for.
+- `KnowledgeOperation()`
+- `KnowledgeOperation(uint Id, KnowledgeType Type, uint Value, EntityId Player)`
+- `Id { get; init; } -> uint` — The knowledge id.
+- `Player { get; init; } -> EntityId` — The player entity the operation is for.
+- `Type { get; init; } -> KnowledgeType` — The knowledge object's type.
+- `Value { get; init; } -> uint` — The operation's value, as the game stores it; what it means follows `Type`.
+
+## KnowledgeQuery — A requirement exactly as the game stores it (KnowledgeQueryData): a knowledge object compared to a value, or a named query (`KnowledgeQueryType.Extern`).
+- `KnowledgeQuery()`
+- `KnowledgeQuery(uint Id, KnowledgeQueryType Type, KnowledgeCompare Compare, uint CompareValue, bool PlayerOnly = false)`
+- `Compare { get; init; } -> KnowledgeCompare` — How the object's value is compared with `CompareValue`.
+- `CompareValue { get; init; } -> uint` — The value to compare with.
+- `Deconstruct(out uint Id, out KnowledgeQueryType Type, out KnowledgeCompare Compare, out uint CompareValue, out bool PlayerOnly) -> void`
+- `Equals(KnowledgeQuery other) -> bool`
+- `Id { get; init; } -> uint` — The knowledge id to compare, or the named query's id when `Type` is `KnowledgeQueryType.Extern`.
+- `IsEmpty { get; } -> bool` — True when `Id` is 0: there is no requirement.
+- `static IsSet(uint id) -> KnowledgeQuery` — "this Bool knowledge is set".
+- `static operator !=(KnowledgeQuery left, KnowledgeQuery right) -> bool`
+- `static operator ==(KnowledgeQuery left, KnowledgeQuery right) -> bool`
+- `PlayerOnly { get; init; } -> bool` — Read the player's own object even in shared progression (the game's `isExplicitPlayerKnowledgeQuery`).
+- `Type { get; init; } -> KnowledgeQueryType` — The kind of requirement.
+
 ## KnowledgeQueryType — The kind of a requirement (the game's KnowledgeQueryDataType).
 enum: Extern, SimpleBool, SimpleCount, SimpleFlag
 
@@ -223,9 +293,32 @@ enum: Off, NoWorld, Unknown, Ready
 - `Npc { get; init; } -> string` `0.2.30` — The NPC (the mod's npcs key) whose line it is: the condition is asked about him (`QuestContext.NpcTemplate`); empty...
 - `Target { get; init; } -> string` — What it belongs to: the dialogue id ("if", "greeting"), the quest id ("available") or `quest.step` ("ready").
 
+## NativeGuideInfo `1.0.0` — A journal guide the boot build made for the game's journal.
+- `NativeGuideInfo(string Mod, string Id, string FullId, string Kind, string Scope, uint EntryId, uint CategoryId, string Unlock, uint UnlockId, IReadOnlyList<NativeGuidePageInfo> Pages)`
+- `CategoryId { get; init; } -> uint` — The lore category tag id; 0 for tutorials or uncategorized lore.
+- `EntryId { get; init; } -> uint` — The guide's deterministic `JournalCollectionResource.entryId`.
+- `FullId { get; init; } -> string` — The guide's full id, `<mod>:<id>`.
+- `Id { get; init; } -> string` — The guide's id within its mod.
+- `Kind { get; init; } -> string` — The guide's kind as text: tutorial or lore.
+- `Mod { get; init; } -> string` — The id of the mod that defined it.
+- `Pages { get; init; } -> IReadOnlyList<NativeGuidePageInfo>` — The guide's pages, in order.
+- `Scope { get; init; } -> string` — The guide's scope as text: player or world.
+- `Unlock { get; init; } -> string` — The guide's unlock mode as text: start, code or knowledge.
+- `UnlockId { get; init; } -> uint` — The knowledge or query id backing the guide's unlock; 0 when visible from start.
+
+## NativeGuidePageInfo `1.0.0` — One page of a guide the boot build made for the game's journal.
+- `NativeGuidePageInfo(string Id, uint EntryId, string Unlock, uint UnlockId)`
+- `EntryId { get; init; } -> uint` — The page's deterministic `JournalEntryResource.entryId`.
+- `Id { get; init; } -> string` — The page's id within its guide.
+- `Unlock { get; init; } -> string` — The page's unlock mode as text: inherit, start, code or knowledge.
+- `UnlockId { get; init; } -> uint` — The knowledge or query id backing the page's unlock; 0 when inherited or visible from start.
+
 ## NativeIds — Ids of a mod's native quests, dialogue lines and knowledge objects: FNV-1a-32 of a UUIDv5 of `<mod>:<kind>:<name>`.
 - `static Derive(string mod, string kind, string name) -> Guid` — The derived GUID (game byte order = `Guid.ToByteArray`).
 - `static Fnv(Guid g) -> uint` — FNV-1a-32 over a GUID's bytes: the game's id of an item, recipe, NPC or loca tag with that GUID.
+- `static Guide(string mod, string id) -> uint` `1.0.0` — A journal guide's entry id (`JournalCollectionResource.entryId`).
+- `static GuideCategory(string mod, string id) -> uint` `1.0.0` — A custom lore category's tag id (`JournalCollectionResource.loreCategory`).
+- `static GuidePage(string mod, string guide, string page) -> uint` `1.0.0` — A journal guide page's entry id (`JournalEntryResource.entryId`).
 - `static Knowledge(string mod, string name) -> uint` — A knowledge object the mod declared in `knowledge` (or the generated ones: `q.<quest>.active`, ...).
 - `static Line(string mod, string dialogue, string node, int option) -> uint` — A native dialogue line: `<dialogue>.<node>.<option>` (its id is its "heard" knowledge).
 
@@ -252,6 +345,7 @@ enum: Off, NoWorld, Unknown, Ready
 - `NativeModInfo(string Id, bool Ok, IReadOnlyDictionary<string, uint> Knowledge, IReadOnlyList<NativeQuestInfo> Quests, IReadOnlyList<NativeLineInfo> Lines, IReadOnlyList<NativeNpcInfo> Npcs, IReadOnlyList<NativeMarkerInfo> Markers, IReadOnlyList<string> Errors, IReadOnlyList<NativeComputed> Computed)`
 - `Computed { get; init; } -> IReadOnlyList<NativeComputed>` — The knowledge objects the engine keeps for conditions one knowledge check cannot say.
 - `Errors { get; init; } -> IReadOnlyList<string>` — Why the mod's data was not built, as text lines.
+- `Guides { get; init; } -> IReadOnlyList<NativeGuideInfo>` `1.0.0` — The journal guides built for the game's journal.
 - `Id { get; init; } -> string` — The mod's id.
 - `Knowledge { get; init; } -> IReadOnlyDictionary<string, uint>` — The mod's own knowledge objects: name to knowledge id.
 - `Lines { get; init; } -> IReadOnlyList<NativeLineInfo>` — The lines built for the game's menu.
@@ -301,6 +395,7 @@ enum: Off, NoWorld, Unknown, Ready
 - `static GetRosterBudget(CapacityWorldToken world) -> CapacityQueryResult` `0.2.4` — The roster entries of the world `world` names: `CapacityInfo.Capacity` 64, or 128 where Kiln's second page is...
 - `static GetServerRosterWorld() -> RosterWorldResult` `0.2.4` — This process's server world (a dedicated server's, or a hosting client's) as a token for `NativeQuests.GetUnlock`...
 - `static GetUnlock(uint npcId, CapacityWorldToken serverWorld) -> NpcUnlockResult` `0.2.4` — The unlock state of the roster entry `npcId` in the server world `serverWorld` names, from the snapshot of that...
+- `static Guide(string fullId) -> NativeGuideInfo?` `1.0.0` — A journal guide the boot build made, by full id (`<mod>:<id>`); null when there is none.
 - `static Holds(NativeComputed c, QuestHolder holder) -> bool` — What the engine says now of a line's computed knowledge, for a holder (`NativeModInfo.Computed`).
 - `static KnowledgeId(string mod, string name) -> uint?` — A mod's native object by name ("met_ilse", "q.lost_letter.active"); null when the build does not have it.
 - `static ManifestJson { get; } -> string` — The manifest as the service wrote it (JSON).
@@ -456,44 +551,3 @@ enum: Knowledge, Level, Quest, Step, Item, All, Any, Not, Predicate
 - `NpcTemplate { get; init; } -> Guid` `0.2.30` — The template of the NPC being talked to (a clone's own GUID), so one condition can serve every NPC that shares a...
 - `Player { get; } -> Player?` — The holder's player in game; null when the holder has no entity or kiln.players is unavailable.
 - `Quest { get; init; } -> QuestDefinition?` — The quest being checked; null outside a quest (for example a dialogue option).
-
-## QuestDefinition — A quest chain: steps that run in order, each with one or more objectives.
-- `Abandonable { get; set; } -> bool` — Players may give it up (never a world quest; default true).
-- `Auto { get; set; } -> bool` — Starts by itself as soon as it is available (a world quest when the world runs, a player quest while the player is...
-- `Description { get; set; } -> UiText?` — A longer description of the quest.
-- `FullId { get; } -> string` — `<modId>:<id>`.
-- `Giver { get; set; } -> string?` — The NPC who offers it (an id of the same mod's `npcs`, or `mod:npc`).
-- `Hidden { get; set; } -> bool` — Not listed until it is active.
-- `Id { get; init; } -> string` — Letters, digits, '_' and '-'.
-- `Journal { get; set; } -> QuestJournalMode` — Where the quest is shown: the game's own journal (the default) or chat lines.
-- `Main { get; set; } -> bool` — Marks it as a main quest (JSON `main`): the game's journal entry gets its main-quest flag.
-- `ModId { get; } -> string` — The mod that defined it.
-- `Name { get; set; } -> UiText` — The quest's name in the journal.
-- `OnFail { get; set; } -> List<QuestAction>` — Actions that run when the quest fails.
-- `OnStart { get; set; } -> List<QuestAction>` — Actions that run when the quest starts.
-- `PartyRadius { get; set; } -> double` — For a `QuestScope.Party` quest: the radius in metres within which players share credit (default 60).
-- `Priority { get; set; } -> int?` — The game's journal: its place in the list (the game uses 40..100; default 50).
-- `Repeatable { get; set; } -> bool` — Can be started again after it is done.
-- `Requires { get; set; } -> List<QuestCondition>` — Conditions that must all hold before the quest can start.
-- `Retryable { get; set; } -> bool` — Can be started again after it failed or was abandoned (default true).
-- `Rewards { get; set; } -> List<QuestAction>` — Actions that run when the quest is completed (items, experience, knowledge...).
-- `Scope { get; set; } -> QuestScope` — Who owns the quest's progress (default `QuestScope.Player`).
-- `Source { get; set; } -> string?` — The game's journal: the portrait (keen::QuestSourceType: None, Flame, Blacksmith, Alchemist, ...).
-- `Step(string id) -> QuestStep?` — The step with this id (case-sensitive); null when there is none.
-- `Steps { get; set; } -> List<QuestStep>` — The steps, in order.
-
-## QuestEngineStatus — What the engine holds and has done.
-- `QuestEngineStatus(bool Started, bool ServerSide, int Quests, int Dialogues, int Npcs, int Conversations, int Errors, ulong Transitions, ulong Actions, ulong ActionFailures, bool Waypoints, IReadOnlyList<string> LoadErrors)`
-- `ActionFailures { get; init; } -> ulong` — The number of those actions that failed.
-- `Actions { get; init; } -> ulong` — The number of actions run since the engine started.
-- `Channel { get; } -> bool` — Always false: the channel kiln.quests is gone with Kiln's journal and windows.
-- `Conversations { get; init; } -> int` — The number of chat conversations open now.
-- `Dialogues { get; init; } -> int` — The number of dialogue definitions held.
-- `Errors { get; init; } -> int` — The number of load errors (see `LoadErrors`).
-- `LoadErrors { get; init; } -> IReadOnlyList<string>` — The load errors as text lines.
-- `Npcs { get; init; } -> int` — The number of NPC definitions held.
-- `Quests { get; init; } -> int` — The number of quest definitions held.
-- `ServerSide { get; init; } -> bool` — This process runs the quests: a dedicated server, or a client hosting a world while it runs.
-- `Started { get; init; } -> bool` — The engine has started (`Quests.EnsureStarted` ran).
-- `Transitions { get; init; } -> ulong` — The number of quest state changes since the engine started.
-- `Waypoints { get; init; } -> bool` — The player-waypoint writer (kiln.questmark) is loaded and its program runs in this world, so waypoints can be set.

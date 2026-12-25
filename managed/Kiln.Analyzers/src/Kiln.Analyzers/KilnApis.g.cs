@@ -659,6 +659,16 @@ internal static partial class KilnApis
         "M:Kiln.Gems.WithdrawChestGems(Kiln.EntityId,Kiln.EntityId)", // Gems.WithdrawChestGems(EntityId, EntityId): via GemSources.Withdraw(EntityId, EntityId)
         "M:Kiln.Gems.get_Catalog", // Gems.Catalog.get: Services.RequireTickThread
         "M:Kiln.GroundMover.Retire", // GroundMover.Retire(): via CreatureControl.RetireGroundMover(ControlBodyKey)
+        "M:Kiln.Guides.IsUnlocked(Kiln.Player,System.String,System.String)", // Guides.IsUnlocked(Player, string, string?): via Guides.IsUnlocked(QuestHolder, string, string?)
+        "M:Kiln.Guides.IsUnlocked(Kiln.QuestHolder,System.String,System.String)", // Guides.IsUnlocked(QuestHolder, string, string?): Game.AssertTickThread
+        "M:Kiln.Guides.Lock(Kiln.Player,System.String,System.String)", // Guides.Lock(Player, string, string?): via Guides.Lock(QuestHolder, string, string?)
+        "M:Kiln.Guides.Lock(Kiln.QuestHolder,System.String,System.String)", // Guides.Lock(QuestHolder, string, string?): Game.AssertTickThread
+        "M:Kiln.Guides.State(Kiln.Player,System.String)", // Guides.State(Player, string): via Guides.State(QuestHolder, string)
+        "M:Kiln.Guides.State(Kiln.QuestHolder,System.String)", // Guides.State(QuestHolder, string): Game.AssertTickThread
+        "M:Kiln.Guides.States(Kiln.Player)", // Guides.States(Player): via Guides.States(QuestHolder)
+        "M:Kiln.Guides.States(Kiln.QuestHolder)", // Guides.States(QuestHolder): Game.AssertTickThread
+        "M:Kiln.Guides.Unlock(Kiln.Player,System.String,System.String)", // Guides.Unlock(Player, string, string?): via Guides.Unlock(QuestHolder, string, string?)
+        "M:Kiln.Guides.Unlock(Kiln.QuestHolder,System.String,System.String)", // Guides.Unlock(QuestHolder, string, string?): Game.AssertTickThread
         "M:Kiln.Harvesting.Hit(Kiln.EntityId,Kiln.EntityId)", // Harvesting.Hit(EntityId, EntityId): Game.AssertTickThread
         "M:Kiln.Harvesting.HitWith(Kiln.EntityId,Kiln.HarvestHit)", // Harvesting.HitWith(EntityId, HarvestHit): Game.AssertTickThread
         "M:Kiln.Harvesting.TargetOf(Kiln.EntityId)", // Harvesting.TargetOf(EntityId): Game.AssertTickThread
