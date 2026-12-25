@@ -93,10 +93,12 @@ public sealed record GuideCategoryBlock
     /// or a vanilla category tag id (<c>"0x..."</c>) to copy tile art from.</summary>
     public string? Art { get; init; }
 
-    /// <summary>Optional <c>[x, y]</c> tile art pivot (<c>FbUiTileArtConfig.pivot</c>).</summary>
+    /// <summary>Optional <c>[x, y]</c> tile art pivot (<c>FbUiTileArtConfig.pivot</c>). Null: the copied art's own, or 0.5, 0.5
+    /// with a texture of your own.</summary>
     public float[]? Pivot { get; init; }
 
-    /// <summary>Optional tile art scale tweak (<c>FbUiTileArtConfig.scaleTweak</c>; default 1).</summary>
+    /// <summary>Optional tile art scale tweak (<c>FbUiTileArtConfig.scaleTweak</c>). Null: the copied art's own, or 1 with a
+    /// texture of your own.</summary>
     public float? Scale { get; init; }
 
     /// <summary>A string id converts to a category reference.</summary>

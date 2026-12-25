@@ -148,10 +148,14 @@ internal static class NativeExport
             QuestsInternals.Info($"{mod}: what it defines in code is written for the game's UI: {file}");
         }
         foreach (var q in missing)
-            QuestsInternals.Warn($"{q} is defined in code, and the game's journal is built at boot: it shows from the next start on. Until then it runs with chat lines only. " +
+            QuestsInternals.Warn($"{q} is defined in code, and the game's journal is built at boot: it shows from the next start on.{(IsGuide(doc, mod, q) ? "" : " Until then it runs with chat lines only.")} " +
                                  $"To have it at the first start, build the mod with Kiln.Sdk (its build bakes the file in; when it was, the build log says why it could not), " +
                                  $"or ship {file} as quests/generated/{mod}.json in the mod");
     }
+
+    /// <summary>Whether <paramref name="fullId"/> is a guide of the document and no quest: a guide has no chat form meanwhile.</summary>
+    internal static bool IsGuide(JsonObject doc, string mod, string fullId) =>
+        fullId[(mod.Length + 1)..] is var id && (doc["guides"] as JsonObject)?.ContainsKey(id) == true && (doc["quests"] as JsonObject)?.ContainsKey(id) != true;
 
     private static readonly Dictionary<string, string> Told = new(StringComparer.Ordinal);
 
@@ -433,8 +437,8 @@ internal static class NativeExport
             {
                 var co = new JsonObject { ["id"] = cat.Id!, ["title"] = Text(cat.Title!) };
                 if (cat.Art is { Length: > 0 } art) co["art"] = art;
-                if (cat.PivotX != 0f || cat.PivotY != 0f) co["pivot"] = new JsonArray(cat.PivotX, cat.PivotY);
-                if (MathF.Abs(cat.Scale - 1f) > 1e-6f) co["scale"] = cat.Scale;
+                if (cat.Pivot is { } pivot) co["pivot"] = new JsonArray(pivot.X, pivot.Y);
+                if (cat.Scale is { } scale) co["scale"] = scale;
                 o["category"] = co;
             }
             else if (cat.Id is { Length: > 0 } cid)

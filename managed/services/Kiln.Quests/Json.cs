@@ -406,19 +406,20 @@ internal static class QuestJson
     {
         if (n is JsonValue v && v.TryGetValue<string>(out var s)) return GuideCategoryDefinition.Reference(s);
         if (n is not JsonObject o) throw new InvalidDataException("category must be a string id or an object {\"id\", \"title\"}");
+        // without a title it names a category, as the string form does
+        if (o["title"] is null) return GuideCategoryDefinition.Reference(Need(o, "id", "category"));
         var cat = new GuideCategoryDefinition
         {
             Id = Need(o, "id", "category"),
             Title = OptText(o["title"]) ?? throw new InvalidDataException("category needs \"title\""),
             Art = Str(o, "art"),
-            Scale = o["scale"] is { } sc ? (float)Number(sc, "scale") : 1f,
+            Scale = o["scale"] is { } sc ? (float)Number(sc, "scale") : null,
         };
         if (o["pivot"] is { } pv)
         {
             if (pv is not JsonArray pa || pa.Count != 2 || pa[0] is null || pa[1] is null)
                 throw new InvalidDataException("category.pivot must be [x, y]");
-            cat.PivotX = (float)Number(pa[0]!, "pivot[0]");
-            cat.PivotY = (float)Number(pa[1]!, "pivot[1]");
+            cat.Pivot = ((float)Number(pa[0]!, "pivot[0]"), (float)Number(pa[1]!, "pivot[1]"));
         }
         return cat;
     }

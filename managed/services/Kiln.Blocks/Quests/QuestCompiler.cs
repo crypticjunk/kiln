@@ -117,17 +117,10 @@ internal static class QuestCompiler
             {
                 CheckId(ctx, cb.Id, "category.id", "a custom lore category's id");
                 if (!ValidUiText(cb.Title)) throw new BlockError(ctx.Block, "category.title", "a custom category needs a non-empty title");
-                float px = 0f, py = 0f;
-                if (cb.Pivot is { } pv)
-                {
-                    if (pv.Length != 2 || !float.IsFinite(pv[0]) || !float.IsFinite(pv[1]))
-                        throw new BlockError(ctx.Block, "category.pivot", "pivot must be [x, y] finite numbers");
-                    px = pv[0];
-                    py = pv[1];
-                }
-                var scale = cb.Scale ?? 1f;
-                if (!float.IsFinite(scale)) throw new BlockError(ctx.Block, "category.scale", "scale must be a finite number");
-                cat = new GuideCategoryDefinition { Id = cb.Id, Title = cb.Title, Art = cb.Art, PivotX = px, PivotY = py, Scale = scale };
+                if (cb.Pivot is { } pv && !(pv.Length == 2 && float.IsFinite(pv[0]) && float.IsFinite(pv[1])))
+                    throw new BlockError(ctx.Block, "category.pivot", "pivot must be [x, y] finite numbers");
+                if (cb.Scale is { } scale && !float.IsFinite(scale)) throw new BlockError(ctx.Block, "category.scale", "scale must be a finite number");
+                cat = GuideCategoryDefinition.Custom(cb.Id, cb.Title, cb.Art, cb.Pivot is { } xy ? (xy[0], xy[1]) : null, cb.Scale);
             }
             else
             {
@@ -185,9 +178,8 @@ internal static class QuestCompiler
             return guid.ToString();
         if (raw.StartsWith("item:", StringComparison.Ordinal) && raw.Length > 5)
             return raw;
-        if (Content.GameDataAvailable && Content.Items.Get(raw) is { Id: not 0 } gameItem)
-            return $"0x{gameItem.Id:x8}";
-        throw new BlockError(ctx.Block, path, $"\"{raw}\": itemIcon must be an item block of this mod, a \"0x...\" item id, or an item GUID (the boot journal build runs before game item names load)");
+        // no game item by name, though a server could look one up here: a player's game and the boot build can't, and would have another guide
+        throw new BlockError(ctx.Block, path, $"\"{raw}\": itemIcon must be an item block, a \"0x...\" item id, or an item GUID (the journal is built before the game's item names load)");
     }
 
     private static JsonObject DescribeGuide(GuideDefinition g) => new()

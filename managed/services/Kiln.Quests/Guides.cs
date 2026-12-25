@@ -66,14 +66,13 @@ public sealed class GuideCategoryDefinition
     /// category's tile art.</summary>
     public string? Art { get; set; }
 
-    /// <summary>Horizontal tile art pivot (<c>FbUiTileArtConfig.pivot.x</c>; default 0).</summary>
-    public float PivotX { get; set; }
+    /// <summary>Tile art pivot (<c>FbUiTileArtConfig.pivot</c>). Null (the default): the copied art's own, or 0.5, 0.5 with a
+    /// texture of your own.</summary>
+    public (float X, float Y)? Pivot { get; set; }
 
-    /// <summary>Vertical tile art pivot (<c>FbUiTileArtConfig.pivot.y</c>; default 0).</summary>
-    public float PivotY { get; set; }
-
-    /// <summary>Tile art scale tweak (<c>FbUiTileArtConfig.scaleTweak</c>; default 1).</summary>
-    public float Scale { get; set; } = 1f;
+    /// <summary>Tile art scale tweak (<c>FbUiTileArtConfig.scaleTweak</c>). Null (the default): the copied art's own, or 1
+    /// with a texture of your own.</summary>
+    public float? Scale { get; set; }
 
     /// <summary>True when this defines a new custom category with a localized <see cref="Title"/>.</summary>
     public bool IsCustom => Title is not null;
@@ -89,11 +88,11 @@ public sealed class GuideCategoryDefinition
     }
 
     /// <summary>Defines a new custom lore category with a localized title and optional tile art.</summary>
-    public static GuideCategoryDefinition Custom(string id, UiText title, string? art = null, float pivotX = 0f, float pivotY = 0f, float scale = 1f)
+    public static GuideCategoryDefinition Custom(string id, UiText title, string? art = null, (float X, float Y)? pivot = null, float? scale = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentNullException.ThrowIfNull(title);
-        return new() { Id = id, Title = title, Art = art, PivotX = pivotX, PivotY = pivotY, Scale = scale };
+        return new() { Id = id, Title = title, Art = art, Pivot = pivot, Scale = scale };
     }
 
     /// <summary>The category id.</summary>
@@ -114,7 +113,8 @@ public sealed class GuidePageDefinition
     public UiText Text { get; set; } = "";
 
     /// <summary>Optional item thumbnail drawn in the Document Reader's item box (<c>JournalEntryResource.itemIconId</c>):
-    /// an item <c>"0x..."</c> id, an item GUID, or <c>"item:&lt;blockKey&gt;"</c>. The game has no arbitrary page-image field.</summary>
+    /// an item <c>"0x..."</c> id, an item GUID, <c>"item:&lt;block&gt;"</c> for an item block of this mod, or
+    /// <c>"&lt;mod&gt;:&lt;block&gt;"</c> for another's. Not a game item's name. The game has no arbitrary page-image field.</summary>
     public string? ItemIcon { get; set; }
 
     /// <summary>Optional voice-over line: a name in the mod's cooked audio, or a GUID.</summary>
@@ -167,7 +167,7 @@ public sealed class GuideDefinition
     /// <summary>The guide's pages, in display order. At least one is required.</summary>
     public List<GuidePageDefinition> Pages { get; set; } = new();
 
-    /// <summary>The mod that defined it. Empty outside a mod or from a mod's own thread (33.x compatibility).</summary>
+    /// <summary>The mod that defined it. Empty before <see cref="Guides.Define"/>, and for one defined outside a mod.</summary>
     public string ModId { get; internal set; } = "";
 
     /// <summary><c>&lt;modId&gt;:&lt;id&gt;</c>, or just <see cref="Id"/> outside a mod.</summary>
@@ -286,7 +286,8 @@ public static class Guides
     {
         ArgumentNullException.ThrowIfNull(guide);
         if (!QuestsInternals.TryCaller("Guides.Define", out var mod)) return guide;
-        guide.ModId = QuestsInternals.IdPrefix(mod, guide.ModId);
+        // a mod's own thread or a resumed await too: without the mod's id the guide would have no entry id and never be built
+        guide.ModId = mod?.Info.Id ?? guide.ModId;
         return Add(guide, mod, false);
     }
 
@@ -353,7 +354,8 @@ public static class Guides
 
     /// <summary>Unlocks a <see cref="GuideUnlock.Code"/> guide (or a <see cref="GuidePageUnlock.Code"/> page of it) for
     /// <paramref name="holder"/>, persists the unlock, and mirrors it immediately to the game's knowledge (firing the live
-    /// journal notification when newly unlocked). World-scope guides store state on <see cref="QuestHolder.World"/>.
+    /// journal notification when newly unlocked). A world-scope guide is unlocked for everyone, whoever is named; any other needs a
+    /// character and is refused for <see cref="QuestHolder.World"/>. An offline character has it when they come back.
     /// Tick thread. Since 1.0.</summary>
     [TickThreadOnly]
     public static GuideResult Unlock(QuestHolder holder, string guide, string? page = null)
@@ -398,11 +400,10 @@ public static class Guides
         Game.AssertTickThread();
         ArgumentNullException.ThrowIfNull(guide);
         if (Find(guide) is not { } def) return false;
-        var owner = Owner(def, holder);
-        var book = BookOf(owner);
-        if (page is null) return GuideUnlocked(def, owner, book);
+        var book = Read(Owner(def, holder));
+        if (page is null) return GuideUnlocked(def, holder, book);
         var p = def.Page(page);
-        return p is not null && PageUnlocked(def, p, owner, book);
+        return p is not null && PageUnlocked(def, p, holder, book);
     }
 
     /// <summary>True when <paramref name="guide"/> (or its <paramref name="page"/>) is currently unlocked for a player in
@@ -455,13 +456,15 @@ public static class Guides
     private static GuideResult SetUnlocked(QuestHolder holder, string guide, string? page, bool unlock)
     {
         if (Find(guide) is not { } def) return GuideResult.No($"no guide \"{guide}\"");
+        if (def.Scope == GuideScope.Player && (holder.IsNone || holder.IsWorld))
+            return GuideResult.No($"guide \"{def.FullId}\" is each character's own: name a player, or give it GuideScope.World");
         var owner = Owner(def, holder);
-        var book = BookOf(owner);
         bool changed;
         if (page is null)
         {
             if (def.Unlock != GuideUnlock.Code)
                 return GuideResult.No($"guide \"{def.FullId}\" unlock is {def.Unlock}, not Code");
+            var book = unlock ? BookOf(owner) : Read(owner);
             if (unlock)
             {
                 if (!book.Guides.TryGetValue(def.FullId, out var rec))
@@ -478,6 +481,7 @@ public static class Guides
                     if (rec.Pages.Count == 0) book.Guides.Remove(def.FullId);
                 }
             }
+            if (changed) book.Revision++;
         }
         else
         {
@@ -486,6 +490,7 @@ public static class Guides
                 return GuideResult.No($"page \"{page}\" of \"{def.FullId}\" inherits the guide's unlock; call without a page id");
             if (p.Unlock != GuidePageUnlock.Code)
                 return GuideResult.No($"page \"{page}\" of \"{def.FullId}\" unlock is {p.Unlock}, not Code");
+            var book = unlock ? BookOf(owner) : Read(owner);
             if (unlock)
             {
                 if (!book.Guides.TryGetValue(def.FullId, out var rec))
@@ -497,10 +502,10 @@ public static class Guides
                 changed = book.Guides.TryGetValue(def.FullId, out var rec) && rec.Pages.Remove(p.Id);
                 if (changed && !rec!.Unlocked && rec.Pages.Count == 0) book.Guides.Remove(def.FullId);
             }
+            if (changed) book.Revision++;
         }
         if (changed)
         {
-            book.Revision++;
             QuestsInternals.Info($"{owner.Key} guide {def.FullId}{(page is null ? "" : "." + page)}: {(unlock ? "unlocked" : "locked")}");
             if (NativeQuests.Guide(def.FullId) is { } ng) Mirror(def, ng, holder, quiet: false);
         }
@@ -509,36 +514,37 @@ public static class Guides
 
     private static GuideState StateOf(GuideDefinition def, QuestHolder holder)
     {
-        var owner = Owner(def, holder);
-        var book = BookOf(owner);
+        var book = Read(Owner(def, holder));
         var ng = NativeQuests.Guide(def.FullId);
-        var guideUnlocked = GuideUnlocked(def, owner, book);
+        var guideUnlocked = GuideUnlocked(def, holder, book);
         var pages = new List<GuidePageState>(def.Pages.Count);
         foreach (var p in def.Pages)
         {
             var np = ng?.Pages.FirstOrDefault(x => x.Id.Equals(p.Id, StringComparison.Ordinal));
             var entryId = np?.EntryId ?? (def.ModId.Length > 0 ? NativeIds.GuidePage(def.ModId, def.Id, p.Id) : 0u);
-            var unlocked = p.Unlock == GuidePageUnlock.Inherit ? guideUnlocked : PageUnlocked(def, p, owner, book);
+            var unlocked = p.Unlock == GuidePageUnlock.Inherit ? guideUnlocked : PageUnlocked(def, p, holder, book);
             pages.Add(new GuidePageState(p.Id, p.DisplayName, entryId, p.Unlock, unlocked, np is not null));
         }
         return new GuideState(def.FullId, def.DisplayName, def.Kind, def.Scope, ng?.EntryId ?? def.EntryId,
             ng?.CategoryId ?? CategoryIdOf(def), def.Unlock, guideUnlocked, ng is not null, pages);
     }
 
-    private static bool GuideUnlocked(GuideDefinition def, QuestHolder owner, GuideBook book) => def.Unlock switch
+    // `holder` is who asks, also for a world-scope guide: its code unlocks are the world's (`book`), a knowledge rule is what
+    // the asking player's journal checks.
+    private static bool GuideUnlocked(GuideDefinition def, QuestHolder holder, GuideBook book) => def.Unlock switch
     {
         GuideUnlock.Start => true,
         GuideUnlock.Code => book.Guides.TryGetValue(def.FullId, out var r) && r.Unlocked,
-        GuideUnlock.Knowledge => KnowledgeHolds(owner, def.ModId, def.Knowledge),
+        GuideUnlock.Knowledge => KnowledgeHolds(holder, def.ModId, def.Knowledge),
         _ => false,
     };
 
-    private static bool PageUnlocked(GuideDefinition def, GuidePageDefinition p, QuestHolder owner, GuideBook book) => p.Unlock switch
+    private static bool PageUnlocked(GuideDefinition def, GuidePageDefinition p, QuestHolder holder, GuideBook book) => p.Unlock switch
     {
-        GuidePageUnlock.Inherit => GuideUnlocked(def, owner, book),
+        GuidePageUnlock.Inherit => GuideUnlocked(def, holder, book),
         GuidePageUnlock.Start => true,
         GuidePageUnlock.Code => book.Guides.TryGetValue(def.FullId, out var r) && r.Pages.Contains(p.Id),
-        GuidePageUnlock.Knowledge => KnowledgeHolds(owner, def.ModId, p.Knowledge),
+        GuidePageUnlock.Knowledge => KnowledgeHolds(holder, def.ModId, p.Knowledge),
         _ => false,
     };
 
@@ -578,9 +584,10 @@ public static class Guides
         if (!Knowledge.Available) return;
         var world = ng.Scope == "world";
         if (!world && holder.Entity.IsNone) return;
+        if (ng.Unlock != "code" && ng.Pages.All(p => p.Unlock != "code")) return;  // nothing of it is Kiln's to keep
         var scope = world ? Knowledge.World : Knowledge.For(holder.Entity);
         var owner = world ? QuestHolder.World : holder;
-        var rec = BookOf(owner).Guides.GetValueOrDefault(def.FullId);
+        var rec = Read(owner).Guides.GetValueOrDefault(def.FullId);
         if (ng.Unlock == "code" && ng.UnlockId != 0)
             NativeQuests.ApplyWanted(scope, new NativeWanted($"g.{def.Id}.unlock", ng.UnlockId, rec?.Unlocked == true ? 1u : 0u), quiet);
         foreach (var p in ng.Pages)
@@ -593,11 +600,11 @@ public static class Guides
     /// hold, matching <see cref="QuestCharacters"/>.</summary>
     internal static void ClearOtherWorld(PlayerJoinedEvent e)
     {
-        if (!Quests.ServerSide || !Knowledge.Available) return;
+        if (!Quests.ServerSide || RegistryCount == 0 || !Knowledge.Available) return;
         var who = QuestHolder.Of(e.Player);
         if (who.Character.IsNone) return;
         var scope = Knowledge.For(e.Player.Entity);
-        var book = BookOf(who);
+        var book = Read(who);
         foreach (var def in Definitions)
         {
             if (def.Scope == GuideScope.World || NativeQuests.Guide(def.FullId) is not { } ng) continue;
@@ -631,12 +638,20 @@ public static class Guides
 
     private static QuestHolder Owner(GuideDefinition g, QuestHolder h) => g.Scope == GuideScope.World ? QuestHolder.World : h;
 
-    internal static GuideBook BookOf(QuestHolder h)
+    /// <summary>The holder's book to write in, made (and from then on saved) when there is none.</summary>
+    internal static GuideBook BookOf(QuestHolder h) => Book(h, true)!;
+
+    /// <summary>The holder's book to read; an empty one that is saved nowhere when there is none, so a world or character that
+    /// never unlocked a guide has nothing of it in its save.</summary>
+    private static GuideBook Read(QuestHolder h) => (h.IsNone ? null : Book(h, false)) ?? new GuideBook();
+
+    private static GuideBook? Book(QuestHolder h, bool create)
     {
-        if (!h.IsWorld && h.Account == 0 && h.Character.IsNone) return Session(h.Key);
+        if (!h.IsWorld && h.Account == 0 && h.Character.IsNone) return create ? Session(h.Key) : SessionBooks.GetValueOrDefault(h.Key);
         try
         {
-            return QuestsInternals.RunAs(QuestsInternals.DataOwner, () => h.IsWorld ? WorldData.Get<GuideBook>(BookKey) : CharacterBook(h));
+            return QuestsInternals.RunAs(QuestsInternals.DataOwner, () =>
+                !h.IsWorld ? CharacterBook(h, create) : create ? WorldData.Get<GuideBook>(BookKey) : WorldData.TryGet<GuideBook>(BookKey, out var w) ? w : null);
         }
         catch (Exception e) when (e is NotSupportedException or InvalidOperationException or InvalidDataException)
         {
@@ -645,17 +660,21 @@ public static class Guides
                 _dataFallbackLogged = true;
                 QuestsInternals.Warn($"guide unlock state stays in memory: {e.Message}");
             }
-            return Session(h.Key);
+            return create ? Session(h.Key) : SessionBooks.GetValueOrDefault(h.Key);
         }
     }
 
-    private static GuideBook CharacterBook(QuestHolder h)
+    private static GuideBook? CharacterBook(QuestHolder h, bool create)
     {
         var c = h.Character;
         if (c.IsNone && h.Entity.IsNone && !SyntheticInput.IsSynthetic(h)) c = CharacterData.LastOf(h.Account);
-        if (c.IsNone || c.IsAccountOnly) return PlayerData.Get<GuideBook>(h.Account != 0 ? h.Account : c.Account, BookKey);
+        if (c.IsNone || c.IsAccountOnly)
+        {
+            var account = h.Account != 0 ? h.Account : c.Account;
+            return create ? PlayerData.Get<GuideBook>(account, BookKey) : PlayerData.TryGet<GuideBook>(account, BookKey, out var a) ? a : null;
+        }
         if (!CharacterData.Contains(c, BookKey)) CharacterData.MigrateFromPlayerData(c, BookKey, QuestCharacters.LegacyIds(h));
-        return CharacterData.Get<GuideBook>(c, BookKey);
+        return create ? CharacterData.Get<GuideBook>(c, BookKey) : CharacterData.TryGet<GuideBook>(c, BookKey, out var b) ? b : null;
     }
 
     private static GuideBook Session(string key)
@@ -690,9 +709,9 @@ public static class Guides
             {
                 CheckId(cat.Id, $"guide {g.Id}: category");
                 if (!ValidText(cat.Title)) throw new ArgumentException($"guide {g.Id}: category title must be non-empty text");
-                if (!float.IsFinite(cat.PivotX) || !float.IsFinite(cat.PivotY))
+                if (cat.Pivot is { } pivot && !(float.IsFinite(pivot.X) && float.IsFinite(pivot.Y)))
                     throw new ArgumentException($"guide {g.Id}: category pivot must be finite numbers");
-                if (!float.IsFinite(cat.Scale))
+                if (cat.Scale is { } scale && !float.IsFinite(scale))
                     throw new ArgumentException($"guide {g.Id}: category scale must be a finite number");
             }
             else if (string.IsNullOrWhiteSpace(cat.Id))

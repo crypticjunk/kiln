@@ -12,6 +12,79 @@ public sealed class GuideSavesTests
 
     private static string Said(CommandResult r) => string.Join("\n", r.Error is null ? r.Output : r.Output.Append(r.Error));
 
+    // What the world's saved data holds of guides: the files that name them.
+    private static int SavedGuideBooks(string folder) => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+        .Count(f => f.Contains($"{Path.DirectorySeparatorChar}worlds{Path.DirectorySeparatorChar}", StringComparison.Ordinal) && File.ReadAllText(f).Contains("\"guides\"", StringComparison.OrdinalIgnoreCase));
+
+    // A handbook of tutorial pages everyone has from the start, and one page that code gives to one player.
+    [Fact]
+    public void APageUnlockedForOnePlayerIsTheirsInThisWorldAloneAndReadingSavesNothing()
+    {
+        const ulong BoSteam = AdaSteam + 1;
+        var folder = Path.Combine(Path.GetTempPath(), $"kiln-testkit-guides-{Guid.NewGuid():N}");
+        try
+        {
+            Guid world;
+            using (var kiln = new KilnHarness(new KilnHarnessOptions { ServerDirectory = folder }))
+            {
+                kiln.Load<TkProgressMod>();
+                world = kiln.World.Id;
+                var ada = kiln.Players.Join("Ada", AdaSteam);
+                var bo = kiln.Players.Join("Bo", BoSteam);
+                kiln.Step(2);
+                Assert.Equal("welcome True, tips True, secret False", Said(kiln.RunCommand(ada, "tkg-pages")));
+                Assert.Equal("welcome True, tips True, secret False", Said(kiln.RunCommand(bo, "tkg-pages")));
+                kiln.Step(30);
+                kiln.World.Save();
+            }
+            Assert.Equal(0, SavedGuideBooks(folder));  // joined and read, nothing unlocked: nothing of guides in the save
+            using (var kiln = new KilnHarness(new KilnHarnessOptions { ServerDirectory = folder, WorldId = world }))
+            {
+                kiln.Load<TkProgressMod>();
+                var ada = kiln.Players.Join("Ada", AdaSteam);
+                var bo = kiln.Players.Join("Bo", BoSteam);
+                kiln.Step(2);
+                Assert.Equal("ok", Said(kiln.RunCommand(ada, "tkg-secret")));
+                Assert.Equal("ok (unchanged)", Said(kiln.RunCommand(ada, "tkg-secret")));
+                Assert.Equal("welcome True, tips True, secret True", Said(kiln.RunCommand(ada, "tkg-pages")));
+                Assert.Equal("welcome True, tips True, secret False", Said(kiln.RunCommand(bo, "tkg-pages")));
+                kiln.World.Save();
+            }
+            Assert.NotEqual(0, SavedGuideBooks(folder));
+            // the same character in another world: found there, not here
+            using (var kiln = new KilnHarness(new KilnHarnessOptions { ServerDirectory = folder, WorldId = Guid.NewGuid() }))
+            {
+                kiln.Load<TkProgressMod>();
+                var ada = kiln.Players.Join("Ada", AdaSteam);
+                kiln.Step(2);
+                Assert.Equal("welcome True, tips True, secret False", Said(kiln.RunCommand(ada, "tkg-pages")));
+            }
+            using (var kiln = new KilnHarness(new KilnHarnessOptions { ServerDirectory = folder, WorldId = world }))
+            {
+                kiln.Load<TkProgressMod>();
+                var ada = kiln.Players.Join("Ada", AdaSteam);
+                kiln.Step(2);
+                Assert.Equal("welcome True, tips True, secret True", Said(kiln.RunCommand(ada, "tkg-pages")));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // From a thread of the mod's own the guide is the mod's too: without its mod it would have no entry id and never be built.
+    [Fact]
+    public void AGuideDefinedOnAModsOwnThreadIsTheMods()
+    {
+        using var kiln = new KilnHarness();
+        kiln.Load<TkProgressMod>();
+        var ada = kiln.Players.Join("Ada", AdaSteam);
+        kiln.Step(2);
+        Assert.Equal($"tk-progress:threaded {NativeIds.Guide("tk-progress", "threaded")}", Said(kiln.RunCommand(ada, "tkg-thread")));
+        Assert.NotNull(Guides.Find("tk-progress:threaded"));
+    }
+
     [Fact]
     public void WhatAPlayerFoundOutlivesARunWithoutTheModAndARenamedPageGetsNothing()
     {

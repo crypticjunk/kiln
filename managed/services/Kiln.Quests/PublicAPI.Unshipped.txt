@@ -130,16 +130,14 @@ Kiln.GuideCategoryDefinition.GuideCategoryDefinition() -> void
 Kiln.GuideCategoryDefinition.Id.get -> string?
 Kiln.GuideCategoryDefinition.Id.init -> void
 Kiln.GuideCategoryDefinition.IsCustom.get -> bool
-Kiln.GuideCategoryDefinition.PivotX.get -> float
-Kiln.GuideCategoryDefinition.PivotX.set -> void
-Kiln.GuideCategoryDefinition.PivotY.get -> float
-Kiln.GuideCategoryDefinition.PivotY.set -> void
-Kiln.GuideCategoryDefinition.Scale.get -> float
+Kiln.GuideCategoryDefinition.Pivot.get -> (float X, float Y)?
+Kiln.GuideCategoryDefinition.Pivot.set -> void
+Kiln.GuideCategoryDefinition.Scale.get -> float?
 Kiln.GuideCategoryDefinition.Scale.set -> void
 Kiln.GuideCategoryDefinition.Title.get -> Kiln.UiText?
 Kiln.GuideCategoryDefinition.Title.set -> void
 override Kiln.GuideCategoryDefinition.ToString() -> string!
-static Kiln.GuideCategoryDefinition.Custom(string! id, Kiln.UiText! title, string? art = null, float pivotX = 0, float pivotY = 0, float scale = 1) -> Kiln.GuideCategoryDefinition!
+static Kiln.GuideCategoryDefinition.Custom(string! id, Kiln.UiText! title, string? art = null, (float X, float Y)? pivot = null, float? scale = null) -> Kiln.GuideCategoryDefinition!
 static Kiln.GuideCategoryDefinition.FromGame(uint tagId) -> Kiln.GuideCategoryDefinition!
 static Kiln.GuideCategoryDefinition.Reference(string! id) -> Kiln.GuideCategoryDefinition!
 Kiln.GuideDefinition

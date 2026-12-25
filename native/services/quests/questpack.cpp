@@ -512,7 +512,7 @@ bool valid_text_json(const ojson& j) {
 uint32_t parse_item_icon(Ctx& c, const ojson& j, const std::string& where) {
     if (j.is_null()) return 0;
     if (!j.is_string()) {
-        c.err(where + ": \"itemIcon\" must be an item \"0x...\" id, a GUID, or \"item:<blockKey>\"");
+        c.err(where + ": \"itemIcon\" must be an item \"0x...\" id, a GUID, \"item:<block>\", or \"<mod>:<block>\"");
         return 0;
     }
     const std::string s = j.get<std::string>();
@@ -521,7 +521,11 @@ uint32_t parse_item_icon(Ctx& c, const ojson& j, const std::string& where) {
     Guid g;
     if (parse_guid(s, &g) && !g.zero()) return fnv(g);
     if (s.rfind("item:", 0) == 0 && s.size() > 5) return derive_id(c.mod->id, "item", s.substr(5));
-    c.err(where + ": \"itemIcon\" \"" + s + "\" must be an item \"0x...\" id, a GUID, or \"item:<blockKey>\"");
+    if (const size_t colon = s.find(':'); colon != std::string::npos && colon > 0 && colon + 1 < s.size())
+        return derive_id(s.substr(0, colon), "item", s.substr(colon + 1));
+    // a picture is no reason to leave the mod's whole journal out
+    c.out.warnings.push_back(c.mod->id + ": " + where + ": \"itemIcon\" \"" + s + "\" is no item block of the mod, \"0x...\" item id or GUID (the "
+                             "game's item names are not there yet when the journal is built): the page has no picture");
     return 0;
 }
 
@@ -571,12 +575,17 @@ uint32_t register_guide_category(Ctx& c, const ojson& cat, const std::string& wh
         return 0;
     }
     const std::string cid = str(cat, "id");
+    if (const auto t = cat.find("title"); t == cat.end() || t->is_null()) {  // it names a category, as a string does
+        if (!cid.empty()) return register_guide_category(c, ojson(cid), where);
+        c.err(where + ": \"category\" needs an \"id\"");
+        return 0;
+    }
     if (!local_id(cid)) {
         c.err(where + ": category.id is letters, digits, '_' and '-'");
         return 0;
     }
     const auto title_it = cat.find("title");
-    if (title_it == cat.end() || !valid_text_json(*title_it)) {
+    if (!valid_text_json(*title_it)) {
         c.err(where + ": category.title must be a non-empty string or per-language text map");
         return 0;
     }
@@ -610,7 +619,7 @@ uint32_t register_guide_category(Ctx& c, const ojson& cat, const std::string& wh
         if (!pv->is_array() || pv->size() != 2 || !(*pv)[0].is_number() || !(*pv)[1].is_number())
             c.err(where + ": category.pivot must be [x, y] numbers");
         else
-            def.pivot_x = (*pv)[0].get<float>(), def.pivot_y = (*pv)[1].get<float>();
+            def.pivot = {(*pv)[0].get<float>(), (*pv)[1].get<float>()};
     }
     if (auto sc = cat.find("scale"); sc != cat.end() && !sc->is_null()) {
         if (!sc->is_number()) c.err(where + ": category.scale must be a number");
@@ -755,8 +764,8 @@ void compile_guide(Ctx& c, const std::string& gid, const ojson& g) {
                                  " pages of a guide (locked ones count), this one has " + std::to_string(col.entries.size()) +
                                  ": split it into two guides");
     col.label = c.mod->id + ":" + gid;
-    if (const auto cat = g.find("category"); cat != g.end() && cat->is_string()) {
-        const std::string ref = cat->get<std::string>();
+    if (const auto cat = g.find("category"); cat != g.end()) {
+        const std::string ref = cat->is_string() ? cat->get<std::string>() : cat->is_object() ? str(*cat, "id") : "";
         const size_t colon = ref.find(':');
         col.others_category = colon != std::string::npos && ref.compare(0, colon, c.mod->id) != 0;
     }
@@ -1605,7 +1614,7 @@ PackOut compile_pack(const std::vector<ModInput>& mods, const GameData& game, bo
             // Pre-index custom lore category objects so guides in the same mod may share one by id in any order.
             for (const auto& [k, gp] : c.doc_guides) {
                 (void)k;
-                if (auto cat = gp->find("category"); cat != gp->end() && cat->is_object()) {
+                if (auto cat = gp->find("category"); cat != gp->end() && cat->is_object() && cat->contains("title") && !(*cat)["title"].is_null()) {
                     const std::string cid = str(*cat, "id");
                     if (!cid.empty() && cid.find(':') == std::string::npos)
                         c.guide_categories.emplace(cid, fnv(derive_guid(mod.id, "guidecat", cid)));

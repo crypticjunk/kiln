@@ -93,8 +93,7 @@ public sealed class GuidesTests : IDisposable
         Assert.True(chronicle.Category!.IsCustom);
         Assert.Equal("mod_lore", chronicle.Category.Id);
         Assert.Equal("0x0e0bc447", chronicle.Category.Art);
-        Assert.Equal(0.25f, chronicle.Category.PivotX);
-        Assert.Equal(-0.5f, chronicle.Category.PivotY);
+        Assert.Equal((0.25f, -0.5f), chronicle.Category.Pivot);
         Assert.Equal(1.15f, chronicle.Category.Scale);
     }
 
@@ -310,6 +309,73 @@ public sealed class GuidesTests : IDisposable
         Assert.True(Guides.Lock(alice, codeGuide.FullId).Ok);
         Assert.False(Guides.IsUnlocked(alice, codeGuide.FullId));
         mod2.Retire();
+    }
+
+    // Written into the world's book, a character's guide would be unlocked for nobody while the call says it worked.
+    [Fact]
+    public void A_characters_guide_is_refused_for_the_world_and_for_nobody()
+    {
+        var mod = MakeMod("guide-holders", 505);
+        GuidePageDefinition[] pages = [new() { Id = "p1", Text = "One" }, new() { Id = "p2", Text = "Two", Unlock = GuidePageUnlock.Code }];
+        var own = Register(mod, new GuideDefinition { Id = "own", Title = "Own", Unlock = GuideUnlock.Code, Pages = [.. pages] });
+        var shared = Register(mod, new GuideDefinition { Id = "shared", Title = "Shared", Unlock = GuideUnlock.Code, Scope = GuideScope.World, Pages = [.. pages] });
+        foreach (var nobody in new[] { QuestHolder.World, default })
+        {
+            foreach (var r in new[] { Guides.Unlock(nobody, own.FullId), Guides.Unlock(nobody, own.FullId, "p2"), Guides.Lock(nobody, own.FullId) })
+            {
+                Assert.False(r.Ok);
+                Assert.Contains("name a player", r.Reason, StringComparison.Ordinal);
+            }
+            Assert.False(Guides.IsUnlocked(nobody, own.FullId));
+            Assert.False(Guides.State(nobody, own.FullId)!.Unlocked);
+            Assert.Equal(2, Guides.States(nobody).Count(s => s.FullId.StartsWith("guide-holders:", StringComparison.Ordinal)));
+        }
+        Assert.True(Guides.Unlock(QuestHolder.World, shared.FullId).Ok);
+        Assert.True(Guides.IsUnlocked(QuestHolder.Synthetic("guide-carol"), shared.FullId));
+        mod.Retire();
+    }
+
+    // [0, 0] is a pivot like any other, and a value that is not given leaves the copied tile art its own.
+    [Fact]
+    public void Category_art_values_reach_the_boot_build_as_given_or_not_at_all()
+    {
+        var mod = MakeMod("guide-art", 506);
+        GuideDefinition Lore(string id, GuideCategoryDefinition category) => new()
+        {
+            Id = id, Title = id, Kind = GuideKind.Lore, Category = category, Pages = [new GuidePageDefinition { Id = "p1", Text = "x" }],
+        };
+        Register(mod, Lore("given", GuideCategoryDefinition.Custom("a", "A", pivot: (0f, 0f), scale: 1f)));
+        Register(mod, Lore("not-given", GuideCategoryDefinition.Custom("b", "B")));
+        var guides = NativeExport.Document("guide-art", out _)!["guides"]!;
+        var given = (JsonObject)guides["given"]!["category"]!;
+        Assert.Equal([0f, 0f], given["pivot"]!.AsArray().Select(v => (float)v!));
+        Assert.Equal(1f, (float)given["scale"]!);
+        var not = (JsonObject)guides["not-given"]!["category"]!;
+        Assert.False(not.ContainsKey("pivot") || not.ContainsKey("scale"));
+        mod.Retire();
+    }
+
+    [Fact]
+    public void A_category_object_without_a_title_names_a_category_like_the_string()
+    {
+        var pack = new QuestPack();
+        QuestJson.Read((JsonObject)JsonNode.Parse("""
+            { "format": 1, "guides": { "g": { "title": "G", "kind": "lore", "category": { "id": "0x0e0bc447" }, "pages": [{ "id": "p", "text": "x" }] } } }
+            """)!, "guides.json", pack);
+        Assert.Empty(pack.Errors);
+        var category = pack.Guides.Single().Category!;
+        Assert.False(category.IsCustom);
+        Assert.Equal("0x0e0bc447", category.Id);
+    }
+
+    // A quest runs with chat lines until the next start; a guide has no such form, so the log must not say so of it.
+    [Fact]
+    public void What_the_next_start_shows_says_chat_lines_only_of_a_quest()
+    {
+        var doc = (JsonObject)JsonNode.Parse("""{ "guides": { "both": {}, "notes": {} }, "quests": { "both": {}, "hunt": {} } }""")!;
+        Assert.True(NativeExport.IsGuide(doc, "m", "m:notes"));
+        Assert.False(NativeExport.IsGuide(doc, "m", "m:hunt"));
+        Assert.False(NativeExport.IsGuide(doc, "m", "m:both"));
     }
 
     [Fact]

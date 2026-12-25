@@ -475,19 +475,19 @@
       "x-kiln-unknownKeys": "warning"
     },
     "guideCategory": {
-      "description": "Lore category for a lore guide: a vanilla category tag id (\"0x...\"), a GUID, a custom category id (local or \"mod:id\"), or a new custom category object {\"id\", \"title\", ...}.",
+      "description": "Lore category for a lore guide: a vanilla category tag id (\"0x...\"), a GUID, a custom category id (local or \"mod:id\"), or a new custom category object {\"id\", \"title\", ...}. An object without a title names a category, like the string.",
       "anyOf": [
         { "type": "string", "minLength": 1 },
         {
           "type": "object",
-          "required": ["id", "title"],
+          "required": ["id"],
           "properties": {
             "comment": {},
-            "id": { "$ref": "#/$defs/id" },
+            "id": { "type": "string", "minLength": 1, "description": "With a title: letters, digits, '_' and '-'." },
             "title": { "$ref": "#/$defs/text" },
             "art": { "type": "string", "minLength": 1, "description": "Optional client tile art: a custom UiTexture GUID, or a vanilla category \"0x...\" id to copy tile art from." },
-            "pivot": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "minItems": 2, "maxItems": 2 },
-            "scale": { "type": "number" }
+            "pivot": { "type": "array", "prefixItems": [{ "type": "number" }, { "type": "number" }], "minItems": 2, "maxItems": 2, "description": "The tile art's pivot [x, y]. Not given: the copied art's own, or [0.5, 0.5] with a texture of your own." },
+            "scale": { "type": "number", "description": "The tile art's scale. Not given: the copied art's own, or 1 with a texture of your own." }
           },
           "x-kiln-unknownKeys": "warning"
         }
@@ -501,7 +501,7 @@
         "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/text", "description": "Localized page header; defaults to the guide's title." },
         "text": { "$ref": "#/$defs/text", "description": "Localized page body text." },
-        "itemIcon": { "type": "string", "minLength": 1, "description": "Optional item thumbnail in the Document Reader's item box (\"0x...\" item id, GUID, or \"item:<blockKey>\")." },
+        "itemIcon": { "type": "string", "minLength": 1, "description": "Optional item thumbnail in the Document Reader's item box (\"0x...\" item id, GUID, \"item:<block>\" for an item block of this mod, or \"<mod>:<block>\" for another's)." },
         "voice": { "type": "string", "minLength": 1, "description": "Optional voice-over line (cooked audio name or GUID)." },
         "unlock": { "enum": ["inherit", "start", "code", "knowledge"], "description": "Page visibility mode (default inherit)." },
         "knowledge": { "type": "string", "minLength": 1, "description": "Knowledge name, \"0x...\", or \"query:0x...\" when unlock is knowledge." }

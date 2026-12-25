@@ -12,9 +12,11 @@
 // is pointed at it. The old array stays as unused bytes. The private boot publisher can compact its own known
 // knowledge-map tails between packs, retaining the original prefix and all unrelated data.
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -268,10 +270,10 @@ const UiBundleLayout& ui_bundle_layout();
 
 struct UiLoreCategoryDef {
     Guid name_guid;            // categoryName UiLocaTagReference (FNV-1a-32 = JournalCollectionResource.loreCategory)
-    bool has_art = false;      // true: write pivot/scale/texture below; false: clone artConfig from copy_art_tag or first vanilla tile
+    bool has_art = false;      // true: the texture below; false: clone artConfig from copy_art_tag or first vanilla tile
     Guid art_texture;          // FbUiTileArtConfig.texture (UiTexture 16-byte GUID)
-    float pivot_x = 0.5f, pivot_y = 0.5f;
-    float scale_tweak = 1.0f;
+    std::optional<std::array<float, 2>> pivot;  // not given: the cloned art's, or 0.5, 0.5
+    std::optional<float> scale_tweak;           // not given: the cloned art's, or 1
     uint32_t copy_art_tag = 0; // optional existing category LocaTagId to clone artConfig from
 };
 // Appends new lore categories to FbUiBundle.loreCategories, skipping any whose FNV-1a-32 tag is already present.

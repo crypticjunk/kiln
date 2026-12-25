@@ -420,6 +420,32 @@ void guides_compile_on_client_and_server_and_roll_back() {
     }
 }
 }
+// What an author may write in more than one way, and what is no reason to leave the mod's journal out (dedicated server).
+void guides_name_categories_and_icons() {
+    Guid journal;
+    CHECK(parse_guid(kGuidJournal, &journal));
+    Store store;
+    store.layers.push_back({50, journal, kTypeJournal, Bytes(layout().journal_size)});
+    auto backend = store.backend();
+    backend.text = [&](uint64_t, const TextOut&, std::string*) { return true; };
+    ModInput m;
+    m.id = "almanac";
+    m.documents = {ojson::parse(R"({"guides": {
+        "a": {"title": "A", "kind": "lore", "category": {"id": "own"}, "pages": [{"id": "p", "text": "x", "itemIcon": "Material_Wood"}]},
+        "b": {"title": "B", "kind": "lore", "category": {"id": "own", "title": "Own"}, "pages": [{"id": "p", "text": "x", "itemIcon": "other:gem"}]},
+        "c": {"title": "C", "kind": "lore", "category": {"id": "0x0e0bc447"}, "pages": [{"id": "p", "text": "x", "itemIcon": "item:gem"}]}
+    }})")};
+    const auto res = bootpack::build({m}, backend);
+    CHECK(res.errors.empty() && res.guides == 3 && res.applied.size() == 1);
+    if (res.guides != 3) return;
+    const auto& mg = res.manifest["mods"][0]["guides"];
+    char own[16];
+    std::snprintf(own, sizeof own, "0x%08x", derive_id("almanac", "guidecat", "own"));
+    CHECK(mg[0]["categoryId"] == own && mg[1]["categoryId"] == own && mg[2]["categoryId"] == "0x0e0bc447");
+    const auto said = std::count_if(res.warnings.begin(), res.warnings.end(), [](const std::string& w) { return w.find("Material_Wood") != std::string::npos && w.find("no picture") != std::string::npos; });
+    CHECK(said == 1);
+}
+}
 int main() {
     quest_fixture::use();  // the game's quest layouts, as every supported build has them
     quest_clone_keeps_served_components();
@@ -429,6 +455,7 @@ int main() {
     shared_reads_still_stop_everything();
     villager_own_workshop_edits_roster_label_and_crafting_interaction();
     guides_compile_on_client_and_server_and_roll_back();
+    guides_name_categories_and_icons();
     std::printf("bootpack compile: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -422,7 +422,7 @@ void journal_collections_and_ui_bundle() {
     for (size_t i = 0; i < uok.art_size; ++i) ub[vc0 + uok.category_art + i] = static_cast<uint8_t>(0x30 + i);
     UiLoreCategoryDef dup{vanilla_cat};
     UiLoreCategoryDef cloned{custom_cat1};
-    UiLoreCategoryDef themed{custom_cat2, true, custom_tex, 0.25f, 0.75f, 1.25f, 0};
+    UiLoreCategoryDef themed{custom_cat2, true, custom_tex, std::array<float, 2>{0.25f, 0.75f}, 1.25f, 0};
     CHECK(rebuild_ui_bundle(ub.data(), ub.size(), {dup, cloned, themed, cloned}, &built, &added, &err));
     CHECK(added == 2 && !built.empty());
     const uint32_t ucnt = rd32(built.data() + uok.lore_categories + uok.blob_count);
@@ -437,6 +437,29 @@ void journal_collections_and_ui_bundle() {
     const size_t t2 = ubase + 2 * uok.category_size;
     CHECK(std::memcmp(built.data() + t2 + uok.category_name, custom_cat2.b, 16) == 0);
     CHECK(std::memcmp(built.data() + t2 + uok.category_art + uok.art_texture, custom_tex.b, 16) == 0);
+    auto rdf = [](const uint8_t* p) { float v; std::memcpy(&v, p, 4); return v; };
+    CHECK(rdf(built.data() + t2 + uok.category_art + uok.art_pivot) == 0.25f && rdf(built.data() + t2 + uok.category_art + uok.art_pivot + 4) == 0.75f);
+    CHECK(rdf(built.data() + t2 + uok.category_art + uok.art_scale) == 1.25f);
+    // A pivot or scale the mod gives stands over a copied tile's (0, 0 is a value too), and one it does not give is the
+    // copied tile's; with a texture of its own and no values, the middle and 1.
+    {
+        UiLoreCategoryDef moved{custom_cat1}, sized{custom_cat2}, plain;
+        moved.pivot = std::array<float, 2>{0.0f, 0.0f};
+        sized.scale_tweak = 2.0f;
+        CHECK(parse_guid("eeeeeeee-1111-4222-8333-000000000005", &plain.name_guid));
+        plain.has_art = true;
+        plain.art_texture = custom_tex;
+        Bytes b2;
+        size_t n2 = 0;
+        CHECK(rebuild_ui_bundle(ub.data(), ub.size(), {moved, sized, plain}, &b2, &n2, &err) && n2 == 3);
+        const size_t base2 = static_cast<size_t>(static_cast<int64_t>(uok.lore_categories) + static_cast<int32_t>(rd32(b2.data() + uok.lore_categories)));
+        const auto art = [&](size_t i) { return b2.data() + base2 + i * uok.category_size + uok.category_art; };
+        const uint8_t* game = ub.data() + vc0 + uok.category_art;
+        CHECK(rdf(art(1) + uok.art_pivot) == 0.0f && rdf(art(1) + uok.art_pivot + 4) == 0.0f);
+        CHECK(std::memcmp(art(1) + uok.art_scale, game + uok.art_scale, 4) == 0 && std::memcmp(art(1) + uok.art_texture, game + uok.art_texture, 16) == 0);
+        CHECK(rdf(art(2) + uok.art_scale) == 2.0f && std::memcmp(art(2) + uok.art_pivot, game + uok.art_pivot, 8) == 0);
+        CHECK(rdf(art(3) + uok.art_pivot) == 0.5f && rdf(art(3) + uok.art_pivot + 4) == 0.5f && rdf(art(3) + uok.art_scale) == 1.0f);
+    }
     // Re-applying same categories adds 0 and leaves out empty.
     CHECK(rebuild_ui_bundle(built.data(), built.size(), {dup, cloned, themed}, &ub, &added, &err) && added == 0 && ub.empty());
 }

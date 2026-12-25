@@ -78,8 +78,7 @@ public sealed class GuideBlockTests
         Assert.Equal("mod_lore", def.Category.Id);
         Assert.Equal("Mod-Wissen", def.Category.Title!.For("de"));
         Assert.Equal("0x0e0bc447", def.Category.Art);
-        Assert.Equal(0.1f, def.Category.PivotX);
-        Assert.Equal(-0.2f, def.Category.PivotY);
+        Assert.Equal((0.1f, -0.2f), def.Category.Pivot);
         Assert.Equal(1.25f, def.Category.Scale);
         Assert.Equal($"0x{BlockIds.Fnv(gem.Guid):x8}", def.Pages[0].ItemIcon);
         Assert.Equal("0x12345678", def.Pages[1].ItemIcon);
@@ -163,6 +162,29 @@ public sealed class GuideBlockTests
             Title = "T",
             Pages = [new GuidePageBlock { Id = "p1", Text = "A" }],
         }, lowClients));
+    }
+
+    // [0, 0] is a pivot; not given, the build keeps the copied tile art's own.
+    [Fact]
+    public void Category_art_values_are_the_blocks_or_none()
+    {
+        var h = Guide(new GuideBlock
+        {
+            Title = "T",
+            Kind = GuideKind.Lore,
+            Category = GuideCategoryBlock.Custom("own", "Own"),
+            Pages = [new GuidePageBlock { Id = "p1", Text = "Body" }],
+        }, name: "unset");
+        Assert.Null(h.Definition.Category!.Pivot);
+        Assert.Null(h.Definition.Category.Scale);
+        var zero = Guide(new GuideBlock
+        {
+            Title = "T",
+            Kind = GuideKind.Lore,
+            Category = GuideCategoryBlock.Custom("own", "Own", pivot: [0f, 0f]),
+            Pages = [new GuidePageBlock { Id = "p1", Text = "Body" }],
+        }, name: "zero");
+        Assert.Equal((0f, 0f), zero.Definition.Category!.Pivot);
     }
 
     [Fact]

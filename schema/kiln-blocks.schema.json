@@ -4660,7 +4660,7 @@
       }
     },
     "guideCategory": {
-      "description": "Lore category for a lore guide: a string id (\"0x...\", a GUID, a local custom category id, or \"mod:id\") or a custom category object {\"id\", \"title\", ...}.",
+      "description": "Lore category for a lore guide: a string id (\"0x...\", a GUID, a local custom category id, or \"mod:id\") or a custom category object {\"id\", \"title\", ...}. An object without a title names a category, like the string.",
       "anyOf": [
         {
           "type": "string",
@@ -4695,10 +4695,12 @@
                 }
               ],
               "minItems": 2,
-              "maxItems": 2
+              "maxItems": 2,
+              "description": "The tile art's pivot [x, y]. Not given: the copied art's own, or [0.5, 0.5] with a texture of your own."
             },
             "scale": {
-              "type": "number"
+              "type": "number",
+              "description": "The tile art's scale. Not given: the copied art's own, or 1 with a texture of your own."
             }
           }
         }
@@ -4724,7 +4726,7 @@
         "itemIcon": {
           "type": "string",
           "minLength": 1,
-          "description": "Optional item thumbnail in the Document Reader's item box (mod item block name, \"0x...\" item id, or GUID)."
+          "description": "Optional item thumbnail in the Document Reader's item box (an item block of this mod by name, another's as \"mod:name\", a \"0x...\" item id, or a GUID; not a game item's name)."
         },
         "voice": {
           "type": "string",

@@ -1050,25 +1050,23 @@ bool rebuild_ui_bundle(const uint8_t* res, size_t len, const std::vector<UiLoreC
         uint8_t* elem = b.data() + at + (n + i) * U.category_size;
         std::memcpy(elem + U.category_name, c.name_guid.b, sizeof c.name_guid.b);
         uint8_t* art = elem + U.category_art;
+        const uint8_t* src_art = nullptr;
         if (c.has_art && !c.art_texture.zero()) {
-            wrf(art + U.art_pivot, c.pivot_x);
-            wrf(art + U.art_pivot + sizeof(float), c.pivot_y);
-            wrf(art + U.art_scale, c.scale_tweak);
             std::memcpy(art + U.art_texture, c.art_texture.b, sizeof c.art_texture.b);
         } else {
-            const uint8_t* src_art = nullptr;
             if (c.copy_art_tag) {
                 if (auto it = existing_art.find(c.copy_art_tag); it != existing_art.end()) src_art = it->second;
             }
             if (!src_art) src_art = first_art;
-            if (src_art) {
-                std::memcpy(art, src_art, U.art_size);
-            } else {
-                wrf(art + U.art_pivot, c.pivot_x);
-                wrf(art + U.art_pivot + sizeof(float), c.pivot_y);
-                wrf(art + U.art_scale, c.scale_tweak);
-            }
+            if (src_art) std::memcpy(art, src_art, U.art_size);
         }
+        // what the mod gives stands over a copied tile's values too
+        if (c.pivot || !src_art) {
+            const std::array<float, 2> pivot = c.pivot.value_or(std::array<float, 2>{0.5f, 0.5f});
+            wrf(art + U.art_pivot, pivot[0]);
+            wrf(art + U.art_pivot + sizeof(float), pivot[1]);
+        }
+        if (c.scale_tweak || !src_art) wrf(art + U.art_scale, c.scale_tweak.value_or(1.0f));
     }
     *out = std::move(b);
     if (added) *added = fresh.size();
