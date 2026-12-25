@@ -47,7 +47,10 @@ button (the stuck-press guard). XHL's Blueprint reference does the same three th
 | Strings `XInput1_4.dll`, `XInput1_3.dll`, `XInput9_1_0.dll`, `XInputGetState`, `XInputSetState`, `XInputGetCapabilities` | one each | XInput loaded at run time (`LoadLibrary*` + `GetProcAddress` imports). The game polls `XInputGetStateEx` (ordinal 100, asked for first) and `XInputGetState` only without it; since 0.2.0-dev.32.9 kiln.ui's inline hooks on both, in each XInput DLL that loads, see every poll (`input_hook_xinput`; before, only `XInputGetState` was hooked and the game's polls went past it) |
 | Import `DINPUT8.dll!DirectInput8Create` | IAT `0x13CF148` | a DirectInput backend |
 | Strings `SetupDiGetClassDevsW`, `SetupDiEnumDeviceInfo`, `SetupDiGetDeviceRegistryPropertyW`, `SetupDiGetDevicePropertyW`, `SetupDiGetDeviceInterfaceDetailW` | | device enumeration next to DirectInput (likely the usual filter that keeps XInput pads out of DirectInput; not traced) |
-| The one `GetDeviceState` call of the pads, in `0xFD7F50` (client 27410447; sigdb `dinput/PadStateRead`) | device at reader+8, `DIJOYSTATE2` at rbp-0x50 | once a frame after the XInput polls, on the same thread; since 1.0.0 kiln.ui's hook right after it sees a wired DualSense (`ui.pad_input.dinput`) |
+| The pads' `GetDeviceState` call in `0xFD7F50` (client 27410447; sigdb `dinput/PadStateRead`) | device at reader+8, `DIJOYSTATE2` at rbp-0x50 | once a frame for each of the four readers, after the XInput polls, on the same thread, whatever the last result was; since 1.0.0 kiln.ui's hook right after it sees a wired DualSense (`ui.pad_input.dinput`) |
+| A second `GetDeviceState` call, in `0xFE0190` | the state is dropped | only after a device change, right before the reads above: is the pad there |
+| An XInput slot without a controller, `0xFE0260` | flag at slot+0x20 | polled again only after a device change (`0xFD4760`) |
+| The window check before both, `0xFDFDC6` | | while another window is in front the game reads neither XInput nor DirectInput |
 | Raw input `dwType == RIM_TYPEHID` handled at `0xFA3941` | | HID game controllers also through raw input |
 
 `KeyListenFlags.Pad` ownership and `PadInput` cover XInput controllers (an Xbox pad, or any pad Steam Input presents as

@@ -63,13 +63,14 @@
  * USB, which the game reads through DirectInput (so XInput never sees it), is a controller slot of its own: rumble on that
  * slot goes to it (HID output report 0x02, 48 bytes; nothing else is ever written to it) and its touchpad's samples come
  * through touch_read. Kiln opens it nonexclusively (the game keeps reading it) at the first rumble or touch call,
- * or once the game reads one, on a game client with its window only, and never opens anything else: a DualSense over
- * Bluetooth is named (KILN_UI_PAD_SLOT_BLUETOOTH) and never opened or written (its report 0x31 would switch
- * the controller's mode and the game would lose it), another Sony controller is KILN_UI_PAD_SLOT_UNSUPPORTED, other devices are never opened. Slots: a slot a
- * connected XInput controller has is XInput's; each DualSense takes the lowest free slot in its device path's order and
- * keeps it while plugged in, unless an XInput controller arrives there (it moves). While Steam's overlay is in the game and
- * an XInput controller is connected, Steam Input may be presenting a DualSense as that controller: Kiln then leaves every
- * DualSense to Steam (KILN_UI_PAD_SLOT_OCCUPIED), so no controller is driven twice. The touchpad: its click and its first
+ * or once the game reads one (since 1.0.0), on a game client with its window only, and never opens anything else: a
+ * DualSense over Bluetooth is named (KILN_UI_PAD_SLOT_BLUETOOTH) and never opened or written (its report 0x31 would switch
+ * the controller's mode and the game would lose it), another Sony controller is KILN_UI_PAD_SLOT_UNSUPPORTED, other
+ * devices are never opened. Slots: a slot a connected XInput controller has is XInput's; each DualSense takes the lowest
+ * free slot in its device path's order and keeps it while plugged in, unless an XInput controller arrives there (it
+ * moves). While Steam's overlay is in the game and an XInput controller is connected, Steam Input may be presenting a
+ * DualSense as that controller: Kiln then leaves every DualSense to Steam (KILN_UI_PAD_SLOT_OCCUPIED), so no controller is
+ * driven twice. The touchpad: its click and its first
  * contact's X (0 left .. 1 right) are what the controller's report is known to carry; its Y and a second contact are not
  * confirmed yet, so samples have no Y and one contact (KilnUiTouchStatus.contacts). A sample is published for each change;
  * while the game window is not in front none are, and when it loses the front, at a world change, at an unplug or a
