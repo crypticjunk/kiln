@@ -104,7 +104,7 @@ Q 0c476979 "Cat Search" Alchemist/WorldQuest, 5 steps (craft bait → reach the 
   none with more than 8 pages or 6 steps (server data `27410843`). The Lore tab holds **20** categories (`0x840150`; the
   builder in `0xd77a00` logs "Too many loreCategories" and leaves the rest out); the game's lore collections use 13.
   Every one of the game's lore collections has a category and no tutorial has one. Every entry of a tutorial has query
-  id 0: visible from the start, as `"unlock": "start"` writes it.
+  id 0: visible from the start, as `"unlock": "start"` writes it. The same capacities (8, 32, 384, 20; element 0x310) are in the constructors of clients `26430625`, `27054636`, `27063612`, `27093864` and `27234833`.
 - **Page thumbnails vs arbitrary images:** `JournalEntryResource` (72 B, `0x39004d5b`) and `JournalEntryBase` have
   **no arbitrary image / `UiTexture` field**. They expose `itemIconId` (`+0x40`), which Document Reader (`0xb94d40`,
   thumbnail path `0xb94e21..0xb94ed3 -> 0xc0a460(itemId)`) renders in its `"thumbnail"` box when non-zero. The runtime UI

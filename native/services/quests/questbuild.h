@@ -212,7 +212,7 @@ bool rebuild_item_knowledge(const uint8_t* res, size_t len, const std::vector<ui
                             std::string* err);
 
 // ---- JournalRegistryResource ---------------------------------------------------------------------------------------
-// The room of the game's journal screen (client 27410447, read statically; docs/re/quests.md 1.2a). The resources hold more;
+// The room of the game's journal screen (the same on clients 26430625 to 27410447, read statically; docs/re/quests.md 1.2a). The resources hold more;
 // past each number the screen leaves the rest out: the first 8 pages of a collection (steps of a quest), 32 tutorial and
 // 384 lore collections (the game's included), 20 lore categories (the game's included).
 constexpr uint32_t kShownEntries = 8, kShownTutorials = 32, kShownLore = 384, kShownLoreCategories = 20;
