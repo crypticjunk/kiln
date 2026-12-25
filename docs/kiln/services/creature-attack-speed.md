@@ -98,7 +98,8 @@ What a joined player can still see:
 - A swing already running when a player joins plays at game timing to its end.
 - A rate taken away during a swing is told (rate 1). A swing that ends is not: a client runs behind the server and may
   still be playing its last moment.
-- A client keeps each creature's last two starts (at most 2,048 creatures) until it leaves the server.
+- A client keeps each creature's last two starts (at most 2,048 creatures) until five minutes after the server last named
+  that creature, or until it leaves the server.
 
 The server still decides hits. Nothing is sent while no creature has a rate. Traffic is one row of 20 bytes per scaled
 swing and client.

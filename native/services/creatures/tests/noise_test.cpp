@@ -416,6 +416,7 @@ void test_make_noise_validation_and_emission() {
 // nothing on a step without one, and nothing across worlds.
 void test_take_off() {
     reset_all();
+    g_logs.clear();
     g_take_off_slot = 1;
     alignas(16) uint64_t iter[8] = {0, 0x5678, 0, 0, 0, 0, 0, 0};
     auto run = [&] { take_off_each(nullptr, iter, 0, nullptr); };

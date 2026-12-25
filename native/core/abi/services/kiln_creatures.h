@@ -508,7 +508,8 @@ typedef struct KilnHitShapesStatus {
 /* ---- circle orders (since 1.0) ----
  * The game's enemy AI can fly (or walk) a creature round a circle (its Circling state), and a fight uses the same circle
  * where the creature's template says so (the Young Dragon's does). A circle order writes that circle's values: the creature
- * keeps its own AI, animations and attacks, and every player sees it, with Kiln or without. */
+ * keeps its own AI, animations and attacks, and every player sees it, with Kiln or without. A flyer on the ground takes off
+ * first. A Combat feature layer (KILN_CF_FEATURES_ON, _OFF) set while an order holds fire counts from the order's end on. */
 enum {
     KILN_CIRCLE_RADIUS = 1u,     /* `radius` is given; else the creature's own radius (its fight may change it) */
     KILN_CIRCLE_HEIGHT = 2u,     /* `height` is given (metres above the centre); else its own */
@@ -539,7 +540,7 @@ enum {
     KILN_CIRCLE_I_FLYING = 4u,
     KILN_CIRCLE_I_FIGHT_USES_CIRCLE = 8u, /* its template fights from the circle */
     KILN_CIRCLE_I_HOLD_FIRE = 16u,
-    KILN_CIRCLE_I_TARGET_LOST = 32u,      /* the one it circles is gone: the last known place stays the centre */
+    KILN_CIRCLE_I_TARGET_LOST = 32u,      /* the one it circles is gone, for good: the last known place stays the centre */
 };
 typedef struct KilnCreatureCircleState {
     uint32_t size;
@@ -916,7 +917,8 @@ typedef struct KilnCreaturesApi {
 
     /* ---- since 1.0: circle orders (appended; check header.size >= 616) ----
      * circle_set: `owner`'s order on `entity` (the newest order on a creature wins and the earlier one is gone). It lasts
-     *   until circle_stop, release_owner, the creature's end or the world's. KILN_ERR_UNAVAILABLE: the creature cannot
+     *   until circle_stop, release_owner, the creature's death or despawn, or the world's end. A kiln.creature_control lease
+     *   or an AI switched off later makes it wait. KILN_ERR_UNAVAILABLE: the creature cannot
      *   take it (no enemy AI, dead, its AI off, another driver), with the reason in `out_reason` (static text);
      *   KILN_ERR_NOT_FOUND, KILN_ERR_INVALID_ARGUMENT, KILN_ERR_REVOKED, KILN_ERR_WRONG_THREAD.
      * circle_stop: ends `owner`'s order; the creature's own circle values and switches come back and its AI goes on.
