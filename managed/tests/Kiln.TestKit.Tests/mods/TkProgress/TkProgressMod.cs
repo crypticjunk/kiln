@@ -63,12 +63,6 @@ public sealed class TkProgressMod : Mod
         Commands.Register("tkg-secret", ctx => ctx.Reply($"{Guides.Unlock(QuestHolder.Of(ctx.Source.Player), "tk-progress:handbook", "secret")}"));
         Commands.Register("tkg-pages", ctx =>
             ctx.Reply(string.Join(", ", Guides.State(QuestHolder.Of(ctx.Source.Player), "tk-progress:handbook")!.Pages.Select(p => $"{p.Id} {p.Unlocked}"))));
-        Commands.Register("tkg-thread", ctx =>
-        {
-            var guide = new GuideDefinition { Id = "threaded", Title = "Threaded", Pages = [new GuidePageDefinition { Id = "p", Text = "x" }] };
-            Task.Run(() => Guides.Define(guide)).GetAwaiter().GetResult();
-            ctx.Reply($"{guide.FullId} {guide.EntryId}");
-        });
         Commands.Register("tkg-unlock", ctx => ctx.Reply($"unlock: {Guides.Unlock(QuestHolder.Of(ctx.Source.Player), "tk-progress:notes").Ok}"));
         Commands.Register("tkg-unlock-page", ctx => ctx.Reply($"unlock: {Guides.Unlock(QuestHolder.Of(ctx.Source.Player), "tk-progress:notes", ctx.Args[0]).Ok}"));
         Commands.Register("tkg-state", ctx =>

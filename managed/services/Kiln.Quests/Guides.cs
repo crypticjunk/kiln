@@ -282,10 +282,13 @@ public static class Guides
     /// the world's sidecar). Re-registering an id replaces it. Throws <see cref="ArgumentException"/> for an invalid
     /// definition. Code-defined guides are written for the boot build from the next start, or from the first start when
     /// baked by Kiln.Sdk. Since 1.0.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining), System.Security.DynamicSecurityMethod]
     public static GuideDefinition Define(GuideDefinition guide)
     {
         ArgumentNullException.ThrowIfNull(guide);
-        if (!QuestsInternals.TryCaller("Guides.Define", out var mod)) return guide;
+        var calling = System.Reflection.Assembly.GetCallingAssembly();
+        // Kiln.Blocks defines for the mod whose block it is: there the thread names it
+        if (!ModContext.TryCaller("Guides.Define", ModAttribution.IsKilnService(calling) ? null : calling, out var mod)) return guide;
         // a mod's own thread or a resumed await too: without the mod's id the guide would have no entry id and never be built
         guide.ModId = mod?.Info.Id ?? guide.ModId;
         return Add(guide, mod, false);

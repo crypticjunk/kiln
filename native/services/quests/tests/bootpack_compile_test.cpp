@@ -419,7 +419,6 @@ void guides_compile_on_client_and_server_and_roll_back() {
         CHECK(store.layers.size() == (client ? 2u : 1u));
     }
 }
-}
 // What an author may write in more than one way, and what is no reason to leave the mod's journal out (dedicated server).
 void guides_name_categories_and_icons() {
     Guid journal;

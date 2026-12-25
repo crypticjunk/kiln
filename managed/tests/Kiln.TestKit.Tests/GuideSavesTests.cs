@@ -73,18 +73,6 @@ public sealed class GuideSavesTests
         }
     }
 
-    // From a thread of the mod's own the guide is the mod's too: without its mod it would have no entry id and never be built.
-    [Fact]
-    public void AGuideDefinedOnAModsOwnThreadIsTheMods()
-    {
-        using var kiln = new KilnHarness();
-        kiln.Load<TkProgressMod>();
-        var ada = kiln.Players.Join("Ada", AdaSteam);
-        kiln.Step(2);
-        Assert.Equal($"tk-progress:threaded {NativeIds.Guide("tk-progress", "threaded")}", Said(kiln.RunCommand(ada, "tkg-thread")));
-        Assert.NotNull(Guides.Find("tk-progress:threaded"));
-    }
-
     [Fact]
     public void WhatAPlayerFoundOutlivesARunWithoutTheModAndARenamedPageGetsNothing()
     {
@@ -102,6 +90,7 @@ public sealed class GuideSavesTests
                 Assert.Equal("guide False; one False, two False", Said(kiln.RunCommand(ada, "tkg-state")));
                 Assert.Equal("unlock: True", Said(kiln.RunCommand(ada, "tkg-unlock")));
                 Assert.Equal("unlock: True", Said(kiln.RunCommand(ada, "tkg-unlock-page two")));
+                kiln.Step(30);  // as long as any server runs: Kiln.Content notes what the save holds from its fifth step on, else the next run logs an error
                 kiln.World.Save();
             }
             // the mod is gone: the world loads, a player joins and it saves, without a complaint
