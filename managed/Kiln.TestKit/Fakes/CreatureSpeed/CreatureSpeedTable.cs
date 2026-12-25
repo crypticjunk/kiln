@@ -116,15 +116,14 @@ internal static unsafe class CreatureSpeedTable
         FakeTables.Active(CreatureSpeedAbi.Service) is { } h ? KitFakes.State<CreatureSpeedFakeState>(h) : null;
 
     /// <summary>The parts a native service in this harness's process has: the authority with its server world's ledger
-    /// (not on a joined client) unless the test switched <c>combat.creature_speed</c> off; the presentation of a host or a
-    /// joined client.</summary>
+    /// (not on a joined client) unless the test switched <c>combat.creature_speed</c> off; a host's local presentation.</summary>
     internal static uint Parts(KilnHarness h)
     {
         uint parts = 0;
         var side = h.Options.Side;
         if (side != HarnessSide.JoinedClient && !FakeTables.Off(CreatureSpeedAbi.Capability))
             parts |= CreatureSpeedAbi.Authority | CreatureSpeedAbi.Ledger;
-        if ((side == HarnessSide.JoinedClient || (side == HarnessSide.HostingClient && (parts & CreatureSpeedAbi.Authority) != 0)) &&
+        if (side == HarnessSide.HostingClient && (parts & CreatureSpeedAbi.Authority) != 0 &&
             !FakeTables.Off(CreatureSpeedAbi.ClientCapability)) parts |= CreatureSpeedAbi.Presentation;
         return parts;
     }
@@ -184,8 +183,7 @@ internal static unsafe class CreatureSpeedTable
     private static int SetRemote(CreatureSpeedAbi.Instance* rows, uint count)
     {
         if ((count > 0 && rows == null) || count > CreatureSpeedAbi.InstancesMax) return FakeTables.InvalidArgument;
-        if (FakeTables.Active(CreatureSpeedAbi.Service) is not { } h || State() is null) return FakeTables.Unavailable;
-        return count == 0 || (Parts(h) & CreatureSpeedAbi.Presentation) != 0 ? FakeTables.Ok : FakeTables.Unavailable;
+        return count > 0 || State() is null ? FakeTables.Unavailable : FakeTables.Ok;
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -199,6 +197,11 @@ internal static unsafe class CreatureSpeedTable
         status->Parts = Parts(h);
         var s = KitFakes.State<CreatureSpeedFakeState>(h);
         lock (s.Lock) status->Rows = (uint)s.Rows.Count;
+        if (h.Options.Side == HarnessSide.JoinedClient)
+        {
+            var text = "the test kit does not model a joined client's playback of the server's rates"u8;
+            for (var i = 0; i < text.Length; i++) status->Detail[i] = text[i];
+        }
         return FakeTables.Ok;
     }
 }

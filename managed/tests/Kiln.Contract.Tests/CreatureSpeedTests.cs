@@ -723,25 +723,26 @@ public sealed unsafe class CreatureSpeedStateTests : FakeTableTest
         var hosting = false;
         Swap(typeof(ActionSpeedState), nameof(ActionSpeedState.IsHosting), (Func<bool>)(() => hosting));
         static void Hear(params CreatureAttackSpeedRelay.Row[] rows) => CreatureAttackSpeedRelay.OnMessage(new(1, rows));
+        static CreatureAttackSpeedRelay.Row R(uint entity, uint sequence, long at, float rate) => new(entity, sequence, at, rate);
 
-        Hear(new(Wolf, 7, 100, 2));
+        Hear(R(Wolf, 7, 100, 2));
         Assert.Equal([(Wolf, 7u, 100L, 2f)], Named());
-        Hear(new(Wolf, 7, 200, 2), new(Troll, 8, 5, 0.5f));
-        Hear(new(Wolf, 7, 300, 2));  // the wolf's oldest goes
+        Hear(R(Wolf, 7, 200, 2), R(Troll, 8, 5, 0.5f));
+        Hear(R(Wolf, 7, 300, 2));  // the wolf's oldest goes
         Assert.Equal([(Wolf, 7u, 200L, 2f), (Wolf, 7u, 300L, 2f), (Troll, 8u, 5L, 0.5f)], Named());
-        Hear(new(Wolf, 7, 300, 3));  // another rate for a start replaces it
+        Hear(R(Wolf, 7, 300, 3));  // another rate for a start replaces it
         Assert.Equal([(Wolf, 7u, 200L, 2f), (Wolf, 7u, 300L, 3f), (Troll, 8u, 5L, 0.5f)], Named());
-        Hear(new(Wolf, 7, 300, 1), new(Troll, 8, 5, 1), new(Troll, 8, 99, 1));  // taken back; one it never heard of
+        Hear(R(Wolf, 7, 300, 1), R(Troll, 8, 5, 1), R(Troll, 8, 99, 1));  // taken back; one it never heard of
         Assert.Equal([(Wolf, 7u, 200L, 2f)], Named());
         // players, no sequence, not a rate: nothing
-        Hear(new(3, 7, 1, 2), new(Troll, 0, 1, 2), new(Troll, 8, 1, float.NaN), new(Troll, 8, 2, -1));
+        Hear(R(3, 7, 1, 2), R(Troll, 0, 1, 2), R(Troll, 8, 1, float.NaN), R(Troll, 8, 2, -1));
         Assert.Equal([(Wolf, 7u, 200L, 2f)], Named());
         CreatureAttackSpeedRelay.ClearRemote();  // the client left its server
         Assert.Empty(Named());
 
         hosting = true;  // a host plays its authority's own records, never its own copy of the message
         var calls = CreatureSpeedFake.RemoteCalls;
-        Hear(new(Wolf, 7, 400, 2));
+        Hear(R(Wolf, 7, 400, 2));
         Assert.Equal(calls, CreatureSpeedFake.RemoteCalls);
     }
 
