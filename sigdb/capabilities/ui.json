@@ -1100,14 +1100,14 @@
         {
           "symbol": "render/client.CameraWritten",
           "mode": "observe",
-          "at": "native/services/ui/render.cpp:432"
+          "at": "native/services/ui/render.cpp:435"
         }
       ],
       "api": [
         "Render.WorldToScreen"
       ],
       "evidence": [
-        "native/services/ui/render.cpp:419-434"
+        "native/services/ui/render.cpp:422-437"
       ],
       "confidence": "checked",
       "note": "the game's camera read at render/client.CameraWritten for world-space drawing; the log line says read only"
@@ -2590,7 +2590,7 @@
       ],
       "evidence": [
         "native/services/ui/render_texture.cpp:771",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:252"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:253"
       ],
       "confidence": "checked",
       "note": "render textures and frame capture (0.2.0-dev.32.14): a Vulkan blit of the swapchain image the game presents into a Kiln-owned image, in Kiln's own overlay command buffer from its present hook; nothing of the game's memory, functions or hooks. Unavailable on a server, with the overlay off, or when the swapchain has no TRANSFER_SRC usage or its format cannot be blitted"
@@ -2617,7 +2617,7 @@
       ],
       "evidence": [
         "native/services/ui/render_texture.cpp:774",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:279"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:299"
       ],
       "confidence": "checked",
       "note": "a mod's own picture on a render texture (1.0): a copy into a Kiln-owned image in Kiln's own overlay command buffer; nothing of the game's memory, functions, hooks or picture. Unavailable on a server, with the overlay off, or with a kiln.render older than 1.0"
@@ -2663,7 +2663,7 @@
       ],
       "evidence": [
         "managed/services/Kiln.Ui/ToolInput.cs:473-482",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:175-179"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:176-180"
       ],
       "confidence": "checked",
       "note": "Kiln.ToolInput's sessions (since 0.2.0-dev.32.16): owning key and button listeners, a non-owning wheel listener, the game's screens to end a session; no game memory of its own"
@@ -2707,7 +2707,7 @@
         "kiln_render.h image_quad"
       ],
       "evidence": [
-        "managed/services/Kiln.Ui/UiCapabilities.cs:255",
+        "managed/services/Kiln.Ui/UiCapabilities.cs:256",
         "native/services/ui/render.cpp:368"
       ],
       "confidence": "checked",
@@ -2791,7 +2791,7 @@
       },
       "evidence": [
         "native/services/ui/outline.cpp:754",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:195"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:196"
       ],
       "confidence": "guess",
       "note": "a through-walls outline's silhouette in the model's shape (reads the instance's pose and model only; kiln.render v5)"
@@ -2980,7 +2980,7 @@
       ],
       "evidence": [
         "native/services/ui/faces.cpp:100",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:277"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:297"
       ],
       "confidence": "checked",
       "note": "world faces (0.2.0-dev.32.16): translucent faces drawn by Kiln's overlay with Vulkan in its own render pass and command buffer (present hook); nothing of the game's memory, functions or hooks. Tested against the scene depth only through ui.world_faces.depth, without which they draw untested or not at all as each batch's depth mode says. Unavailable on a server or with the overlay off"
@@ -3055,7 +3055,7 @@
         "sigdb/symbols/client.d/world-faces.json:154",
         "native/services/ui/faces_depth.cpp:268-282",
         "native/services/ui/faces.cpp:103",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:279",
+        "managed/services/Kiln.Ui/UiCapabilities.cs:299",
         "tools/sigport/tests/test_world_faces_depth.py:151-181"
       ],
       "confidence": "checked",
@@ -3575,7 +3575,7 @@
       "evidence": [
         "sigdb/symbols/client.d/scene-capture.json:32",
         "native/services/ui/faces_depth.cpp:433",
-        "native/services/ui/render_texture.cpp:1020",
+        "native/services/ui/render_texture.cpp:1510",
         "native/services/ui/tests/scene_capture_sigdb_test.py:104"
       ],
       "confidence": "checked",
@@ -3602,7 +3602,7 @@
         "kiln_render.h surface_create"
       ],
       "evidence": [
-        "native/services/ui/scene_surface.cpp:100",
+        "native/services/ui/scene_surface.cpp:101",
         "native/services/ui/tests/scene_test.sh:24"
       ],
       "confidence": "checked",
@@ -3628,8 +3628,8 @@
         "kiln_render.h KilnRenderSurface.depth_mode"
       ],
       "evidence": [
-        "native/services/ui/scene_surface.cpp:102",
-        "native/services/ui/faces.cpp:999"
+        "native/services/ui/scene_surface.cpp:103",
+        "native/services/ui/faces.cpp:1000"
       ],
       "confidence": "checked",
       "note": "scene surfaces tested against Kiln's copy of the scene depth world faces read (ui.world_faces.depth: the upscaler pass's depth, the newest copy from the last two frames), with world faces' test (reverse Z, finite planes, bias); the sky covers nothing. TESTED surfaces are omitted with a reason in a frame without depth, TESTED_OR_PLAIN ones draw untested. Follows ui.world_faces.depth's state and the overlay's"
@@ -3713,7 +3713,7 @@
         "native/services/ui/character_preview.cpp:1084",
         "native/services/ui/character_preview.cpp:1683",
         "managed/services/Kiln.Ui/UiCharacterPreview.cs:203",
-        "managed/services/Kiln.Ui/UiCapabilities.cs:235"
+        "managed/services/Kiln.Ui/UiCapabilities.cs:236"
       ],
       "confidence": "checked",
       "note": "Requires an equipped character in the client world. A server or an older table reports unavailable."
