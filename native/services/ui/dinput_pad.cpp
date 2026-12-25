@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+// gate: binder localRender (kiln.ui's own reading of the game client's controller input, as input.cpp's: one mid hook that
+// reads and changes the state a DirectInput device just gave the game; nothing of it reaches another player)
+// gate: raw-function one checked kiln.hooks mid link at the code anchor dinput/PadStateRead, inside a function and after a DirectInput call: it takes the addresses of the game's reader and state buffer from registers, stands before mods' links there and is tried again while another link cannot be checked
 // kiln.ui: the game's DirectInput reads of a wired DualSense (dinput_pad.h, issue 401). One place in the game reads each
 // DirectInput pad once a frame, after it polled XInput, on the same thread (sigdb feature ui.pad_input.dinput). Kiln's
 // hook there runs right after IDirectInputDevice8::GetDeviceState, before the game looks at the result: Kiln takes the

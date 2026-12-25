@@ -3951,7 +3951,7 @@ void pad_locks(int which) {
         mod.then = [&] {
             inside.set();
             go.wait();
-            Sleep(200);
+            Sleep(1000);  // the other thread is in its poll by then
             seen = poll(1);
         };
         other = std::thread([&] { first = poll(0); });
